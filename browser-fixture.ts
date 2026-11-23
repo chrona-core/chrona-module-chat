@@ -5,6 +5,7 @@ const model='验收模型 / offline';
 const transcript=[{kind:'text',at:'1',text:'已经整理了请求的内容。以下是本轮的实现检查与下一步。\\n\\n- 保留原始请求身份\\n- 核对执行状态和交付证据\\n- 在需要时展开工具详情'}, {kind:'result',at:'2',tool:'fixture.inspect',text:'隔离证据：非真实模型输出'}];
 const c={id:'fixture',title:'新对话',draft:'',revision:0,updatedAt:'1',settings:{providerId:'pi',model:'',thinking:'',tools:[]},attachments:[],messages:[],operations:[],deliveries:[],active:null};
 if(scenario==='long'||scenario==='running')for(let i=0;i<6;i++)c.messages.push({id:'u'+i,role:'user',text:'请检查当前工作进展，并说明还需要哪些证据。',attachments:[]},{id:'a'+i,role:'assistant',run:{transcript}});
+if(scenario==='interrupted')c.messages.push({id:'interrupted',role:'assistant',run:{ended:true,executionError:'执行已中断',transcript}});
 if(scenario==='running'||scenario==='questions')c.active={runId:'fixture-run',status:'running',observedStatus:'running',settings:c.settings,transcript:[{kind:'text',text:'正在逐项核对材料，当前任务仍在运行…'}],events:[],interactions:[]};
 if(scenario==='questions')c.active.interactions=[
   {id:'select',status:'pending',question:{title:'选择范围',message:'需要查看哪部分？',method:'select',options:['摘要','完整内容']}},

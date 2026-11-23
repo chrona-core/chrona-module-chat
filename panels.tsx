@@ -28,7 +28,6 @@ export function Tools({ conversation, catalog, busy, save }: {conversation: Conv
     group.push(tool);
     groups.set(tool.module, group);
   }
-  const limit = catalog.toolLimit ?? 100;
   const available = catalog.tools.filter(t => t.available !== false);
   return <form onSubmit={e => {e.preventDefault(); void save({...conversation.settings, tools:value});}} aria-label={t("应用工具设置")}>
     <FieldGroup className="gap-4">
@@ -37,9 +36,9 @@ export function Tools({ conversation, catalog, busy, save }: {conversation: Conv
         <Input id="chat-tool-search" placeholder={t("搜索应用或工具")} value={query} onChange={e => setQuery(e.target.value)} />
       </Field>
       <div className="flex flex-wrap items-center gap-2">
-        <span className="mr-auto text-sm text-muted-foreground">{t('已选 {0}/{1}', selected.size, limit)}</span>
+        <span className="mr-auto text-sm text-muted-foreground">{t('已选 {0}', selected.size)}</span>
         <Button variant="outline" size="sm" type="button" onClick={() => setValue([])}>{t("全部关闭")}</Button>
-        <Button variant="outline" size="sm" type="button" disabled={available.length > limit} onClick={() => setValue(available.map(t => t.target))}>{t("全部启用")}</Button>
+        <Button variant="outline" size="sm" type="button" onClick={() => setValue(available.map(t => t.target))}>{t("全部启用")}</Button>
       </div>
       <div className="max-h-[40dvh] divide-y divide-border overflow-auto overscroll-contain rounded-lg border border-input">
         {[...groups.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([app, entries]) => {
@@ -52,13 +51,13 @@ export function Tools({ conversation, catalog, busy, save }: {conversation: Conv
               <FieldSet className="gap-3">
                 <FieldLegend className="sr-only">{t('{0} 的工具', app)}</FieldLegend>
                 <div className="flex flex-wrap gap-2">
-                  <Button type="button" size="sm" variant="outline" disabled={!additions.length || selected.size + additions.length > limit} onClick={() => setValue([...value, ...additions.map(t => t.target)])}>{t("启用本组")}</Button>
+                  <Button type="button" size="sm" variant="outline" disabled={!additions.length} onClick={() => setValue([...value, ...additions.map(t => t.target)])}>{t("启用本组")}</Button>
                   <Button type="button" size="sm" variant="outline" disabled={!count} onClick={() => setValue(value.filter(t => !keys.has(targetKey(t))))}>{t("关闭本组")}</Button>
                 </div>
                 <FieldGroup className="gap-3">
                   {entries.map(t => {
                     const key = targetKey(t.target), checked = selected.has(key);
-                    const disabled = !checked && (t.available === false || selected.size >= limit);
+                    const disabled = !checked && t.available === false;
                     const fieldId = `chat-tool-${encodeURIComponent(key)}`;
                     const description = t.reason || t.description;
                     return <Field key={key} orientation="horizontal" data-disabled={disabled || undefined}>

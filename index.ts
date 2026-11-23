@@ -2,15 +2,33 @@ import { on, onDisconnect, chrona, ModelError, type CallTarget, type CallOptions
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Store } from './state';
-import { submittedReceipts } from './delivery';
+import { receiptWithMembers, submittedReceipts } from './delivery';
 import { readMindUpdates } from './mind-updates';
 import { mindTaskCall } from './mind-tasks';
-import { discoverTools, defaultTools, TOOL_LIMIT } from './tool-selection';
+import { discoverTools, defaultTools } from './tool-selection';
 import type { Conversation, Delivery, ModuleDirectory, ProviderConfig, ProviderList } from './view-types';
 type InputSchema = { properties?: Record<string, InputSchema | undefined> };
-type ToolArgs = { id: string; requestKey: string; emptyTools?: boolean; observe?: boolean; patch: string;
+type ToolArgs = { id: string; requestKey: string; requestId: string; emptyTools?: boolean; observe?: boolean; patch: string;
  key: string; kind: string; input: string; confirmed: boolean; revision: number; attachmentId: string; type: string; receiptId?: string };
 const store=new Store(chrona.paths.data,chrona.paths.content,chrona.call);
+async function configuredProvider(): Promise<string | null | undefined> {
+ const file = Bun.file(join(chrona.paths.data, 'chat-setup.json'));
+ if (!await file.exists()) return undefined;
+ const value = (await file.json() as { provider?: unknown })?.provider;
+ if (value !== null && (typeof value !== 'string' || !/^[a-z][a-z0-9-]{0,63}$/.test(value))) {
+  throw Error('默认 Provider 配置无效');
+ }
+ return value;
+}
+async function newConversationProvider() {
+ const preference = await configuredProvider();
+ if (preference === null) return '';
+ const providers = await chrona.call('agent.providers', typeof preference === 'string' ? { id: preference } : {}) as ProviderList;
+ const conversations = providers.items.filter(provider => provider.capabilities.conversation);
+ if (typeof preference === 'string') return conversations.some(provider => provider.id === preference) ? preference : '';
+ const available = conversations.filter(provider => provider.available);
+ return available.length === 1 ? available[0].id : '';
+}
 const dep=(name:string,tool:string)=>{const moduleId=chrona.dependencies[name];if(!moduleId)throw Error(name+' 未安装或未绑定');return {moduleId,tool};};
 function readModelsPage(value: unknown): {defaultModel:string|null;nextCursor:string|null;models:ProviderConfig['models']} {
  if(!value || typeof value!=='object' || !('data' in value) || !value.data || typeof value.data!=='object') throw Error('模型目录响应无效');
@@ -44,7 +62,7 @@ async function catalog(callId?:string){
   const warnings:string[]=[];
   await Promise.all([(async()=>{
   if(p.configuration){
-   try{const target={moduleId:p.moduleId,tool:p.configuration.tool};const contract=await call('modules.describe',{target});const schema=(contract as {inputSchema?:InputSchema}).inputSchema;
+   try{const target={moduleId:p.moduleId,tool:p.configuration.tool};const contract=await call('modules.tools',{target});const schema=(contract as {inputSchema?:InputSchema}).inputSchema;
     // This is a read-only view of the discovered configuration contract.
     if(schema?.properties?.view){const view=await call(target,{view:true});cfg.view=view;}
    }catch(e){warnings.push((e as Error).message);console.error(JSON.stringify({component:'chat',event:'configuration_read_failed',provider:p.id,error:String(e)}));}
@@ -79,13 +97,13 @@ async function catalog(callId?:string){
   }
   })()]);cfg.warning=warnings.filter(Boolean).join('；');
  }));
- return {providers:providers.items,tools,configs,limited:false,toolLimit:TOOL_LIMIT};
+ return {providers:providers.items,tools,configs};
  }finally{console.error(JSON.stringify({component:'chat',event:'catalog_timing',callId,startedAt,durationMs:performance.now()-started,spans}));}
 }
 async function deliveries(c:Conversation){
  const receipts=submittedReceipts(c) as Delivery[];
  for(const d of receipts){try{
-  d.receipt=await chrona.call('modules.receipt',{receiptId:d.receiptId}) as NonNullable<Delivery['receipt']>;const r=d.receipt;
+  d.receipt=receiptWithMembers(await chrona.call<NonNullable<Delivery['receipt']>>('modules.receipt',{receiptId:d.receiptId}));const r=d.receipt;
   d.requestKey=r.requestKey;d.approvalId=r.approvalId;d.state=({submitted:'候选已提交',pending_approval:'待批准',approved:'候选已批准',rejected:'候选已拒绝'} as Record<string,string>)[r.state]??'未知';
   const installed=await chrona.call('modules.list',{limit:100}) as ModuleDirectory;
   d.members=[];for(const member of r.members){const m=installed.items.find(m=>m.id===member.moduleId);const activated=m?.activeHash===member.hash&&m.health?.activation?.hash===member.hash&&m.health.activation.status==='verified';d.members.push({...member,implementationCheck:member.status,activation:activated?'已安装激活':'未知或尚未激活',health:m?.health??null,pageIdentity:'未知：公开 web.pages 只返回调用应用自己的页面，未提供其他应用的版本绑定页面查询',browserAcceptance:'未知，需要独立浏览器证据'});
@@ -100,7 +118,7 @@ on('tool',async event=>{
  const a=event.args as ToolArgs;let result:unknown;
  try{
   if (['read','execute','new-context','observations','snapshot','observation-inventory','observation-scope'].includes(event.id) && !store.version) {
-   const modules=await chrona.call('modules.list',{limit:100}) as ModuleDirectory;
+   const modules=await chrona.call('modules.list',{name:'chat',limit:1}) as ModuleDirectory;
    const self=modules.items.find(m=>m.name==='chat');
    store.version=self?.activeHash??''; store.moduleId=self?.id??'';
    if (!store.version) throw Error('无法核对 Chat 当前版本');
@@ -108,8 +126,16 @@ on('tool',async event=>{
   switch(event.id){
    case 'catalog':result=await catalog(event.call?.id);break;
    case 'list':result={items:store.list()};break;
+   case 'default-provider': return { result: { provider: await configuredProvider() ?? null } };
    case 'task-view':case 'task-control':result=await mindTaskCall((target,args)=>chrona.call(target,args),chrona.dependencies,event.caller,event.id,a);break;
-   case 'create':{result=store.created(a.requestKey,a.emptyTools===true);if(result)break;const p=await chrona.call('agent.providers',{}) as ProviderList;const available=p.items.filter(p=>p.available&&p.capabilities.conversation);result=store.create(available.length===1?available[0].id:'',a.emptyTools === true ? [] : defaultTools(await discoverTools(chrona.call)),a.requestKey,a.emptyTools===true);break;}
+   case 'create': {
+    result = store.created(a.requestKey, a.emptyTools === true);
+    if (result) break;
+    const provider = await newConversationProvider();
+    const catalog = a.emptyTools ? [] : await discoverTools(chrona.call);
+    result = store.create(provider, defaultTools(catalog), a.requestKey, a.emptyTools === true, a.emptyTools !== true);
+    break;
+   }
    case 'read':{
     const conversation=await store.reconcile(a.id,a.observe!==true),admission=store.observations.admission(a.id);
     const source=store.observations.scopeTool();
@@ -127,6 +153,12 @@ on('tool',async event=>{
    case 'image':result=store.image(a.id,a.attachmentId);break;
    case 'execute':store.mindTarget=chrona.dependencies.mind?{moduleId:chrona.dependencies.mind,tool:'context'}:null;result=await store.operate(a.id,a.key,a.kind,typeof a.input === 'string' ? JSON.parse(a.input) : a.input);break;
    case 'observations':result=store.observations.observations(a);break;
+   case 'request-status': {
+    const caller=event.caller;
+    const owner=caller?.kind==='owner';
+    if(!owner&&!(caller?.kind==='module'&&caller.moduleId===chrona.dependencies.mind))throw new ModelError('forbidden','请求状态仅供所有者和 Mind 核对');
+    result=store.requestStatus(a.requestId,!owner);break;
+   }
    case 'snapshot':result=store.observations.snapshot(a);break;
    case 'observation-inventory':result=store.observations.inventory(a);break;
    case 'observation-scope':result=store.observations.scopeTool(a);break;
@@ -149,7 +181,7 @@ let observing=false;
 const observationTimer=setInterval(()=>{if(observing)return;observing=true;void(async()=>{
  try{
   const active=(store.list() as Pick<Conversation,'id'|'active'>[]).filter(c=>c.active?.runId).slice(0,20);if(!active.length)return;
-  if(!store.version){const directory=await chrona.call('modules.list',{limit:100}) as ModuleDirectory;const self=directory.items.find(m=>m.name==='chat');if(!self?.activeHash)throw Error('Chat active identity unavailable');store.version=self.activeHash;store.moduleId=self.id;}
+  if(!store.version){const directory=await chrona.call('modules.list',{name:'chat',limit:1}) as ModuleDirectory;const self=directory.items.find(m=>m.name==='chat');if(!self?.activeHash)throw Error('Chat active identity unavailable');store.version=self.activeHash;store.moduleId=self.id;}
   for(const row of active)await store.reconcile(row.id,false);
  }catch(error){console.error(JSON.stringify({component:'chat',event:'foreground_observation_failed',error:error instanceof Error?error.message.slice(0,500):'unknown'}));}
  finally{observing=false;}

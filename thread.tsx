@@ -112,6 +112,8 @@ function RunContent({ run, fallback }: {run: Run; fallback?: string}) {
     </Trace>)}
     {run.liveReply && <Streamdown {...markdownProps} mode="streaming" isAnimating>{run.liveReply}</Streamdown>}
     {!blocks.some(b => b.kind === 'text') && fallback && <Streamdown {...markdownProps}>{fallback}</Streamdown>}
+    {run.executionError && <p className="chat-run-error">{run.executionError === '执行已中断' ? t('执行已中断') :
+      run.executionError === '执行未完成' ? t('执行未完成') : run.executionError}</p>}
     {run.error && <p className="chat-run-error">{run.error}</p>}
     {run.gaps?.map((gap, index) => <p key={index} className="chat-run-error">{gap.message}</p>)}
     {run.stopConfirmed && <p className="chat-run-error">{t("已停止")}</p>}

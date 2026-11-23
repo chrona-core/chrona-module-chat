@@ -16,7 +16,7 @@ let releaseProviders!:()=>void;const providersGate=new Promise<void>(resolve=>{r
 const run={runId:'sdk-run',contextId:'sdk-context',status:'running',active:true};
 const m=await startModule('index.ts',{stubs:{
   'modules.list':()=>({items:[{id:'chat',name:'chat',activeHash:'fixture-hash'}],nextCursor:null}),
-  'modules.describe':(args: {target?: unknown})=>args.target ? {inputSchema:{properties:{}}} : ({items:[{target:{moduleId:'chat',tool:'list'},description:'self'}],nextCursor:null}),
+  'modules.tools':(args: {target?: unknown})=>args.target ? {inputSchema:{properties:{}}} : ({items:[{target:{moduleId:'chat',tool:'list'},description:'self'}],nextCursor:null}),
   'agent.providers':async()=>{await providersGate;return {items:[{id:'pi',available:true,hash:'p',revision:'v',moduleId:'pi',configuration:{tool:'configure'},inspections:[{query:'models',scope:'provider',version:1}],capabilities:{conversation:true,images:true}}],nextCursor:null};},
   'agent.inspect':(args:unknown)=>{assert.deepEqual(args,{providerId:'pi',query:'models',version:1,args:{}});return {query:'models',version:1,data:{defaultModel:'pi/example',nextCursor:null,models:[{id:'pi/example',label:'Example',effort:{options:['low','high'],default:'low'}}]}};},
   'agent.run':(a:{tools: unknown},o:{mode?: string; key?: string})=>{assert.notEqual(o.mode,'async');assert.ok(o.key);assert.deepEqual(a.tools,[{moduleId:'chat',tool:'list'}]);return run;},
@@ -32,8 +32,8 @@ async function send(id:string,args:Record<string,unknown>={}){
 }
 try {
   const catalogRead=send('catalog');
-  for(let i=0;i<100&&!m.calls.some((call:{params:{target:unknown}})=>call.params.target==='modules.describe');i++)await new Promise(resolve=>setTimeout(resolve,5));
-  const discoveryStarted=m.calls.some((call:{params:{target:unknown}})=>call.params.target==='modules.describe');
+  for(let i=0;i<100&&!m.calls.some((call:{params:{target:unknown}})=>call.params.target==='modules.tools');i++)await new Promise(resolve=>setTimeout(resolve,5));
+  const discoveryStarted=m.calls.some((call:{params:{target:unknown}})=>call.params.target==='modules.tools');
   releaseProviders();const catalog=await catalogRead;
   assert.ok(discoveryStarted,'tool discovery must not wait for Provider health');
   assert.deepEqual(catalog.configs.pi.models,[{value:'pi/example',label:'Example',effort:{options:['low','high'],default:'low'}}]);

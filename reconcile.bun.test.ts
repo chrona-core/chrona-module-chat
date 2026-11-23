@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { defaultTools } from './tool-selection';
 import { Store, mergeTranscript } from './state';
 
 function deferred<T>() {
@@ -20,10 +21,12 @@ function readResult(runId = 'r1', ended = false, nextCursor: string | null = end
 async function fixture(fn: (f: any) => Promise<void>) {
   const dir = mkdtempSync(join(tmpdir(), 'chat-reconcile-'));
   const calls: any[] = [], reads: (() => Promise<any>)[] = [];
+  let recovered: any = null;
   let runs = 0, commandError = '', stopConfirmed = false;
   const store = new Store(join(dir, 'data'), join(dir, 'content'), async (target, args, options) => {
     calls.push(structuredClone({ target, args, options }));
     if (target === 'agent.providers') return { items: [{ id: 'pi', available: true, hash: 'h', revision: 'v', capabilities: { conversation: true } }] };
+    if (target === 'agent.recover') return recovered;
     if (target === 'agent.read') return reads.length ? reads.shift()!() : readResult(args.runId);
     if (commandError) throw Object.assign(Error('reply unknown'), { code: commandError });
     if (target === 'agent.run') return { runId: `r${++runs}`, contextId: 'ctx', status: 'running' };
@@ -40,9 +43,70 @@ async function fixture(fn: (f: any) => Promise<void>) {
     return { started: started.promise, resolve: result.resolve, reject: result.reject };
   };
   try {
-    await fn({ store, id: c.id, calls, reads, hold, commandError(value: string) { commandError = value; }, confirmStop() { stopConfirmed = true; } });
+    await fn({ store, id: c.id, calls, reads, hold, proof(value: any) { recovered = value; }, commandError(value: string) { commandError = value; }, confirmStop() { stopConfirmed = true; } });
   } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
 }
+
+test('a recovered admitted send preserves its historical image and a later draft', async()=>{
+ const dir=mkdtempSync(join(tmpdir(),'chat-recovered-image-'));
+ const store=new Store(join(dir,'data'),join(dir,'content'),async(target)=>{
+  if(target==='agent.providers')return {items:[{id:'pi',available:true,hash:'h',revision:'v',capabilities:{conversation:true,images:true}}]};
+  if(target==='agent.recover')return {state:'stopped',effectsPending:false,runId:'r',contextId:'ctx'};
+  throw Object.assign(Error('lost reply'),{code:'unknown'});
+ });
+ try{
+  store.version='old';let c=store.create('pi');c=store.upload(c.id,{base64:'iVBORw0KGgo=',name:'old.png',mime:'image/png'});
+  const attachment=c.attachments[0].id;c=store.draft(c.id,{draft:'original'},c.revision);c=await store.operate(c.id,'send','send',{});
+  store.draft(c.id,{draft:'next message'},c.revision);store.version='new';c=await store.reconcile(c.id);
+  expect(c.attachments).toEqual([]);expect(c.draft).toBe('next message');store.detach(c.id,attachment);
+  expect(store.image(c.id,attachment).base64).toBe('iVBORw0KGgo=');
+ }finally{store.close();rmSync(dir,{recursive:true,force:true});}
+});
+
+test('default tools retain every available tool across a large catalog', () => {
+ const tools = Array.from({ length: 105 }, (_, i) => ({ target: { moduleId: `app${i}`, tool: 'lookup' } }));
+ expect(defaultTools([...tools, { target: { moduleId: 'unavailable', tool: 'lookup' }, available: false }]))
+  .toEqual(tools.map(tool => tool.target));
+});
+
+test('saving an unchanged tool list explicitly switches to manual selection', () => {
+ const dir = mkdtempSync(join(tmpdir(), 'chat-tools-'));
+ try {
+  const store = new Store(dir, dir, async () => ({}));
+  const c = store.create('pi', [], undefined, false, true);
+  expect(store.draft(c.id, { settings: c.settings, autoTools: false }, c.revision).autoTools).toBe(false);
+ } finally {
+  rmSync(dir, { recursive: true, force: true });
+ }
+});
+
+test('upgraded Chat releases a stopped run only after outstanding effects settle', async () => {
+ await fixture(async ({store,id,calls,proof}: any) => {
+   const current=store.get(id);current.operations.push({key:'stop1',kind:'stop',target:'agent.stop',args:{runId:'r1'},applicationHash:'old',status:'unknown'});store.save(current);
+   store.version = 'new';
+   proof({state:'stopped',runId:'r1',contextId:'ctx',effectsPending:true});
+   expect((await store.reconcile(id)).active.runId).toBe('r1');
+   proof({state:'stopped',runId:'r1',contextId:'ctx',effectsPending:false});
+   const next=await store.reconcile(id);expect(next.active).toBeNull();expect(next.operations.find((o:any)=>o.key==='stop1').status).toBe('succeeded');
+   expect(calls.filter((c:any)=>c.target==='agent.run')).toHaveLength(1);
+ });
+});
+
+test('exact request status reads persisted evidence without replay and honors the sharing boundary', async () => {
+  await fixture(async ({ store, id, calls, reads }: any) => {
+    const count = calls.length;
+    expect(store.requestStatus('different-request', false)).toEqual({ found: false, ambiguous: false });
+    expect(store.requestStatus('send1', false)).toMatchObject({ found: true, requestRecorded: true, execution: { runId: 'r1', terminalConfirmed: false }, replyGenerated: false });
+    expect(calls).toHaveLength(count);
+    reads.push(async () => readResult('r1', true));
+    await store.reconcile(id, false);
+    expect(store.requestStatus('send1', false)).toMatchObject({ found: true, execution: { runId: 'r1', terminalConfirmed: true }, replyGenerated: true });
+    const admission = store.observations.admission.bind(store.observations);
+    store.observations.admission = () => null;
+    try { expect(store.requestStatus('send1', true)).toEqual({ found: false, ambiguous: false }); }
+    finally { store.observations.admission = admission; }
+  });
+});
 
 test('delayed read merges into the latest draft, settings, metadata, messages and operations', async () => {
   await fixture(async ({ store, id, hold }: any) => {
@@ -258,6 +322,22 @@ test('transcript record identities retain identical operations and update only t
 });
 
 
+test.each([undefined, 'pi:transcript-tail-truncated'])('preserves records when a Pi read is truncated (%s)', (id) => {
+  const earlier = { id: 'earlier', at: '1', kind: 'text', text: 'earlier' };
+  const latest = { id: 'latest', at: '2', kind: 'text', text: 'latest' };
+  const notice = { id, at: '', kind: 'text', text: '[Pi transcript gap] 1 inspected items omitted from this bounded tail.' };
+  const run: Parameters<typeof mergeTranscript>[0] = {};
+  mergeTranscript(run, [earlier]);
+  mergeTranscript(run, [notice, latest]);
+  mergeTranscript(run, [notice, latest]);
+  expect(run.transcript).toEqual([earlier, latest]);
+  expect(run.rawTail).toEqual([latest]);
+  expect(run.gaps?.map(gap => gap.reason)).toEqual(['transcript_tail_truncated']);
+
+  mergeTranscript(run, [{ at: '3', kind: 'text', text: 'unidentified record' }]);
+  expect(run.gaps?.map(gap => gap.reason)).toContain('missing_record_ids');
+});
+
 test('live text grows in the read response and leaves only the completed record in history', async () => {
   await fixture(async ({ store, id, reads }) => {
     for (const text of ['正在', '正在生成']) {
@@ -275,6 +355,19 @@ test('live text grows in the read response and leaves only the completed record 
   });
 });
 
+
+test('an interrupted run retains its failure and available transcript on subsequent reads', async () => {
+  await fixture(async ({ store, id, reads }) => {
+    const transcript = [{ id: 'partial-reply', kind: 'text', at: '1', text: '中断前的回复' }];
+    const terminal = readResult('r1', true);
+    reads.push(async () => ({ ...terminal, run: { ...terminal.run, status: 'failed', error: 'Pi run aborted' }, items: [], transcript }));
+    const settled = await store.reconcile(id, false);
+    expect(settled.active).toBeNull();
+    expect((await store.reconcile(id, false)).messages.at(-1).run).toMatchObject({
+      executionError: '执行已中断', error: null, transcript: expect.arrayContaining(transcript),
+    });
+  });
+});
 
 test('a delayed partial cannot reappear after a newer read saves the reply with the same cursor', async () => {
   await fixture(async ({ store, id, hold, reads }) => {

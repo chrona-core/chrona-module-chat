@@ -1,7 +1,6 @@
-export const TOOL_LIMIT = 100;
 export const targetKey = (t: any): string => typeof t === 'string' ? t : `${t.moduleId}.${t.tool}`;
 export function validateTools(tools: any[]) {
- if (!Array.isArray(tools) || tools.length > TOOL_LIMIT) throw Error(`内核每轮最多支持 ${TOOL_LIMIT} 个应用工具；当前 ${tools?.length ?? 0} 个，请手动选择后重试。`);
+ if (!Array.isArray(tools)) throw Error('工具选择必须是数组');
  if (new Set(tools.map(targetKey)).size !== tools.length) throw Error('工具选择不能重复');
  return tools;
 }
@@ -9,7 +8,7 @@ export async function discoverTools(call: any) {
  const modules: any[] = []; let cursor: string | undefined;
  do { const p: any = await call('modules.list', {limit:100, ...(cursor ? {cursor} : {})}); modules.push(...p.items); cursor=p.nextCursor??undefined; } while(cursor);
  const names = new Map(modules.map(m=>[m.id,m.name])); const tools = new Map<string, any>(); cursor=undefined;
- do { const p: any = await call('modules.describe', {audience:'user',limit:100,...(cursor?{cursor}:{})});
+ do { const p: any = await call('modules.tools', {audience:'user',limit:100,...(cursor?{cursor}:{})});
   for(const t of p.items??[]) {
    // audience:user is filtered by the current caller's discoveryAdmission.
    // selectContextTools includes systemEntries as well as module entries.
@@ -27,4 +26,6 @@ export async function discoverTools(call: any) {
  } while(cursor);
  return [...tools.values()];
 }
-export function defaultTools(tools: any[]) { return validateTools(tools.filter(t=>t.available!==false).map(t=>t.target)); }
+export function defaultTools(tools: any[]) {
+ return tools.filter(tool => tool.available !== false).map(tool => tool.target);
+}

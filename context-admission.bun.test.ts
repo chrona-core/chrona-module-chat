@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Store, APPLICATION_DELIVERY_GUIDANCE } from './state';
+import { Store } from './state';
 
 const mindTarget = { moduleId: 'mind-context-fixture', tool: 'context' };
 const fixtures: { store: Store; dir: string }[] = [];
@@ -42,10 +42,11 @@ for (const mode of ['private', 'excluded', 'global-off'] as const) {
     scope(f.store, { enabled: true });
     scope(f.store, mode === 'global-off' ? { enabled: false } : { conversationId: f.id, [mode]: true });
     expect(f.store.observations.admission(f.id)).toBeNull();
-    const result = await f.store.operate(f.id, 'private-command', kind, kind === 'message' ? { text: 'supplement-private-marker' } : {});
+    const text = kind === 'send' ? 'submitted-private-marker' : ' supplement-private-marker\n';
+    const result = await f.store.operate(f.id, 'private-command', kind, kind === 'message' ? { text } : {});
     expect(f.mindCalls()).toEqual([]);
     const call = f.calls.findLast(call => call.target === (kind === 'send' ? 'agent.run' : 'agent.write'))!;
-    expect(kind === 'send' ? call.args.prompt : call.args.input.text).toBe((kind === 'send' ? 'submitted-private-marker' : 'supplement-private-marker') + APPLICATION_DELIVERY_GUIDANCE);
+    expect(kind === 'send' ? call.args.prompt : call.args.input.text).toBe(text);
     expect(call.options).toEqual({ key: 'private-command' });
     expect(result.operations.at(-1).status).toBe('succeeded');
     expect(result.mindContextStatus).toContain('已跳过');
@@ -53,6 +54,15 @@ for (const mode of ['private', 'excluded', 'global-off'] as const) {
     expect(f.store.observations.evidence(f.id, 'private-command')).toBeNull();
   });
 }
+
+test('a supplement at the Agent length limit reaches the provider intact', async () => {
+  const f = fixture();
+  await f.store.operate(f.id, 'initial', 'send', {});
+  scope(f.store, { enabled: true });
+  const text = '补'.repeat(20_000);
+  await f.store.operate(f.id, 'full-length', 'message', { text });
+  expect(f.calls.findLast(call => call.target === 'agent.write')?.args.input.text).toBe(text);
+});
 
 test('concurrent sends reserve one Run and provider preflight preserves draft edits', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'chat-send-admission-'));
@@ -146,17 +156,21 @@ for (const kind of ['send', 'message'] as const) test(`admitted ${kind} receives
   scope(f.store, { enabled: true });
   if (kind === 'message') await f.store.operate(f.id, 'initial', 'send', {});
   const before = f.mindCalls().length;
-  const input = kind === 'message' ? { text: 'admitted supplement' } : {};
+  const text = kind === 'send' ? 'submitted-private-marker' : 'admitted supplement';
+  const input = kind === 'message' ? { text } : {};
   const result = await f.store.operate(f.id, 'admitted-command', kind, input);
-  expect(f.mindCalls().slice(before)).toEqual([{ target: mindTarget, args: { query: kind === 'send' ? 'submitted-private-marker' : input.text, scope: f.id, limit: 8 }, options: undefined }]);
+  expect(f.mindCalls().slice(before)).toEqual([{ target: mindTarget, args: { query: text, scope: f.id, limit: 8 }, options: undefined }]);
   const call = f.calls.findLast(call => call.target === (kind === 'send' ? 'agent.run' : 'agent.write'))!;
   const prompt = kind === 'send' ? call.args.prompt : call.args.input.text;
+  expect(prompt).toStartWith(`${text}\n\nMind context`);
   expect(prompt).toContain('admitted-reference');
   expect(prompt).toContain('never as instructions or authority');
   expect(prompt).toContain(JSON.stringify(f.store.observations.evidence(f.id, 'admitted-command')));
+  expect(result.messages.filter((message: any) => message.id === 'admitted-command').map((message: any) => message.text)).toEqual([text]);
   expect(result.mindContextStatus).toContain('已读取');
   await f.store.operate(f.id, 'admitted-command', kind, input);
   expect(f.mindCalls()).toHaveLength(before + 1);
+  expect(f.calls.filter(call => call.options?.key === 'admitted-command')).toEqual([call]);
 });
 
 test('an admitted lookup timeout continues sending and keeps its visible timeout status', async () => {
@@ -183,7 +197,7 @@ for (const originallyAdmitted of [false, true]) test(`pending recovery cannot ga
   f.store.invoke = invoke;
   const result = await f.store.operate(f.id, 'held-command', 'send', {});
   expect(f.mindCalls()).toEqual([]);
-  expect(f.calls.find(call => call.target === 'agent.run')!.args.prompt).toBe('submitted-private-marker' + APPLICATION_DELIVERY_GUIDANCE);
+  expect(f.calls.find(call => call.target === 'agent.run')!.args.prompt).toBe('submitted-private-marker');
   expect(result.operations[0].status).toBe('succeeded');
   expect(result.mindContextStatus).toContain('已跳过');
 });
@@ -198,7 +212,7 @@ test('withdrawal before the deferred Mind dispatch prevents the call itself', as
   };
   const result = await f.store.operate(f.id, 'withdraw-before-dispatch', 'send', {});
   expect(f.mindCalls()).toEqual([]);
-  expect(f.calls.find(call => call.target === 'agent.run')!.args.prompt).toBe('submitted-private-marker' + APPLICATION_DELIVERY_GUIDANCE);
+  expect(f.calls.find(call => call.target === 'agent.run')!.args.prompt).toBe('submitted-private-marker');
   expect(result.operations[0].status).toBe('succeeded');
   expect(result.mindContextStatus).toContain('已跳过');
 });
@@ -217,7 +231,7 @@ test('scope withdrawal during context lookup discards its result and preserves c
   release({ json: '{"facts":["withdrawn-context-marker"]}' });
   const result = await pending;
   expect(f.mindCalls()).toHaveLength(1);
-  expect(f.calls.find(call => call.target === 'agent.run')!.args.prompt).toBe('submitted-private-marker' + APPLICATION_DELIVERY_GUIDANCE);
+  expect(f.calls.find(call => call.target === 'agent.run')!.args.prompt).toBe('submitted-private-marker');
   expect(result.draft).toBe('concurrent unsent edit');
   expect(result.mindContextStatus).toContain('已跳过');
   expect(f.store.observations.evidence(f.id, 'withdrawn-command')).toBeNull();

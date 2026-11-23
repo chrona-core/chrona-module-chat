@@ -15,10 +15,11 @@
     "agent.inspect",
     "agent.run",
     "agent.read",
+    "agent.recover",
     "agent.write",
     "agent.stop",
     "agent.native",
-    "modules.describe",
+    "modules.tools",
     "modules.list",
     "modules.receipt",
     "modules.health",
@@ -35,6 +36,19 @@
     "test.ts"
   ],
   "tools": [
+    {
+      "name": "default-provider",
+      "description": "读取新对话的默认 Provider",
+      "visibility": ["owner"],
+      "readOnly": true,
+      "parameters": { "type": "object", "properties": {}, "required": [] },
+      "output": {
+        "type": "object",
+        "properties": { "provider": { "anyOf": [{ "type": "string" }, { "type": "null" }] } },
+        "required": ["provider"],
+        "additionalProperties": false
+      }
+    },
     {
       "name": "catalog",
       "readOnly": true,
@@ -592,6 +606,24 @@
         "required": [
           "json"
         ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "request-status",
+      "readOnly": true,
+      "description": "按原 Chat 发送或补充消息的精确请求标识读取持久状态。给出接收、原执行、已确认终态和是否生成答复。仅反映 Chat 记录，不证明其他应用已投递。Mind 只能读取已授权共享的会话。",
+      "visibility": ["owner", "modules"],
+      "idempotent": true,
+      "parameters": {
+        "type": "object",
+        "properties": { "requestId": { "type": "string" } },
+        "required": ["requestId"]
+      },
+      "output": {
+        "type": "object",
+        "properties": { "json": { "type": "string" } },
+        "required": ["json"],
         "additionalProperties": false
       }
     },

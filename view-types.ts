@@ -13,13 +13,13 @@ export type Tool = {
   available?: boolean; reason?: string;
 };
 export type Catalog = {
-  providers: ProviderList['items']; configs: Record<string, ProviderConfig>; tools: Tool[]; toolLimit?: number;
+  providers: ProviderList['items']; configs: Record<string, ProviderConfig>; tools: Tool[];
 };
 export type Attachment = { id: string; name: string };
 export type Run = {
   runId?: string; ended?: boolean; stopRequested?: boolean; stopConfirmed?: boolean;
   liveReply?: string | null;
-  observedStatus?: string; error?: string; gaps?: { message: string }[];
+  observedStatus?: string; executionError?: string | null; error?: string; gaps?: { message: string }[];
   transcript?: ({ kind: 'text'; text: string } |
     { kind: 'tool' | 'result'; text?: string; tool?: string; error?: boolean; args?: string; callId?: string })[];
   events?: { kind: string; payload?: { text?: string } }[];
@@ -44,7 +44,7 @@ export type Delivery = {
 };
 export type Conversation = {
   id: string; title: string; pinned: boolean; archived: boolean; draft: string; revision: number;
-  updatedAt?: string; attachments: Attachment[]; active: Run | null; operations: Operation[];
+  autoTools?: boolean; updatedAt?: string; attachments: Attachment[]; active: Run | null; operations: Operation[];
   settings: { providerId: string; model: string; thinking: string; tools: ToolTarget[] };
   messages: { id: string; role: string; text: string; attachments?: Attachment[]; run?: Run }[];
   context?: { providerId: string } | null;

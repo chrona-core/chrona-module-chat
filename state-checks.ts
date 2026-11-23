@@ -104,8 +104,9 @@ export async function runStateChecks() {
   await check('application upgrade retains messages and blocks old context',async f=>{
     f.store.version='v1';await f.store.operate(f.id,'s','send',{});f.end();let c=await f.store.reconcile(f.id);f.store.version='v2';
     c=f.store.draft(f.id,{draft:'new'},c.revision);c=await f.store.operate(f.id,'after-upgrade','send',{});
-    assert.equal(c.operations.at(-1).notAccepted,true);assert.equal(f.calls.filter((x:any)=>x.t==='agent.run').length,1);assert.equal(c.messages.length,2);
-    c=f.store.newContext(f.id,true);assert.equal(c.context,null);assert.equal(c.messages.length,2);
+    const runs = f.calls.filter((call:any)=>call.t==='agent.run');
+    assert.equal(runs.length,2); assert.equal(runs[1].a.contextId,undefined);
+    assert.equal(c.messages.filter((m:any)=>m.role==='user').length,2);
   });
   await check('Pi blocks sharing timestamp retain ordered identity',async()=>{
     const first={id:'first',kind:'text',at:'same',text:'First block'},second={id:'second',kind:'text',at:'same',text:'First block extended'};

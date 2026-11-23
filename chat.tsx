@@ -159,7 +159,7 @@ function Chat({ api, container }: { api: Api; container: HTMLElement }) {
 
   async function create(firstMessage?: string) {
     const stored = sessionStorage.getItem('chrona.chat.create-pending');
-    createKey.current ??= stored ? JSON.parse(stored) as CreateRequest : { key: crypto.randomUUID(), firstMessage, emptyTools: (catalog?.tools.filter(t => t.available !== false).length ?? 0) > (catalog?.toolLimit ?? 100) };
+    createKey.current ??= stored ? JSON.parse(stored) as CreateRequest : { key: crypto.randomUUID(), firstMessage, emptyTools: false };
     sessionStorage.setItem('chrona.chat.create-pending', JSON.stringify(createKey.current));
     setRetryCreate(true);
     const { key, emptyTools, firstMessage: submitted } = createKey.current;
@@ -267,12 +267,14 @@ function Chat({ api, container }: { api: Api; container: HTMLElement }) {
   const effort = effortLevels.includes(savedEffort) ? savedEffort : '';
   const effortLabels: Record<string, string> = {off:t('关闭'), minimal:t('最低'), low:t('低'), medium:t('中'), high:t('高'), xhigh:t('很高'), max:t('最高')};
   const settingsLocked = busy || !!active || !!pending || !!currentRequest || (!id && (!ready || !catalog || retryCreate));
-  function saveSettings(patch: Partial<Conversation['settings']>, close?: () => void) {
+  const selectedTools = conversation?.autoTools && catalog ? catalog.tools.filter(tool => tool.available !== false).map(tool => tool.target)
+    : conversation?.settings.tools;
+  function saveSettings(patch: Partial<Conversation['settings']>, close?: () => void, manualTools = false) {
     return task(async () => {
       const target = conversation ?? await create();
       if (!target) return;
       const settings = {...target.settings, ...patch};
-      update(await api('draft', {id: target.id, revision: target.revision, patch: JSON.stringify({settings})}));
+      update(await api('draft', {id: target.id, revision: target.revision, patch: JSON.stringify({settings, ...(manualTools ? { autoTools: false } : {})})}));
       close?.();
     });
   }
@@ -436,10 +438,10 @@ function Chat({ api, container }: { api: Api; container: HTMLElement }) {
                 </DropdownMenuRadioGroup>
               </DropdownMenuContent>
             </DropdownMenu>}
-            <InputGroupButton type="button" variant="ghost" size="sm" className="chat-tools-button" aria-label={conversation ? t('应用工具（已选 {0}/{1}）', conversation.settings.tools.length, catalog?.toolLimit ?? 100) : t('应用工具')} disabled={settingsLocked || !catalog} onClick={() => {
+            <InputGroupButton type="button" variant="ghost" size="sm" className="chat-tools-button" aria-label={selectedTools ? t('应用工具（已选 {0}）', selectedTools.length) : t('应用工具')} disabled={settingsLocked || !catalog} onClick={() => {
               if (conversation) setPanel('tools');
               else void task(async () => { if (await create()) setPanel('tools'); });
-            }}><Settings2 /><span>{t("应用工具")}</span>{conversation && <span>{conversation.settings.tools.length}/{catalog?.toolLimit ?? 100}</span>}</InputGroupButton>
+            }}><Settings2 /><span>{t("应用工具")}</span>{selectedTools && <span>{selectedTools.length}</span>}</InputGroupButton>
             {active && <InputGroupButton type="button" variant="outline" size="icon-sm" className="ml-auto rounded-full" aria-label={t("停止运行")} disabled={busy || !active.runId || !!active.stopRequested || !!pending || !!currentRequest} onClick={() => run('stop', {runId: active.runId})}><Square /></InputGroupButton>}
             <InputGroupButton type="submit" size="icon-sm" className={active ? 'rounded-full' : 'ml-auto rounded-full'} aria-label={active ? t('补充指令') : t('发送消息')} disabled={busy || !!pending || !!currentRequest || (!id && (!ready || !catalog || retryCreate)) || (!!active && !active.runId) || (!text.trim() && (!!active || !conversation?.attachments.length))}><ArrowUp /></InputGroupButton>
           </InputGroupAddon>
@@ -449,7 +451,7 @@ function Chat({ api, container }: { api: Api; container: HTMLElement }) {
     {panel && panel !== 'confirm' && <Dialog open modal="trap-focus" onOpenChange={open => {if (!open) setPanel(null);}}>
       <DialogContent container={container} className="max-h-[86dvh] overflow-auto overscroll-contain sm:max-w-xl">
         <DialogHeader><DialogTitle>{title[panel]}</DialogTitle></DialogHeader>
-        {panel === 'tools' && conversation && catalog && <Tools key={id} conversation={conversation} catalog={catalog} busy={settingsLocked} save={settings => saveSettings(settings, () => setPanel(null))} />}
+        {panel === 'tools' && conversation && catalog && <Tools key={id} conversation={{ ...conversation, settings: { ...conversation.settings, tools: selectedTools ?? [] } }} catalog={catalog} busy={settingsLocked} save={settings => saveSettings(settings, () => setPanel(null), true)} />}
         {panel === 'run' && conversation && <div className="grid gap-3">{active && <p>{t("当前执行 ·")} {active.observedStatus || t('正在启动')}{active.runId && <><br /><code>{active.runId}</code></>}</p>}{!conversation.operations.length && <p>{t("还没有执行记录")}</p>}{[...conversation.operations].reverse().map(op => <Card size="sm" key={op.key}><CardHeader><CardTitle>{{send:t('发送'), message:t('补充'), stop:t('停止'), answer:t('回答')}[op.kind] ?? op.kind} · {{succeeded:t('已受理'), rejected:t('已拒绝'), failed:t('失败')}[op.status] ?? t('待确认')}</CardTitle></CardHeader><CardContent>{(op.error || op.recoveryNotice) && <p>{op.recoveryNotice || op.error}</p>}<Collapsible><CollapsibleTrigger render={<Button variant="link" size="sm" />}>{t("请求编号")}</CollapsibleTrigger><CollapsibleContent><code>{op.key}</code></CollapsibleContent></Collapsible></CardContent></Card>)}</div>}
         {panel === 'scope' && <Scope api={api} id={id} run={task} busy={busy} />}
         {panel === 'delivery' && conversation && <Delivery conversation={conversation} busy={busy} refresh={() => task(async () => update(await api('delivery', {id})))} />}

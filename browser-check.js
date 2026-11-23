@@ -125,10 +125,16 @@ async page => {
     assert(await tool.getAttribute('aria-checked') === 'true', 'tool field label should toggle the checkbox');
     await tools.getByRole('button', {name:'保存工具'}).click();
     await tools.waitFor({state:'hidden'});
-    await button('应用工具（已选 1/100）').waitFor();
+    await button('应用工具（已选 1）').waitFor();
     await button('管理对话').click();
     await page.getByRole('dialog').getByRole('button', {name:'执行记录'}).waitFor();
     await page.keyboard.press('Escape');
+  }
+  await open('interrupted');
+  for (let visit = 0; visit < 2; visit++) {
+    await page.getByText('执行已中断', {exact:true}).waitFor();
+    await page.getByText(/已经整理了请求的内容/).waitFor();
+    if (visit === 0) await page.reload();
   }
   await open('stream');
   await page.locator('[data-streamdown=strong]').filter({hasText:'正在生成第一段'}).waitFor();
