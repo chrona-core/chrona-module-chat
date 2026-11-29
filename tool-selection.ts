@@ -1,14 +1,27 @@
-export const targetKey = (t: any): string => typeof t === 'string' ? t : `${t.moduleId}.${t.tool}`;
+import type { Conversation } from './view-types';
+
+export function delegatedTools(settings: Conversation['settings']) {
+ return settings.tools.map(target => {
+  const fields = settings.confirmTools?.[targetKey(target)];
+  if (fields === undefined) return target;
+  const [module, tool] = typeof target === 'string' ? target.split('.') : [];
+  const route = typeof target === 'string' ? { moduleId: `system:${module}`, tool } : target;
+  const confirmation = fields === false ? false : { previewFields: fields, allowForContext: true };
+  return { ...route, confirmation };
+ });
+}
+
+export const targetKey = (t: any): string => typeof t === 'string' ? t : `${t.moduleId.replace(/^system:/, '')}.${t.tool}`;
 export function validateTools(tools: any[]) {
  if (!Array.isArray(tools)) throw Error('工具选择必须是数组');
  if (new Set(tools.map(targetKey)).size !== tools.length) throw Error('工具选择不能重复');
  return tools;
 }
-export async function discoverTools(call: any) {
+export async function discoverTools(call: any, detail = false) {
  const modules: any[] = []; let cursor: string | undefined;
  do { const p: any = await call('modules.list', {limit:100, ...(cursor ? {cursor} : {})}); modules.push(...p.items); cursor=p.nextCursor??undefined; } while(cursor);
  const names = new Map(modules.map(m=>[m.id,m.name])); const tools = new Map<string, any>(); cursor=undefined;
- do { const p: any = await call('modules.tools', {audience:'user',limit:100,...(cursor?{cursor}:{})});
+ do { const p: any = await call('modules.tools', {audience:'user',limit:100,...(detail ? {detail:true} : {}),...(cursor?{cursor}:{})});
   for(const t of p.items??[]) {
    // audience:user is filtered by the current caller's discoveryAdmission.
    // selectContextTools includes systemEntries as well as module entries.

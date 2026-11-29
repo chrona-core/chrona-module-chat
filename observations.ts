@@ -125,7 +125,7 @@ export class Observations {
     if (!this.allowed(after.id)) return;
     const meta = this.meta(), priorMessages = new Map((before?.messages ?? []).map((m: any) => [m.id, m]));
     for (const m of after.messages) {
-      if (!m.id || !['user', 'assistant'].includes(m.role)) continue;
+      if (!m.id || m.channelNotice || !['user', 'assistant'].includes(m.role)) continue;
       const ref = { kind: 'message', id: objectId(after.id, m.id) };
       const exists = this.db.query('SELECT id FROM observation_objects WHERE kind=? AND id=?').get(ref.kind, ref.id);
       if (priorMessages.has(m.id) && !exists) continue;
@@ -141,6 +141,17 @@ export class Observations {
       const ref = { kind: 'operation', id: objectId(after.id, op.key) };
       if (prior && !this.db.query('SELECT id FROM observation_objects WHERE kind=? AND id=?').get(ref.kind, ref.id) && prior.createdAt < meta.enabledAt) continue;
       this.put(after.id, ref, { kind: 'operation', occurredAt: op.errors?.at(-1)?.at ?? op.createdAt, actor: 'application', origin: { rootId: after.id, ...(op.output?.runId || op.args?.runId ? { runId: op.output?.runId ?? op.args.runId } : {}) }, content: { text: JSON.stringify({ operation: ['send','message','answer','stop'].includes(op.kind) ? op.kind : 'operation', status: op.status, error: !!op.errors?.length, errorCode: ['invalid','forbidden','conflict','not_found','unavailable','failed','transport','unknown'].includes(op.errorCode) ? op.errorCode : op.errors?.length ? 'failed' : null }), truncated: false } });
+    }
+    if (before?.active?.runId && !after.active) {
+      const completed = after.messages.find((m: any) => m.run?.runId === before.active.runId && m.run.key === before.active.key);
+      const run = completed?.run;
+      const op = after.operations.find((entry: any) => entry.key === run?.key);
+      if (op && op.sourceAdmission === this.admission(after.id) && ['failed','timed_out','provider_unavailable'].includes(run.observedStatus)) {
+        this.put(after.id, { kind: 'operation', id: objectId(after.id, `run:${run.runId}`) }, {
+          kind: 'operation', occurredAt: completed.at ?? stamp(), actor: 'application', origin: { rootId: after.id, runId: run.runId },
+          content: { text: JSON.stringify({ operation: 'execution', status: run.observedStatus, error: true }), truncated: false },
+        });
+      }
     }
     // Foreground responsibility is an owner fact, not a claim parsed from model text.
     // Only conversations with a submitted, observable message participate.

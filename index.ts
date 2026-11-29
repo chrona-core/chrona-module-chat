@@ -8,9 +8,12 @@ import { mindTaskCall } from './mind-tasks';
 import { discoverTools, defaultTools } from './tool-selection';
 import type { Conversation, Delivery, ModuleDirectory, ProviderConfig, ProviderList } from './view-types';
 type InputSchema = { properties?: Record<string, InputSchema | undefined> };
-type ToolArgs = { id: string; requestKey: string; requestId: string; emptyTools?: boolean; observe?: boolean; patch: string;
- key: string; kind: string; input: string; confirmed: boolean; revision: number; attachmentId: string; type: string; receiptId?: string };
+type ToolArgs = { id: string; requestKey: string; requestId: string; emptyTools?: boolean; observe?: boolean; cached?: boolean; patch: string;
+ key: string; kind: string; input: string; confirmed: boolean; revision: number; attachmentId: string; ref: string; pursuitId?: string; type: string; receiptId?: string; runId: string; cursor?: string;
+ text: string; userReply?: boolean; quote?: string; images?: {name: string; mime: string; base64: string}[] };
 const store=new Store(chrona.paths.data,chrona.paths.content,chrona.call);
+store.version=chrona.self.hash;
+store.moduleId=chrona.self.moduleId;
 async function configuredProvider(): Promise<string | null | undefined> {
  const file = Bun.file(join(chrona.paths.data, 'chat-setup.json'));
  if (!await file.exists()) return undefined;
@@ -55,7 +58,7 @@ async function catalog(callId?:string){
   finally{spans.push({target:typeof target==='string'?target:`${target.moduleId}.${target.tool}`,startMs:start-started,durationMs:performance.now()-start});}
  };
  try{
- const [providers,tools]=await Promise.all([call('agent.providers',{}) as Promise<ProviderList>,discoverTools(call)]);
+ const [providers,tools]=await Promise.all([call('agent.providers',{}) as Promise<ProviderList>,discoverTools(call, true)]);
  const configs:Record<string,ProviderConfig>={};
  await Promise.all(providers.items.map(async p=>{
   const cfg:ProviderConfig={models:[],defaultModel:null,warning:''};configs[p.id]=cfg;
@@ -114,15 +117,24 @@ async function deliveries(c:Conversation){
  current.deliveries=[...current.deliveries.filter(receipt=>!updates.has(receipt.receiptId)),...receipts];
  return store.save(current);
 }
+const live = new Map<string, { runId: string; reply?: string | null }>();
+const changeTools = new Set(['create', 'execute', 'edit', 'delete', 'upload', 'detach', 'draft', 'new-context', 'channel-open', 'channel-send', 'channel-record-notice']);
+const pendingPublications = new Map<string, boolean>();
+async function publishConversation(id: string, invalidate = false) {
+ try {
+  await chrona.call(dep('web', 'publish'), { topic: 'conversation.updated', payload: { id }, ...(invalidate ? { invalidate: ['runs', 'today', 'recent-chat'] } : {}) });
+ } catch (error) {
+  pendingPublications.set(id, (pendingPublications.get(id) ?? false) || invalidate);
+  console.error(JSON.stringify({ component: 'chat', event: 'web_publish_failed', id, error: String(error) }));
+ }
+}
+function visibleRun(run: Conversation['active'], reply?: string | null) {
+ return JSON.stringify(run && [run.runId, run.transcript, run.events?.length, run.interactions, run.ended, run.observedStatus, run.stopRequested, run.stopConfirmed, run.executionError, run.error, reply]);
+}
 on('tool',async event=>{
  const a=event.args as ToolArgs;let result:unknown;
+
  try{
-  if (['read','execute','new-context','observations','snapshot','observation-inventory','observation-scope'].includes(event.id) && !store.version) {
-   const modules=await chrona.call('modules.list',{name:'chat',limit:1}) as ModuleDirectory;
-   const self=modules.items.find(m=>m.name==='chat');
-   store.version=self?.activeHash??''; store.moduleId=self?.id??'';
-   if (!store.version) throw Error('无法核对 Chat 当前版本');
-  }
   switch(event.id){
    case 'catalog':result=await catalog(event.call?.id);break;
    case 'list':result={items:store.list()};break;
@@ -136,22 +148,91 @@ on('tool',async event=>{
     result = store.create(provider, defaultTools(catalog), a.requestKey, a.emptyTools === true, a.emptyTools !== true);
     break;
    }
+   case 'channel-origin': {
+    if (event.caller?.kind !== 'module' || event.caller.moduleId !== chrona.dependencies.mind) throw new ModelError('forbidden', 'Only the configured Mind may check an observed conversation route');
+    const conversation = store.get(a.id);
+    const admission = store.observations.admission(a.id);
+    result = admission && conversation.origin ? { ...conversation.origin, admission } : null;
+    break;
+   }
+   case 'channel-open': case 'channel-send': case 'channel-status': case 'channel-record-notice': {
+    const caller = event.caller;
+    if (caller?.kind !== 'module' || caller.module !== 'qq') throw new ModelError('forbidden', '渠道会话仅供已安装的 QQ 应用调用');
+    if (event.id === 'channel-open' && (!a.requestKey.trim() || a.requestKey.length > 128) ||
+     event.id !== 'channel-open' && (!a.id || a.id.length > 128 || !a.requestId.trim() || a.requestId.length > 200) ||
+     event.id === 'channel-send' && (a.text.length > 20_000 || (a.quote?.length ?? 0) > 8_000 || (a.images?.length ?? 0) > 10) ||
+     event.id === 'channel-record-notice' && (!a.text.trim() || a.text.length > 4_000 || a.pursuitId !== undefined && !/^[a-f0-9-]{36}$/.test(a.pursuitId))) {
+     throw new ModelError('invalid', '渠道会话请求超出允许范围');
+    }
+    const origin = { moduleId: caller.moduleId, name: caller.module };
+    if (event.id === 'channel-open') {
+     const key = `channel:${new Bun.CryptoHasher('sha256').update(JSON.stringify([caller.moduleId, a.requestKey])).digest('hex')}`;
+     const previous = store.created(key);
+     if (previous) { result = { id: previous.id }; break; }
+     const provider = await newConversationProvider();
+     result = { id: store.create(provider, [], key, false, false, origin).id };
+     break;
+    }
+    store.mindTarget = chrona.dependencies.mind ? {moduleId:chrona.dependencies.mind,tool:'context'} : null;
+    if (event.id === 'channel-send') {
+     const delivery = await store.channelMessage(a.id, origin, a.requestId, a.text, a.images ?? [], a.quote);
+     result = delivery ? { accepted: true } : null;
+    } else if (event.id === 'channel-record-notice') result = store.recordChannelNotice(a.id, origin.moduleId, a.requestId, a.text, a.userReply === true, a.pursuitId);
+    else result = await store.channelStatus(a.id, origin.moduleId, a.requestId);
+    break;
+   }
    case 'read':{
-    const conversation=await store.reconcile(a.id,a.observe!==true),admission=store.observations.admission(a.id);
+    const conversation=a.cached===true ? {...store.get(a.id)} as Conversation : await store.reconcile(a.id,a.observe!==true) as Conversation,admission=store.observations.admission(a.id);
+    const latest=live.get(a.id);
+    if(conversation.active && latest && latest.runId===conversation.active.runId && latest.reply && !conversation.active.ended) conversation.active={...conversation.active,liveReply:latest.reply};
     const source=store.observations.scopeTool();
     const updates=admission?await readMindUpdates((target,args)=>chrona.call(target,args),chrona.dependencies.mind,a.id,
      {epoch:source.epoch,scopeRevision:source.revision}):[];
     const current=store.observations.scopeTool();
     result={...conversation,mindUpdates:admission&&current.epoch===source.epoch&&current.revision===source.revision?updates:[]};break;
    }
-   case 'draft':result=store.draft(a.id,JSON.parse(a.patch),a.revision);break;
+   case 'transcript-page': {
+    const c = store.get(a.id) as Conversation;
+    if (c.active?.runId !== a.runId && !c.messages.some(message => message.run?.runId === a.runId)) {
+     throw new ModelError('not_found', '执行记录不属于此对话');
+    }
+    try {
+     const reply = await chrona.call('agent.read', {runId: a.runId, transcriptPage: {limit: 50, ...(a.cursor ? {cursor: a.cursor} : {})}});
+     if (!('transcriptPage' in reply)) throw new ModelError('failed', '执行记录分页响应缺失');
+     result = { status: 'available', ...reply.transcriptPage };
+    } catch (error) {
+     if (!(error instanceof ModelError)) throw error;
+     if (error.reason === 'cursor_expired') result = { status: 'expired' };
+     else if (error.reason === 'unsupported') result = { status: 'unsupported' };
+     else throw error;
+    }
+    break;
+   }
+   case 'draft': {
+    const patch=JSON.parse(a.patch);
+    if (patch.settings && event.call?.executionRunId) throw new ModelError('forbidden', '会话工具设置需要用户决定');
+    result=store.draft(a.id,patch,a.revision);
+    break;
+   }
    case 'edit':result=store.edit(a.id,JSON.parse(a.patch));break;
    case 'delete':result=store.delete(a.id,a.confirmed);break;
    case 'upload':result=store.upload(a.id,a);break;
    case 'detach':result=store.detach(a.id,a.attachmentId);break;
    case 'new-context':result=store.newContext(a.id,a.confirmed);break;
+   case 'attachment-content': {
+    const ref = /^chat\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/.exec(a.ref);
+    if (!ref) throw new ModelError('invalid', '无效的对话附件引用');
+    return { result: store.image(ref[1]!, ref[2]!) };
+   }
    case 'image':result=store.image(a.id,a.attachmentId);break;
-   case 'execute':store.mindTarget=chrona.dependencies.mind?{moduleId:chrona.dependencies.mind,tool:'context'}:null;result=await store.operate(a.id,a.key,a.kind,typeof a.input === 'string' ? JSON.parse(a.input) : a.input);break;
+   case 'execute': {
+    if (['answer', 'revoke-tool-allowances', 'send'].includes(a.kind) && event.call?.executionRunId) {
+     throw new ModelError('forbidden', '会话确认和撤销需要用户决定');
+    }
+    store.mindTarget=chrona.dependencies.mind?{moduleId:chrona.dependencies.mind,tool:'context'}:null;
+    result=await store.operate(a.id,a.key,a.kind,typeof a.input === 'string' ? JSON.parse(a.input) : a.input);
+    break;
+   }
    case 'observations':result=store.observations.observations(a);break;
    case 'request-status': {
     const caller=event.caller;
@@ -166,25 +247,65 @@ on('tool',async event=>{
    case 'delivery':{const c=store.get(a.id) as Conversation;if(a.receiptId&&!c.deliveries.some(d=>d.receiptId===a.receiptId))c.deliveries.push({receiptId:a.receiptId,state:'待核对用户指定回执'});result=await deliveries(c);break;}
    default:throw Error('未知工具');
   }
+  if (result && changeTools.has(event.id)) {
+   const id = event.id === 'channel-record-notice' ? a.id : (result as { id?: string }).id ?? a.id;
+   if (event.id === 'delete' && id) live.delete(id);
+   if ((result as Conversation).active?.runId || event.id === 'channel-send') wakeObserver();
+   if (id) void publishConversation(id, event.id === 'delete' || event.id === 'create' || event.id === 'edit' || event.id === 'channel-open' || event.id === 'channel-send' || event.id === 'execute');
+  }
   return {result:{json:JSON.stringify(result)}};
  }catch(e){const error=e as Error & {code?:string};console.error(JSON.stringify({component:'chat',event:event.id,error:error.message}));throw new ModelError(error.code??'failed',error.message);}
 });
 on('activated',async()=>{
  // The approved integration observes future sent facts by default; any explicit scope choice wins.
  const learning=store.observations.scopeTool();if(learning.revision===0&&!learning.enabled)store.observations.scopeTool({expectedRevision:0,enabled:true});
- await chrona.call(dep('web','page-set'),{id:'main',title:'Chat',layout:'workspace',javascript:readFileSync(join(chrona.paths.module,'dist/ui.js'),'utf8'),css:readFileSync(join(chrona.paths.module,'dist/ui.css'),'utf8'),tools:['catalog','list','create','read','draft','edit','delete','upload','detach','image','execute','native','delivery','new-context','observation-scope','task-view','task-control']});
+ await chrona.call(dep('web','page-set'),{id:'main',title:'Chat',layout:'workspace',icon:'message-square',description:'Start a conversation or continue ongoing work.',content:{tool:'attachment-content'},javascript:readFileSync(join(chrona.paths.module,'dist/ui.js'),'utf8'),css:readFileSync(join(chrona.paths.module,'dist/ui.css'),'utf8'),tools:['catalog','list','create','read','transcript-page','draft','edit','delete','upload','detach','execute','native','delivery','new-context','observation-scope','task-view','task-control']});
 });
 
-// Chat remains responsible for observing its own foreground Run after the browser closes.
-// This only reads existing Agent runs; uncertain commands keep their original receipt and are never replayed here.
-let observing=false;
-const observationTimer=setInterval(()=>{if(observing)return;observing=true;void(async()=>{
- try{
-  const active=(store.list() as Pick<Conversation,'id'|'active'>[]).filter(c=>c.active?.runId).slice(0,20);if(!active.length)return;
-  if(!store.version){const directory=await chrona.call('modules.list',{name:'chat',limit:1}) as ModuleDirectory;const self=directory.items.find(m=>m.name==='chat');if(!self?.activeHash)throw Error('Chat active identity unavailable');store.version=self.activeHash;store.moduleId=self.id;}
-  for(const row of active)await store.reconcile(row.id,false);
- }catch(error){console.error(JSON.stringify({component:'chat',event:'foreground_observation_failed',error:error instanceof Error?error.message.slice(0,500):'unknown'}));}
- finally{observing=false;}
-})();},10000);
-observationTimer.unref();
-onDisconnect(()=>{clearInterval(observationTimer);});
+// Observe existing runs independently of the browser and keep partial text in memory.
+let observationTimer: ReturnType<typeof setTimeout>;
+let disconnected = false;
+function scheduleObservation(delay: number) {
+ if (disconnected) return;
+ observationTimer = setTimeout(() => void observe(), delay);
+ observationTimer.unref();
+}
+let observing = false;
+async function observe() {
+ observing = true;
+ let active = false;
+ try {
+  await Promise.all([...pendingPublications].map(([id, invalidate]) => {
+   pendingPublications.delete(id);
+   return publishConversation(id, invalidate);
+  }));
+  const rows = store.activeRuns();
+  active = rows.length > 0;
+  await Promise.all(rows.map(async row => {
+   try {
+    const run = row.active;
+    const previous = live.get(row.id);
+    const next = await store.reconcile(row.id, false) as Conversation;
+    const visible = next.active;
+    if (visible?.runId && !visible.ended) live.set(row.id, {runId: visible.runId, reply: visible.liveReply});
+    else live.delete(row.id);
+    const ended = !visible || !run.ended && !!visible.ended;
+    if (ended || visibleRun(run, previous?.reply) !== visibleRun(visible, visible?.liveReply)) await publishConversation(row.id, ended);
+   } catch (error) {
+    console.error(JSON.stringify({component:'chat',event:'foreground_observation_failed',id:row.id,error:String(error)}));
+   }
+  }));
+ } catch (error) {
+  console.error(JSON.stringify({ component: 'chat', event: 'foreground_inventory_failed', error: String(error) }));
+ } finally {
+  observing = false;
+  scheduleObservation(active ? 250 : pendingPublications.size ? 1_000 : 10_000);
+ }
+}
+function wakeObserver() {
+ if (observing || disconnected) return;
+ clearTimeout(observationTimer);
+ scheduleObservation(250);
+}
+scheduleObservation(10_000);
+onDisconnect(()=>{disconnected=true;clearTimeout(observationTimer);});

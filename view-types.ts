@@ -10,7 +10,8 @@ export type ProviderConfig = {
 };
 export type Tool = {
   target: ToolTarget; module: string; name: string; label?: string; description: string;
-  available?: boolean; reason?: string;
+  available?: boolean; reason?: string; policy?: "allow" | "ask";
+  inputSchema?: { properties?: Record<string, unknown> };
 };
 export type Catalog = {
   providers: ProviderList['items']; configs: Record<string, ProviderConfig>; tools: Tool[];
@@ -19,16 +20,16 @@ export type Attachment = { id: string; name: string };
 export type Run = {
   runId?: string; ended?: boolean; stopRequested?: boolean; stopConfirmed?: boolean;
   liveReply?: string | null;
-  observedStatus?: string; executionError?: string | null; error?: string; gaps?: { message: string }[];
+  observedStatus?: string; executionError?: string | null; error?: string; gaps?: { reason?: string; message: string }[];
   transcript?: ({ kind: 'text'; text: string } |
     { kind: 'tool' | 'result'; text?: string; tool?: string; error?: boolean; args?: string; callId?: string })[];
   events?: { kind: string; payload?: { text?: string } }[];
-  interactions?: { id: string; status: string; question: {
+  interactions?: { id: string; status: string; source?: 'tool-confirmation'; expiresAt?: string; question: {
     title: string; message: string; method: string; options: string[]; prefill?: string;
   } }[];
 };
 export type Operation = {
-  key: string; kind: string;
+  key: string; kind: string; input?: Record<string, unknown>;
   status: string; recoveryNotice?: string; error?: string; snapshot?: { attachments?: Attachment[] };
 };
 export type DeliveryMember = { moduleId: string; hash: string; status: string; name?: string; activation?: string };
@@ -44,14 +45,15 @@ export type Delivery = {
 };
 export type Conversation = {
   id: string; title: string; pinned: boolean; archived: boolean; draft: string; revision: number;
+  origin?: { moduleId: string; name: string };
   autoTools?: boolean; updatedAt?: string; attachments: Attachment[]; active: Run | null; operations: Operation[];
-  settings: { providerId: string; model: string; thinking: string; tools: ToolTarget[] };
+  settings: { providerId: string; model: string; thinking: string; tools: ToolTarget[]; confirmTools?: Record<string, string[] | false>; confirmationTimeoutSeconds?: number };
   messages: { id: string; role: string; text: string; attachments?: Attachment[]; run?: Run }[];
-  context?: { providerId: string } | null;
+  context?: { providerId: string; contextId?: string } | null;
   deliveries: Delivery[]; mindContextStatus?: string;
   mindUpdates?: { status: string; goal: string; waitReason?: string; nextStep?: string }[];
 };
-export type ConversationSummary = Pick<Conversation, 'id' | 'title' | 'pinned' | 'archived'>;
+export type ConversationSummary = Pick<Conversation, 'id' | 'title' | 'pinned' | 'archived' | 'origin'>;
 export type ObservationScope = {
   revision: number; enabled: boolean; conversation?: { id: string; excluded: boolean; private: boolean };
 };

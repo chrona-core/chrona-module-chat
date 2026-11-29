@@ -1,45 +1,22 @@
-import { isValidElement, type ReactNode } from 'react';
+import { type ReactNode } from 'react';
 import { useTranslation } from './locale';
-import { Paperclip, Terminal } from 'lucide-react';
-import { defaultRehypePlugins, Streamdown, type Components } from 'streamdown';
-import { Button } from './button';
-import { Input } from './input';
-import { Empty, EmptyTitle } from './elements/empty';
-import { Textarea } from './textarea';
-import { Message, MessageContent, MessageFooter } from './elements/message';
-import { Bubble, BubbleContent } from './elements/bubble';
-import { MessageScroller, MessageScrollerButton, MessageScrollerContent, MessageScrollerItem, MessageScrollerProvider, MessageScrollerViewport } from './elements/message-scroller';
-import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceIcon, TraceLine, TraceTitle } from './elements/trace';
-import { Attachment as FileAttachment, AttachmentTitle } from './elements/attachment';
+import { Button, CodeBlock, Collapsible, ConversationKit, DecisionCard, Input, Markdown, Textarea } from '@chrona/web-ui';
+import { ChevronDown, Terminal } from 'lucide-react';
 import type { Attachment, Conversation, Run } from './view-types';
 
-import { CodeBlock, CodeBlockActions, CodeBlockContent, CodeBlockCopyButton, CodeBlockHeader } from './elements/code-block';
-import { Questionnaire, QuestionnaireActions, QuestionnaireChoice, QuestionnaireChoices, QuestionnaireDescription, QuestionnaireItem, QuestionnaireSubmit, QuestionnaireTitle } from './elements/questionnaire';
-
-const markdownComponents: Components = {
-  pre({children}) {
-    const code = isValidElement<{children?: ReactNode}>(children) ? children.props.children : children;
-    const text = typeof code === 'string' ? code : '';
-    return <CodeBlock>
-      <CodeBlockHeader><CodeBlockActions><CodeBlockCopyButton value={text} /></CodeBlockActions></CodeBlockHeader>
-      <CodeBlockContent lineNumbers>{text}</CodeBlockContent>
-    </CodeBlock>;
-  },
-};
-const markdownProps = {
-  className: 'chat-markdown',
-  mode: 'static' as const,
-  components: markdownComponents,
-  rehypePlugins: [defaultRehypePlugins.sanitize!, defaultRehypePlugins.harden!],
-  disallowedElements: ['img'],
-  skipHtml: true,
-};
+const { MessageScroller, MessageItem, UserBubble } = ConversationKit;
+function Trace({ children }: { children: ReactNode }) { return <ul className="chat-trace">{children}</ul>; }
+function TraceLine({ children }: { children: ReactNode }) { return <span className="chat-trace-line"><Terminal />{children}</span>; }
+const TraceCollapsible = Collapsible.Root;
 
 function summarizeToolArgs(raw?: string) {
   if (!raw) return '';
   let args: unknown;
   try { args = JSON.parse(raw); }
-  catch { return /^[\s]*[\[{]/.test(raw) ? '' : raw; }
+  catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    return /^[\s]*[\[{]/.test(raw) ? '' : raw;
+  }
   if (typeof args === 'string') return args;
   if (!args || typeof args !== 'object' || Array.isArray(args)) return '';
   const fields = Object.entries(args);
@@ -52,7 +29,7 @@ function summarizeToolArgs(raw?: string) {
   ).slice(0, 3).join(' · ');
 }
 
-function RunContent({ run, fallback }: {run: Run; fallback?: string}) {
+function RunContent({ run, fallback, openHistory }: {run: Run; fallback?: string; openHistory(runId: string): void}) {
   const t = useTranslation();
   const transcript = run.transcript ?? [];
   type ToolPart = Exclude<(typeof transcript)[number], {kind: 'text'}>;
@@ -88,99 +65,80 @@ function RunContent({ run, fallback }: {run: Run; fallback?: string}) {
     steps.push(step);
   }
   return <>
-    {blocks.map((block, index) => block.kind === 'text' ? <Streamdown key={index} {...markdownProps}>{block.text}</Streamdown> : <Trace key={index}>
+    {blocks.map((block, index) => block.kind === 'text' ? <Markdown key={index} content={block.text} /> : <Trace key={index}>
       {block.steps.map(({call, result}, i) => {
         const key = call?.callId ?? result?.callId ?? i;
         const toolName = call?.tool || result?.tool || t('工具执行');
         const summary = summarizeToolArgs(call?.args).replace(/\r\n?|\n/g, ' ↵ ').trim();
         const hasError = result?.error || (!result && run.ended);
         const output = result?.text || (hasError ? t('未收到工具结果') : result ? t('无输出') : undefined);
-        const line = <TraceLine status={hasError ? 'error' : !result ? 'running' : undefined}>
-          <TraceIcon><Terminal /></TraceIcon>
-          <TraceTitle title={summary || undefined}><strong className="font-medium">{toolName}</strong>{summary && <> <code>{summary}</code></>}</TraceTitle>
-        </TraceLine>;
-        return output !== undefined ? <TraceCollapsible key={key}>
-          <TraceCollapsibleTrigger>{line}</TraceCollapsibleTrigger>
-          <TraceCollapsibleContent>
-            <CodeBlock size="sm">
-              <CodeBlockActions><CodeBlockCopyButton value={output} /></CodeBlockActions>
-              <CodeBlockContent wrap className="max-h-64 pe-10">{output}</CodeBlockContent>
-            </CodeBlock>
-          </TraceCollapsibleContent>
-        </TraceCollapsible> : <div key={key}>{line}</div>;
+        const line = <TraceLine><strong>{toolName}</strong>{summary && <code title={summary}>{summary}</code>}{(hasError || !result) && <span>{hasError ? t('失败') : t('执行中')}</span>}</TraceLine>;
+        return <li key={key}>{output === undefined ? line : <TraceCollapsible>
+          <Collapsible.Trigger className="chat-trace-trigger">{line}<ChevronDown /></Collapsible.Trigger>
+          <Collapsible.Panel><CodeBlock code={output} /></Collapsible.Panel>
+        </TraceCollapsible>}</li>;
       })}
     </Trace>)}
-    {run.liveReply && <Streamdown {...markdownProps} mode="streaming" isAnimating>{run.liveReply}</Streamdown>}
-    {!blocks.some(b => b.kind === 'text') && fallback && <Streamdown {...markdownProps}>{fallback}</Streamdown>}
+    {run.liveReply && <Markdown content={run.liveReply} />}
+    {!blocks.some(b => b.kind === 'text') && fallback && <Markdown content={fallback} />}
     {run.executionError && <p className="chat-run-error">{run.executionError === '执行已中断' ? t('执行已中断') :
       run.executionError === '执行未完成' ? t('执行未完成') : run.executionError}</p>}
     {run.error && <p className="chat-run-error">{run.error}</p>}
-    {run.gaps?.map((gap, index) => <p key={index} className="chat-run-error">{gap.message}</p>)}
-    {run.stopConfirmed && <p className="chat-run-error">{t("已停止")}</p>}
+    {run.gaps?.map((gap, index) => gap.reason === 'transcript_tail_truncated' && run.runId
+      ? <div key={index} className="chat-stack"><p className="chat-muted">{t('本轮只同步了最近一段执行记录。')}</p>
+          <Button variant="outline" size="sm" onClick={() => openHistory(run.runId!)}>{t('查看执行记录')}</Button></div>
+      : <p key={index} className="chat-run-error">{gap.message}</p>)}
+    {run.stopConfirmed && <p className="chat-run-confirmed">{t('已停止')}</p>}
   </>;
 }
 
 function Question({ item, disabled, answer }: { item: NonNullable<Run['interactions']>[number]; disabled: boolean; answer(input: unknown): void }) {
   const t = useTranslation();
   const {question} = item;
+  const submission = question.method === 'select' && question.options[0] === 'Submit';
+  if (item.source === 'tool-confirmation') return <DecisionCard source={t('工具调用确认')} title={question.title} description={question.message} actions={item.status === 'pending' ? <>
+    <Button variant="primary" size="sm" disabled={disabled} onClick={() => answer({decision:'submit', value:0})}>{t(submission ? '提交' : '仅允许这次')}</Button>
+    {question.options.length > 1 && <Button variant="outline" size="sm" disabled={disabled} onClick={() => answer({decision:'submit', value:1})}>{t('本次对话允许')}</Button>}
+    <Button variant="outline" size="sm" disabled={disabled} onClick={() => answer({decision:'cancel'})}>{t(submission ? '取消' : '拒绝')}</Button>
+  </> : <span role="status">{item.status === 'answered' ? t(submission ? '已确认提交' : '已允许调用') : item.status === 'expired' ? t('确认已超时') : item.status === 'cancelled' ? t(submission ? '已取消提交' : '已拒绝调用') : t('确认已结束')}</span>} />;
   const options = question.method === 'confirm' ? [t('确认'), t('否')] : question.method === 'select' ? question.options : null;
-  if (!options) return <form className="chat-question" onSubmit={event => {
-    event.preventDefault();
-    answer({decision: 'submit', value: String(new FormData(event.currentTarget).get('answer') ?? '')});
-  }}>
-    <strong>{question.title}</strong><p>{question.message}</p>
-    {question.method === 'editor' ? <Textarea aria-label={t("回答")} name="answer" defaultValue={question.prefill} disabled={disabled} /> : <Input aria-label={t("回答")} name="answer" defaultValue={question.prefill} disabled={disabled} />}
-    <div className="chat-actions"><Button type="submit" size="sm" disabled={disabled}>{t("提交回答")}</Button><Button type="button" variant="outline" size="sm" disabled={disabled} onClick={() => answer({decision:'cancel'})}>{t("取消提问")}</Button></div>
-  </form>;
-  return <Questionnaire className="chat-question" onSubmit={event => {
-    event.preventDefault();
-    const value = String(new FormData(event.currentTarget).get('answer') ?? '');
-    answer({decision: 'submit', value: question.method === 'confirm' ? value === '0' : question.method === 'select' ? Number(value) : value});
-  }}>
-    <QuestionnaireItem name="answer" disabled={disabled} required={!!options}>
-      <QuestionnaireTitle>{question.title}</QuestionnaireTitle>
-      <QuestionnaireDescription>{question.message}</QuestionnaireDescription>
-      <QuestionnaireChoices>{options.map((option, index) => <QuestionnaireChoice key={index} value={String(index)}>{option}</QuestionnaireChoice>)}</QuestionnaireChoices>
-    </QuestionnaireItem>
-    <QuestionnaireActions>
-      <Button type="button" variant="outline" size="sm" disabled={disabled} onClick={() => answer({decision:'cancel'})}>{t("取消提问")}</Button>
-      <QuestionnaireSubmit size="sm" disabled={disabled}>{t("提交回答")}</QuestionnaireSubmit>
-    </QuestionnaireActions>
-  </Questionnaire>;
+  return <DecisionCard title={question.title} description={question.message}>
+    <form className="chat-stack" onSubmit={event => {
+      event.preventDefault();
+      const value = String(new FormData(event.currentTarget).get('answer') ?? '');
+      answer({ decision: 'submit', value: question.method === 'confirm' ? value === '0' : options ? Number(value) : value });
+    }}>
+      {options ? <fieldset>{options.map((option, index) => <label className="chat-check" key={index}><input type="radio" name="answer" value={index} required disabled={disabled} />{option}</label>)}</fieldset> :
+        question.method === 'editor' ? <Textarea aria-label={t('回答')} name="answer" defaultValue={question.prefill} disabled={disabled} /> : <Input aria-label={t('回答')} name="answer" defaultValue={question.prefill} disabled={disabled} />}
+      <div className="chat-actions"><Button type="submit" size="sm" disabled={disabled}>{t('提交回答')}</Button><Button type="button" variant="outline" size="sm" disabled={disabled} onClick={() => answer({decision:'cancel'})}>{t('取消提问')}</Button></div>
+    </form>
+  </DecisionCard>;
 }
 
-export function Thread({ conversation, query, showImage, answer, disabled }: { conversation: Conversation; query: string; showImage(file: Attachment): void; answer(id: string, value: unknown): void; disabled: boolean }) {
+type Message = Conversation['messages'][number];
+export function Thread({ conversation, previews, contentUrl, showImage, answer, answering, openHistory, receipt }: {
+  conversation?: Conversation; previews: Message[]; contentUrl(file: Attachment): string; showImage(file: Attachment): void;
+  answer(id: string, value: unknown): void; answering(id: string): boolean; openHistory(runId: string): void;
+  receipt(id: string): ReactNode;
+}) {
   const t = useTranslation();
-  const { active } = conversation;
-  const normalized = query.trim().toLowerCase();
-  const messages = normalized ? conversation.messages.filter(m => [m.text, ...m.run?.transcript?.map(p => p.text) ?? []].join(' ').toLowerCase().includes(normalized)) : conversation.messages;
-  return <div className="chat-thread">
-    <MessageScrollerProvider autoScroll defaultScrollPosition="end">
-      <MessageScroller>
-        <MessageScrollerViewport aria-label={t("消息记录")} className="chat-message-scroll">
-          <MessageScrollerContent className="chat-message-list" role="list">
-            {!messages.length && <Empty className="chat-welcome"><EmptyTitle>{normalized ? t('没有匹配的消息') : t('开始一段对话')}</EmptyTitle></Empty>}
-            {messages.map(message => {
-              const user = message.role === 'user';
-              const copy = message.text || message.run?.transcript?.filter(p => p.kind === 'text').map(p => p.text).join('\n') || '';
-              return <MessageScrollerItem key={message.id} messageId={message.id} scrollAnchor={user} role="listitem">
-                <Message align={user ? 'end' : 'start'}><MessageContent>
-                  {user ? <Bubble align="end"><BubbleContent className="chat-user-text">{message.text}</BubbleContent></Bubble> : message.run ? <RunContent run={message.run} fallback={message.text} /> : <Streamdown {...markdownProps}>{message.text}</Streamdown>}
-                  {message.attachments?.map(file => <FileAttachment key={file.id} className="chat-message-file"><Button variant="outline" size="sm" onClick={() => showImage(file)}><Paperclip /><AttachmentTitle>{file.name}</AttachmentTitle></Button></FileAttachment>)}
-                  {copy && <MessageFooter><CodeBlockCopyButton value={copy} aria-label={t("复制消息")} /></MessageFooter>}
-                </MessageContent></Message>
-              </MessageScrollerItem>;
-            })}
-            {active && !normalized && <MessageScrollerItem messageId={active.runId ?? "active"} role="listitem">
-              <Message><MessageContent><RunContent run={active} />{!active.transcript?.length && !active.liveReply && !active.error && <p className="chat-working" role="status">{t("正在等待 Agent 输出…")}</p>}
-                {active.interactions?.filter(item => item.status === 'pending').map(item => <Question key={item.id} item={item} disabled={disabled} answer={value => answer(item.id, value)} />)}
-              </MessageContent></Message>
-            </MessageScrollerItem>}
-            {conversation.mindUpdates?.map((item, index) => <MessageScrollerItem key={`mind-${index}`} messageId={`mind-${index}`} role="listitem"><div className="chat-mind-update"><strong>{item.goal}</strong><p>{item.nextStep || item.waitReason || item.status}</p></div></MessageScrollerItem>)}
-          </MessageScrollerContent>
-        </MessageScrollerViewport>
-        <MessageScrollerButton aria-label={t("跳到最新消息")}><span aria-hidden="true">↓</span></MessageScrollerButton>
-      </MessageScroller>
-    </MessageScrollerProvider>
-  </div>;
+  const active = conversation?.active;
+  const recorded = conversation?.messages ?? [];
+  const messages = [...recorded, ...previews.filter(preview => !recorded.some(message => message.id === preview.id))];
+  return <MessageScroller label={t('消息记录')} follow><div className="chat-column chat-thread">
+    {messages.map(message => {
+      const Body = message.role === 'user' ? UserBubble : MessageItem;
+      return <Body key={message.id} author={t(message.role === 'user' ? '你' : '助手')}>
+        {message.role === 'user' ? <p className="chat-user-text">{message.text}</p> : message.run ? <RunContent run={message.run} fallback={message.text} openHistory={openHistory} /> : <Markdown content={message.text} />}
+        {message.run?.interactions?.filter(item => item.source === 'tool-confirmation' && item.status !== 'pending').map(item => <Question key={item.id} item={item} disabled answer={answer.bind(null, item.id)} />)}
+        {message.attachments?.map(file => <Button key={file.id} variant="outline" size="sm" className="chat-thumbnail" onClick={() => showImage(file)}><img src={contentUrl(file)} alt="" />{file.name}</Button>)}
+        {receipt(message.id)}
+      </Body>;
+    })}
+    {active && <MessageItem author={t('助手')}><RunContent run={active} openHistory={openHistory} />
+      {!active.transcript?.length && !active.liveReply && !active.error && <p role="status">{t('正在准备回复…')}</p>}
+      {active.interactions?.filter(item => item.status === 'pending' || item.source === 'tool-confirmation').map(item => <Question key={item.id} item={item} disabled={answering(item.id)} answer={value => answer(item.id, value)} />)}
+    </MessageItem>}
+    {conversation?.mindUpdates?.map((item, index) => <div className="chat-mind-update" key={index} role="status"><strong>{item.goal}</strong><p>{item.nextStep || item.waitReason || item.status}</p></div>)}
+  </div></MessageScroller>;
 }

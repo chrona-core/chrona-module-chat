@@ -14,19 +14,21 @@ process.env.CHRONA_DATA=join(directory,'data');process.env.CHRONA_CONTENT=join(d
 let stopped=false;
 let releaseProviders!:()=>void;const providersGate=new Promise<void>(resolve=>{releaseProviders=resolve;});
 const run={runId:'sdk-run',contextId:'sdk-context',status:'running',active:true};
-const m=await startModule('index.ts',{stubs:{
+const m=await startModule('index.ts',{self:{moduleId:'chat',name:'chat',hash:'fixture-hash'},stubs:{
   'modules.list':()=>({items:[{id:'chat',name:'chat',activeHash:'fixture-hash'}],nextCursor:null}),
   'modules.tools':(args: {target?: unknown})=>args.target ? {inputSchema:{properties:{}}} : ({items:[{target:{moduleId:'chat',tool:'list'},description:'self'}],nextCursor:null}),
   'agent.providers':async()=>{await providersGate;return {items:[{id:'pi',available:true,hash:'p',revision:'v',moduleId:'pi',configuration:{tool:'configure'},inspections:[{query:'models',scope:'provider',version:1}],capabilities:{conversation:true,images:true}}],nextCursor:null};},
   'agent.inspect':(args:unknown)=>{assert.deepEqual(args,{providerId:'pi',query:'models',version:1,args:{}});return {query:'models',version:1,data:{defaultModel:'pi/example',nextCursor:null,models:[{id:'pi/example',label:'Example',effort:{options:['low','high'],default:'low'}}]}};},
-  'agent.run':(a:{tools: unknown},o:{mode?: string; key?: string})=>{assert.notEqual(o.mode,'async');assert.ok(o.key);assert.deepEqual(a.tools,[{moduleId:'chat',tool:'list'}]);return run;},
+  'agent.run':(a:{tools: unknown; prompt: string},o:{mode?: string; key?: string})=>{assert.notEqual(o.mode,'async');assert.ok(o.key);assert.deepEqual(a.tools,a.prompt==='QQ hello'?[]:[{moduleId:'chat',tool:'list'}]);return a.prompt==='QQ hello'?{...run,runId:'qq-run',contextId:'qq-context'}:run;},
   'agent.stop':(_a:unknown,o:{mode?: string})=>{assert.notEqual(o.mode,'async');stopped=true;return {...run,status:'finished',active:false,stopConfirmed:true};},
-  'agent.read':()=>({run:{...run,status:stopped?'finished':'running',active:!stopped},items:[],nextCursor:stopped?null:'cursor',ended:stopped,interactions:[],transcript:[]}),
+  'agent.read':({runId}:{runId:string})=>({run:{...run,runId,status:stopped?'finished':'running',active:!stopped},items:[],nextCursor:stopped?null:'cursor',ended:stopped,interactions:[],transcript:runId==='qq-run'?[{id:'qq-answer',kind:'text',text:'QQ answer'}]:[]}),
   'web.page-set':()=>({id:'main',revision:'fixture'})
 }});
 const now=new Date().toISOString();
-async function send(id:string,args:Record<string,unknown>={}){
-  const reply=await m.send({trigger:{kind:'tool',id,args,caller:{kind:'owner',via:'test'},firedAt:now},now,params:{}});
+const qq={kind:'module' as const,module:'qq',moduleId:'qq-id',hash:'qq-v1'};
+const mind={kind:'module' as const,module:'mind',moduleId:'mind-id',hash:'mind-v1'};
+async function send(id:string,args:Record<string,unknown>={},caller: typeof qq | {kind:'owner';via:string}={kind:'owner',via:'test'}){
+  const reply=await m.send({trigger:{kind:'tool',id,args,caller,firedAt:now},now,params:{}});
   if(reply.error)throw Error(reply.error);
   return JSON.parse(reply.result.result.json);
 }
@@ -44,6 +46,21 @@ try {
   assert.equal(m.calls.filter((x:{params:{target: unknown}})=>x.params.target==='agent.run').length,1);
   c=await send('execute',{id:c.id,key:'sdk-stop',kind:'stop',input:'{}'});assert.equal(c.active,null);assert.equal(c.messages.at(-1).run.stopConfirmed,true);
   assert.equal(m.calls.some((x:{method: string})=>x.method==='callStatus'),false);
+  const q=await send('channel-open',{requestKey:'same-key'},qq);
+  await assert.rejects(send('channel-open',{requestKey:'same-key'},mind),/渠道会话仅供已安装的 QQ 应用调用/);
+  assert.deepEqual(await send('channel-open',{requestKey:'same-key'},qq),q);
+  const list=await send('list');
+  assert.deepEqual(list.items.find((row:{id:string})=>row.id===q.id).origin,{moduleId:'qq-id',name:'qq'});
+  const args={id:q.id,requestId:'original',text:'QQ hello'};
+  await assert.rejects(send('channel-send',args,mind),/渠道会话仅供已安装的 QQ 应用调用/);
+  await assert.rejects(send('channel-status',{id:q.id,requestId:'original'},mind),/渠道会话仅供已安装的 QQ 应用调用/);
+  await assert.rejects(send('channel-record-notice',args,mind),/渠道会话仅供已安装的 QQ 应用调用/);
+  const sent=await send('channel-send',args,qq);
+  assert.deepEqual(sent,{accepted:true});
+  assert.equal((await send('channel-status',{id:q.id,requestId:'original'},qq)).reply.text,'QQ answer');
+  assert.deepEqual(await send('channel-send',args,qq),sent);
+  assert.equal(m.calls.filter((x:{params:{target: unknown}})=>x.params.target==='agent.run').length,2);
+  assert.equal((await send('read',{id:q.id})).messages[0].text,'QQ hello');
   const result=await m.send({trigger:{kind:'activated',id:'activated',firedAt:now},now,params:{}});assert.equal(result.error,undefined);
   console.log(JSON.stringify({stateChecks:15,registration:'passed',sdk:'passed'}));
 }finally{

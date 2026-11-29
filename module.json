@@ -4,7 +4,7 @@
   "entry": "index.ts",
   "keepAlive": true,
   "activated": true,
-  "authority": "owner",
+  "scopes": ["owner:tools"],
   "content": true,
   "data": {
     "schema": 1
@@ -25,6 +25,7 @@
     "modules.health",
     "web.page-set",
     "web.pages",
+    "web.publish",
     "pi.configure",
     "pi.models",
     "mind.context",
@@ -36,6 +37,49 @@
     "test.ts"
   ],
   "tools": [
+    {
+      "name": "channel-open",
+      "description": "Open a conversation owned by the calling application.",
+      "visibility": ["modules"],
+      "idempotent": true,
+      "parameters": {"type": "object", "properties": {"requestKey": {"type": "string"}}, "required": ["requestKey"]},
+      "output": {"type": "object", "properties": {"json": {"type": "string"}}, "required": ["json"], "additionalProperties": false}
+    },
+    {
+      "name": "channel-send",
+      "retainInput": false,
+      "description": "Submit a message to a conversation opened by the calling application.",
+      "visibility": ["modules"],
+      "idempotent": true,
+      "parameters": {"type": "object", "properties": {"id": {"type": "string"}, "requestId": {"type": "string"}, "text": {"type": "string"}, "quote": {"type": "string"}, "images": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string"}, "mime": {"enum": ["image/png", "image/jpeg", "image/gif", "image/webp"], "type": "string"}, "base64": {"type": "string"}}, "required": ["name", "mime", "base64"], "additionalProperties": false}}}, "required": ["id", "requestId", "text"]},
+      "output": {"type": "object", "properties": {"json": {"type": "string"}}, "required": ["json"], "additionalProperties": false}
+    },
+    {
+      "name": "channel-origin",
+      "description": "Return the original channel for a conversation currently shared with Mind.",
+      "visibility": ["modules"],
+      "readOnly": true,
+      "parameters": {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]},
+      "output": {"type": "object", "properties": {"json": {"type": "string"}}, "required": ["json"], "additionalProperties": false}
+    },
+    {
+      "name": "channel-record-notice",
+      "description": "Record one accepted delivery in the calling application's conversation, identified by its external delivery receipt.",
+      "visibility": ["modules"],
+      "idempotent": true,
+      "retainInput": false,
+      "parameters": {"type": "object", "properties": {"id": {"type": "string"}, "requestId": {"type": "string"}, "text": {"type": "string"}, "userReply": {"type": "boolean"}, "pursuitId": {"type": "string"}}, "required": ["id", "requestId", "text"]},
+      "output": {"type": "object", "properties": {"json": {"type": "string"}}, "required": ["json"], "additionalProperties": false}
+    },
+    {
+      "name": "channel-status",
+      "readOnly": true,
+      "description": "Reconcile and read the outcome of one request in the calling application’s conversation.",
+      "visibility": ["modules"],
+      "idempotent": true,
+      "parameters": {"type": "object", "properties": {"id": {"type": "string"}, "requestId": {"type": "string"}}, "required": ["id", "requestId"]},
+      "output": {"type": "object", "properties": {"json": {"type": "string"}}, "required": ["json"], "additionalProperties": false}
+    },
     {
       "name": "default-provider",
       "description": "读取新对话的默认 Provider",
@@ -150,6 +194,7 @@
           "id": {
             "type": "string"
           },
+          "cached": { "type": "boolean" },
           "observe": {
             "type": "boolean"
           }
@@ -360,6 +405,14 @@
       }
     },
     {
+      "name": "attachment-content",
+      "description": "Read a raster image belonging to the selected Chat conversation.",
+      "visibility": ["owner"],
+      "readOnly": true,
+      "parameters": { "type": "object", "properties": { "ref": { "type": "string" } }, "required": ["ref"] },
+      "output": { "type": "object", "properties": { "mime": { "type": "string" }, "base64": { "type": "string" } }, "required": ["mime", "base64"] }
+    },
+    {
       "name": "image",
       "readOnly": true,
       "description": "读取此会话拥有的图片",
@@ -397,7 +450,7 @@
     },
     {
       "name": "execute",
-      "description": "按稳定调用 key 发送/补充/回答/停止；不确定结果先核对不重发",
+      "description": "按稳定调用 key 发送、补充、回答、停止或撤销工具允许；不确定结果先核对原请求",
       "visibility": [
         "owner"
       ],
@@ -417,14 +470,15 @@
               "send",
               "message",
               "answer",
-              "stop"
+              "stop",
+              "revoke-tool-allowances"
             ]
           },
           "input": {
             "anyOf": [
               {
                 "type": "object",
-                "description": "Operation fields. Use {text} for message, {questionId, answer} for answer, {} for stop or send from the saved draft.",
+                "description": "Operation fields. Use {text} for message, {questionId, answer} for answer, {contextId} for revoke-tool-allowances, and {} for stop or send from the saved draft.",
                 "properties": {},
                 "additionalProperties": true
               },
@@ -452,6 +506,28 @@
         "required": [
           "json"
         ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "transcript-page",
+      "description": "Read one page of a conversation's execution history.",
+      "visibility": ["owner"],
+      "readOnly": true,
+      "idempotent": true,
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "runId": { "type": "string" },
+          "cursor": { "type": "string" }
+        },
+        "required": ["id", "runId"]
+      },
+      "output": {
+        "type": "object",
+        "properties": { "json": { "type": "string" } },
+        "required": ["json"],
         "additionalProperties": false
       }
     },

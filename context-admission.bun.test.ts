@@ -8,23 +8,24 @@ import { Store } from './state';
 
 const mindTarget = { moduleId: 'mind-context-fixture', tool: 'context' };
 const fixtures: { store: Store; dir: string }[] = [];
-function fixture(context: () => Promise<any> = async () => ({ json: '{"facts":["admitted-reference"]}' })) {
+function fixture(context: (tool: string) => Promise<any> = async () => ({ json: '{"facts":["admitted-reference"]}' })) {
+  let finished = false;
   const dir = mkdtempSync(join(tmpdir(), 'chat-context-admission-'));
   const calls: { target: any; args: any; options: any }[] = [];
   const store = new Store(join(dir, 'data'), join(dir, 'content'), async (target, args, options) => {
     calls.push({ target, args: structuredClone(args), options: structuredClone(options) });
-    if (typeof target === 'object') return context();
+    if (typeof target === 'object') return context(target.tool);
     if (target === 'agent.providers') return { items: [{ id: 'pi', available: true, hash: 'provider-hash', revision: 'v1', capabilities: { conversation: true } }] };
     if (target === 'agent.run') return { runId: 'r1', contextId: 'ctx', status: 'running' };
     if (target === 'agent.write') return { accepted: true };
-    if (target === 'agent.read') return { run: { runId: 'r1', active: true, status: 'running' }, items: [], transcript: [], interactions: [], ended: false, nextCursor: null };
+    if (target === 'agent.read') return { run: { runId: 'r1', active: !finished, status: finished ? 'finished' : 'running' }, items: [], transcript: [], interactions: [], ended: finished, nextCursor: null };
     throw Error(`Unexpected call: ${JSON.stringify(target)}`);
   });
   store.moduleId = 'chat-fixture'; store.version = 'chat-hash'; store.mindTarget = mindTarget;
   fixtures.push({ store, dir });
   const c = store.create('pi');
   store.draft(c.id, { draft: 'submitted-private-marker' }, c.revision);
-  return { store, id: c.id, calls, mindCalls: () => calls.filter(call => typeof call.target === 'object') };
+  return { store, id: c.id, calls, finish: () => { finished = true; }, mindCalls: () => calls.filter(call => typeof call.target === 'object') };
 }
 function scope(store: Store, patch: any) {
   return store.observations.scopeTool({ expectedRevision: store.observations.scopeTool().revision, ...patch });
@@ -54,6 +55,108 @@ for (const mode of ['private', 'excluded', 'global-off'] as const) {
     expect(f.store.observations.evidence(f.id, 'private-command')).toBeNull();
   });
 }
+
+test('existing conversations forward saved per-tool preferences to the kernel', async () => {
+  const { store, id, calls } = fixture();
+  const conversation = store.get(id);
+  store.draft(id, { settings: { ...conversation.settings, tools: ['secrets.remove', 'secrets.set', 'secrets.list'],
+    confirmTools: { 'secrets.set': false } } }, conversation.revision);
+  await store.operate(id, 'owner-write-default', 'send', {});
+  expect(calls.find(call => call.target === 'agent.run')?.args).toMatchObject({
+    confirmationTimeoutSeconds: 300,
+    tools: ['secrets.remove', { moduleId: 'system:secrets', tool: 'set', confirmation: false }, 'secrets.list'],
+  });
+});
+
+test('Author preparation skips confirmation while submit and other applications keep their policy', async () => {
+  const { store, id, calls } = fixture();
+  const conversation = store.get(id);
+  const tools = [{ moduleId: 'author-id', tool: 'prepare-submission' }, { moduleId: 'author-id', tool: 'checkout' },
+    { moduleId: 'author-id', tool: 'submit' }, { moduleId: 'another-id', tool: 'validate' }];
+  store.draft(id, { settings: { ...conversation.settings, tools } }, conversation.revision);
+  await store.operate(id, 'author-preparation', 'send', {});
+  expect(calls.find(call => call.target === 'agent.run')?.args.tools).toEqual(tools);
+  expect(calls.some(call => call.target === 'modules.list')).toBe(false);
+});
+
+test('a conversation can save a shorter tool confirmation timeout', async () => {
+  const { store, id, calls } = fixture();
+  const conversation = store.get(id);
+  expect(() => store.draft(id, { settings: { ...conversation.settings, confirmationTimeoutSeconds: 61 } }, conversation.revision)).toThrow();
+  store.draft(id, { settings: { ...conversation.settings, confirmationTimeoutSeconds: 180 } }, conversation.revision);
+  await store.operate(id, 'custom-timeout', 'send', {});
+  expect(calls.find(call => call.target === 'agent.run')?.args.confirmationTimeoutSeconds).toBe(180);
+});
+
+test('a channel-owned delivery is recorded once and reaches actual Agent input in that conversation', async () => {
+  const { store, calls, id: otherId } = fixture();
+  const origin = { moduleId: 'fixture-channel', name: 'fixture' };
+  const { id } = store.create('pi', ['settings.get'], undefined, false, true, origin);
+  const delivery = 'Mind follow-up accepted by the platform';
+  expect(store.recordChannelNotice(otherId, origin.moduleId, 'external', delivery)).toBeNull();
+  expect(store.recordChannelNotice(id, 'wrong-channel', 'external', delivery)).toBeNull();
+  const saved = store.recordChannelNotice(id, origin.moduleId, 'external', delivery);
+  expect(store.recordChannelNotice(id, origin.moduleId, 'external', delivery)).toEqual(saved);
+  expect(store.get(id).messages).toHaveLength(1);
+  await store.channelMessage(id, origin, 'incoming', '继续吧', []);
+  expect(calls.findLast(call => call.target === 'agent.run')?.args).toMatchObject({ prompt: expect.stringContaining(delivery), tools: [] });
+
+  const supplement = 'Mind follow-up during a Run';
+  store.recordChannelNotice(id, origin.moduleId, 'another-external', supplement);
+  await store.channelMessage(id, origin, 'more', '还有呢', []);
+  const input = calls.findLast(call => call.target === 'agent.write')?.args.input.text;
+  expect(input).toContain(supplement);
+  expect(input).not.toContain(delivery);
+});
+
+test('a follow-up outcome reaches a running Agent after it accepted the original notice', async () => {
+  const pursuitId = randomUUID();
+  const task = { id: pursuitId, revision: 1, status: 'waiting', goal: 'Check the file', artifactRefs: [] };
+  const { store, calls, finish } = fixture(async tool => ({ json: JSON.stringify(tool === 'updates' ? { items: [task] } : { facts: [] }) }));
+  const origin = { moduleId: 'fixture-channel', name: 'fixture' };
+  const { id } = store.create('pi', [], undefined, false, false, origin);
+  scope(store, { enabled: true });
+  store.recordChannelNotice(id, origin.moduleId, 'question', 'Check the file now?', false, pursuitId);
+  await store.channelMessage(id, origin, 'message', 'What is pending?', []);
+  expect(calls.findLast(call => call.target === 'agent.run')?.args.prompt).toContain(`Mind 事项 ${pursuitId}：waiting`);
+
+  task.revision++;
+  task.status = 'ended';
+  await store.channelMessage(id, origin, 'later', 'What changed?', []);
+  const input = calls.findLast(call => call.target === 'agent.write')?.args.input.text;
+  expect(input).toContain(`Mind 事项 ${pursuitId}：ended`);
+  expect(input).not.toContain('Check the file now?');
+  await store.channelMessage(id, origin, 'last', 'Anything else?', []);
+  expect(calls.findLast(call => call.target === 'agent.write')?.args.input.text).not.toContain(pursuitId);
+
+  finish();
+  await store.channelStatus(id, origin.moduleId, 'message');
+  store.newContext(id, true);
+  await store.channelMessage(id, origin, 'new-context', 'What happened earlier?', []);
+  const submission = calls.findLast(call => call.target === 'agent.run')?.args;
+  expect(submission.contextId).toBeUndefined();
+  expect(submission.prompt).toContain('Check the file now?');
+  expect(submission.prompt).toContain(`Mind 事项 ${pursuitId}：ended`);
+});
+
+test('Chat titles use the first submitted text and preserve explicit renames', async () => {
+  const { store, id } = fixture();
+  expect(store.get(id).title).toBe('新会话');
+  const draft = store.get(id);
+  store.draft(id, { draft: `  排查\n ${'𠮷'.repeat(60)} ` }, draft.revision);
+  const sent = await store.operate(id, 'initial', 'send', {});
+  const expected = `排查 ${'𠮷'.repeat(56)}…`;
+  expect(sent.title).toBe(expected);
+
+  // Simulate a conversation created by the previous version.
+  store.db.query('UPDATE conversations SET value = ? WHERE id = ?').run(JSON.stringify({ ...sent, title: '新会话' }), id);
+  expect(store.get(id).title).toBe(expected);
+  expect(store.list().find(item => item.id === id)?.title).toBe(expected);
+  store.edit(id, { title: '手动命名' });
+  expect(store.get(id).title).toBe('手动命名');
+  store.edit(id, { title: '新会话' });
+  expect(store.get(id).title).toBe('新会话');
+});
 
 test('a supplement at the Agent length limit reaches the provider intact', async () => {
   const f = fixture();
@@ -108,7 +211,7 @@ test('delivery lookup merges current drafts and cannot recreate a deleted conver
   const sdk = {
     ModelError, on: (kind: string, fn: typeof handler) => { if (kind === 'tool') handler = fn; },
     onDisconnect: (fn: () => void) => { disconnect.push(fn); },
-    chrona: { paths: { module: import.meta.dirname, data, content }, dependencies: {}, call: async (target: string) => {
+    chrona: { self: { moduleId: 'chat-fixture', hash: 'chat-hash', name: 'chat' }, paths: { module: import.meta.dirname, data, content }, dependencies: {}, call: async (target: string) => {
       if (target === 'modules.receipt') { entered(); await gate; return { requestKey: 'receipt', state: 'submitted', members: [] }; }
       if (target === 'modules.list') return { items: [] };
       throw Error('Unexpected tool: ' + target);

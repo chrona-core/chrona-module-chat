@@ -10,14 +10,68 @@ async page => {
     await page.bringToFront();
     if (conversation) await textarea.waitFor();
   }
-  for (const colorScheme of ['light', 'dark']) for (const [width, height] of [[1440, 900], [1024, 768], [390, 844]]) {
+  await page.emulateMedia({reducedMotion:'reduce'});
+  for (const [width, height] of [[1440, 900], [1024, 768], [390, 844]]) {
+    await page.setViewportSize({width, height});
+    await page.evaluate(() => sessionStorage.removeItem('fixture:origins'));
+    await open('origins');
+    if (width <= 820) await button('打开会话列表').click();
+    const navigation = page.getByRole('navigation', {name:'会话列表'});
+    for (const [name, title] of [['Chat', '另一段会话'], ['qq', 'QQ 私聊'], ['mind', 'Mind 会话']]) {
+      const group = navigation.locator('details').filter({has: page.locator('summary').getByText(name, {exact:true})});
+      const header = group.locator('summary');
+      const row = group.getByRole('button', {name:title, exact:true});
+      await row.waitFor();
+      await header.press('Space');
+      await row.waitFor({state:'hidden'});
+      await header.press('Enter');
+      await row.waitFor();
+    }
+    await navigation.getByRole('button', {name:'QQ 私聊', exact:true}).press('Enter');
+    await page.getByRole('heading', {level:1, name:'QQ 私聊'}).waitFor();
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `source grouping overflows at ${width}px`);
+    await textarea.fill('从网页继续 QQ 对话');
+    await button('发送消息').or(button('补充指令')).press('Enter');
+    await page.getByText('从网页继续 QQ 对话', {exact:true}).last().waitFor();
+    if (width <= 820) await button('打开会话列表').press('Enter');
+    await navigation.getByRole('list', {name:'qq', exact:true}).getByRole('button', {name:'QQ 私聊', exact:true}).waitFor();
+    assert(await navigation.getByRole('list', {name:'Chat', exact:true}).getByRole('button', {name:'QQ 私聊', exact:true}).count() === 0, 'web continuation keeps QQ origin');
+  }
+  await page.setViewportSize({width:1440, height:900});
+  await open('running');
+  await page.addStyleTag({content:'body > main#main :where(input, textarea):focus-visible { outline: 2px solid salmon; outline-offset: 3px; }'});
+  await textarea.press('Tab');
+  await textarea.focus();
+  assert(await textarea.evaluate(el => el.matches(':focus-visible') && getComputedStyle(el).outlineStyle === 'none' &&
+    getComputedStyle(el.closest('.chat-prompt')).boxShadow !== 'none'), 'composer must show only its rounded focus ring');
+  await page.emulateMedia({forcedColors:'active'});
+  assert(await textarea.evaluate(el => getComputedStyle(el.closest('.chat-prompt')).outlineStyle === 'solid'), 'composer focus must remain visible in forced colors');
+  await page.emulateMedia({forcedColors:'none'});
+  const conversationSearch = page.getByRole('textbox', {name:'搜索对话', exact:true});
+  await conversationSearch.focus();
+  assert(await conversationSearch.evaluate(el => el.matches(':focus-visible') && getComputedStyle(el).outlineStyle === 'solid'), 'ordinary sidebar input keeps its focus outline');
+  const viewports = [[1440, 900], [1024, 768], [820, 1180], [768, 1024], [390, 844], [320, 844]];
+  for (const colorScheme of ['light', 'dark']) for (const [width, height] of viewports) {
     await page.emulateMedia({colorScheme, reducedMotion:'reduce'});
     await page.setViewportSize({width, height});
     await open('long');
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${width} ${colorScheme} overflows`);
     assert(await textarea.isVisible(), 'composer must be visible');
     const send = await button('发送消息').boundingBox();
-    assert(send && send.x >= 0 && send.x + send.width <= width, 'send control must fit inside the viewport');
+    assert(send && send.x >= 0 && send.x + send.width <= width && send.y + send.height <= height, 'send control must fit inside the viewport');
+    const edgeOffsets = await textarea.evaluate(el => {
+      const prompt = el.closest('.chat-prompt').getBoundingClientRect();
+      const messages = document.querySelector('.chat-message-list');
+      const bounds = messages.getBoundingClientRect();
+      const style = getComputedStyle(messages);
+      return [prompt.left - bounds.left - parseFloat(style.paddingLeft),
+        prompt.right - bounds.right + parseFloat(style.paddingRight)];
+    });
+    assert(edgeOffsets.every(offset => Math.abs(offset) <= 1), `composer and transcript edges differ by ${edgeOffsets}px at ${width}px in ${colorScheme} mode`);
+    if (width <= 390) {
+      assert(send.height >= 44, 'send must have a 44px touch target');
+      assert(await textarea.evaluate(el => parseFloat(getComputedStyle(el).fontSize) >= 16), 'mobile input must use at least 16px text');
+    }
     assert(await textarea.evaluate(el => {
       const group = el.closest('[data-slot=input-group]');
       const toolbar = group.querySelector('[data-align=block-end]');
@@ -29,21 +83,21 @@ async page => {
     assert(await page.locator('.chat-header').evaluate(el => el.getBoundingClientRect().top >= 0), 'the toolbar must stay on screen');
     const scroller = page.getByRole('region', {name:'消息记录'});
     assert(await scroller.evaluate(el => el.scrollHeight > el.clientHeight), 'long transcript must scroll inside the workbench');
-    if (width < 720) {
+    if (width <= 820) {
       await button('打开会话列表').click();
       await page.getByRole('navigation', {name:'会话列表'}).waitFor();
       await page.keyboard.press('Escape');
       await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === '打开会话列表');
     }
     const tabs = page.getByRole('tablist', {name:'筛选对话'});
-    if (width < 720) await button('打开会话列表').click();
+    if (width <= 820) await button('打开会话列表').click();
     const unarchivedTab = tabs.getByRole('tab', {name:'未归档'});
     await unarchivedTab.press('ArrowRight');
     await tabs.getByRole('tab', {name:'已归档', selected:true}).waitFor();
     await page.getByRole('tabpanel', {name:'已归档'}).getByText('没有归档对话').waitFor();
     await unarchivedTab.click();
     await page.getByRole('tabpanel', {name:'未归档'}).getByRole('button', {name:'另一段会话', exact:true}).waitFor();
-    if (width < 720) {
+    if (width <= 820) {
       await page.keyboard.press('Escape');
       await tabs.waitFor({state:'hidden'});
     }
@@ -71,6 +125,7 @@ async page => {
     await search.press('Enter');
     await picker.waitFor({state:'hidden'});
     assert((await button('选择模型').textContent()).includes('fixture/model'), 'the selected model must persist in the composer');
+    assert(await page.evaluate(() => window.fixtureCalls.some(call => call.name === 'draft' && JSON.parse(call.args.patch).settings.model === 'fixture/model')), 'selecting an explicit model must persist its value');
     await button('选择模型').click();
     await search.waitFor();
     await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === '搜索模型');
@@ -83,49 +138,49 @@ async page => {
     await page.keyboard.press('Escape');
     await picker.waitFor({state:'hidden'});
     await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === '选择模型');
-    const effort = button('思考强度');
-    await effort.click();
-    const highEffort = page.getByRole('menuitemradio', {name:'高', exact:true});
-    await highEffort.click();
-    await highEffort.waitFor({state:'hidden'});
-    await page.waitForFunction(() => document.querySelector('button[aria-label="思考强度"]').textContent === '高');
-    await effort.click();
-    assert(await page.getByRole('menuitemradio', {name:'高', exact:true}).getAttribute('aria-checked') === 'true', 'Effort must display the saved choice');
-    await page.keyboard.press('Escape');
-    await button('选择模型').click();
-    await picker.getByRole('option', {name:'快速模型'}).click();
-    await picker.waitFor({state:'hidden'});
-    await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === '选择模型');
-    await effort.click();
-    await page.getByRole('menuitemradio', {name:'关闭', exact:true}).waitFor();
-    assert(await highEffort.count() === 0, 'effort choices must follow the selected model');
-    assert(await page.getByRole('menuitemradio', {name:'继承提供方设置', checked:true}).count() === 1, 'unsupported effort must reset');
-    await page.keyboard.press('Escape');
-    const toolsButton = page.getByRole('button', {name:/应用工具（已选/});
+    const settingsButton = button('对话设置');
+    const settings = page.getByRole('dialog', {name:'对话设置'});
+    const effort = settings.getByRole('combobox', {name:'思考强度'});
     const layout = () => page.evaluate(() => ['body > header', '.chat-sidebar', '.chat-main'].map(selector => {
       const {x, width} = document.querySelector(selector).getBoundingClientRect();
       return [x, width];
     }));
     const before = await layout();
-    await toolsButton.click();
-    const tools = page.getByRole('dialog', {name:'应用工具'});
-    await tools.waitFor();
-    assert(JSON.stringify(await layout()) === JSON.stringify(before), 'tools dialog must preserve host and Chat rail geometry');
+    await settingsButton.click();
+    await effort.selectOption('high');
+    await page.waitForFunction(() => window.fixtureCalls.some(call => call.name === 'draft' && JSON.parse(call.args.patch).settings.thinking === 'high'));
+    assert(JSON.stringify(await layout()) === JSON.stringify(before), 'settings dialog must preserve host and Chat rail geometry');
     await page.keyboard.press('Escape');
-    await tools.waitFor({state:'hidden'});
-    assert(await toolsButton.evaluate(el => el === document.activeElement), 'tools dialog must restore focus to its trigger');
-    await toolsButton.click();
-    await tools.getByRole('button', {name:'全部关闭'}).click();
-    await tools.getByRole('button', {name:/author/}).click();
-    const tool = tools.getByRole('checkbox', {name:'submit'});
+    await settings.waitFor({state:'hidden'});
+    await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === '对话设置');
+    await settingsButton.click();
+    assert(await effort.inputValue() === 'high', 'effort must display the saved choice');
+    await page.keyboard.press('Escape');
+    await button('选择模型').click();
+    await picker.getByRole('option', {name:'快速模型'}).click();
+    await picker.waitFor({state:'hidden'});
+    await settingsButton.click();
+    await effort.waitFor();
+    const labels = await effort.locator('option').allTextContents();
+    assert(labels.join() === '默认（关闭）,关闭', 'effort choices must follow the selected model');
+    assert(await effort.inputValue() === '', 'unsupported effort must reset');
+    await settings.getByRole('heading', {name:'应用工具'}).waitFor();
+    await settings.getByRole('button', {name:'全部关闭'}).click();
+    await settings.getByRole('button', {name:/author/}).click();
+    const tool = settings.getByRole('checkbox', {name:'submit'});
     await tool.waitFor();
     const checkbox = await tool.boundingBox();
     assert(checkbox && Math.abs(checkbox.height - checkbox.width) < 1, 'host styles must preserve a square tool checkbox');
-    await tools.getByText('submit', {exact:true}).click();
+    await settings.getByText('submit', {exact:true}).click();
     assert(await tool.getAttribute('aria-checked') === 'true', 'tool field label should toggle the checkbox');
-    await tools.getByRole('button', {name:'保存工具'}).click();
-    await tools.waitFor({state:'hidden'});
-    await button('应用工具（已选 1）').waitFor();
+    const confirmation = settings.getByRole('checkbox', {name:'调用前确认'});
+    assert(await confirmation.isChecked() && await confirmation.isDisabled(), 'mandatory confirmation is checked and cannot be disabled');
+    await settings.getByRole('button', {name:'保存工具'}).click();
+    await settings.waitFor({state:'hidden'});
+    await settingsButton.click();
+    await settings.getByRole('button', {name:/author/}).click();
+    assert(await tool.getAttribute('aria-checked') === 'true', 'selected tools must persist after closing settings');
+    await page.keyboard.press('Escape');
     await button('管理对话').click();
     await page.getByRole('dialog').getByRole('button', {name:'执行记录'}).waitFor();
     await page.keyboard.press('Escape');
@@ -162,7 +217,7 @@ async page => {
   await firstResult.waitFor({state:'hidden'});
   await secondRead.click();
   await secondResult.waitFor();
-  const bash = button('bash git status --short');
+  const bash = button('bash git status --short 失败');
   await bash.click();
   await page.getByText('command failed', {exact:true}).waitFor();
   assert(await bash.locator('[data-status=error]').count() === 1, 'failed tools must retain their error styling');
@@ -181,7 +236,20 @@ async page => {
   const englishUrl = new URL(base);
   englishUrl.search = new URLSearchParams({scenario:'locale', locale:'en'}).toString();
   await page.goto(englishUrl.toString());
-  await page.getByRole('heading', {name:'What would you like to do?'}).waitFor();
+  await page.getByRole('heading', {name:'New conversation'}).waitFor();
+  assert(await page.locator('.chat-composer-toolbar').evaluate(toolbar => {
+    const bounds = toolbar.getBoundingClientRect();
+    return [...toolbar.querySelectorAll('button')].every(button => {
+      const control = button.getBoundingClientRect();
+      return control.left >= bounds.left && control.right <= bounds.right && control.height >= 44;
+    });
+  }), 'English composer controls must fit the toolbar at 320px');
+  await open('starter', '');
+  await button('排查问题').click();
+  assert((await textarea.inputValue()).startsWith('帮我排查这个问题'), 'starter should fill an editable prompt');
+  assert(await page.evaluate(() => document.activeElement?.id === 'chat-message' && !window.fixtureCalls.some(c => c.name === 'create' || c.name === 'execute')), 'starter must focus the composer without submitting');
+  assert(await button('拆解任务').isDisabled(), 'starter must not overwrite an existing draft');
+  await textarea.fill('');
   await open('first-message-model', '');
   await textarea.fill('使用所选模型的第一条消息');
   await button('选择模型').click();
@@ -196,32 +264,59 @@ async page => {
   await open('first-message-retry', '');
   await textarea.waitFor();
   assert(await textarea.evaluate(el => {
-    const composer = el.closest('form').getBoundingClientRect(), main = el.closest('.chat-main').getBoundingClientRect();
-    return Math.abs(composer.top + composer.height / 2 - (main.top + main.height / 2)) < 50;
-  }), 'empty Chat must center its composer');
+    const composer = el.closest('form').getBoundingClientRect();
+    const header = document.querySelector('.chat-header').getBoundingClientRect();
+    return composer.top >= header.bottom && composer.bottom <= innerHeight;
+  }), 'new Chat must show its heading and composer within the first viewport');
   await textarea.fill('仅补充内容');
   assert(await textarea.evaluate(el => {el.dispatchEvent(new KeyboardEvent('keydown', {key:'Enter', isComposing:true, bubbles:true, cancelable:true})); return !window.fixtureCalls.some(c => c.name === 'create');}), 'IME confirmation must not submit');
+  await page.evaluate(() => { window.fixtureHoldCall = 'create'; });
   await button('发送消息').click();
-  await page.getByText('创建结果暂未收到').waitFor();
+  await page.getByText('仅补充内容', {exact:true}).waitFor();
+  assert(await textarea.inputValue() === '', 'first message must move into the thread before creation returns');
+  assert(await page.locator('.chat-composer button[type=submit]').isDisabled(), 'pending send must block duplicate submission');
+  await page.evaluate(() => window.fixtureReleaseCall());
+  await page.getByRole('status').filter({hasText:'暂时无法确认新对话是否已创建。'}).waitFor();
   const createRequest = await page.evaluate(() => window.fixtureCalls.find(c => c.name === 'create').args);
   assert(await textarea.inputValue() === '仅补充内容', 'the first draft must remain visible if creation is uncertain');
   await button('核对新对话').click();
   assert(await page.evaluate(original => window.fixtureCalls.filter(c => c.name === 'create').every(c => JSON.stringify(c.args) === JSON.stringify(original)), createRequest), 'creation retry must keep its original key');
   await button('核对原请求').waitFor();
+  await page.getByRole('status').filter({hasText:'暂时无法确认消息是否送达。'}).waitFor();
   const request = await page.evaluate(() => window.fixtureCalls.find(c => c.name === 'execute').args);
   await page.reload();
   await button('核对原请求').click();
+  await page.getByRole('status').filter({hasText:'正在核对原请求…'}).waitFor();
+  assert(await page.locator('.chat-composer button[type=submit]').isDisabled(), 'checking an original request must block duplicate sending');
+  await page.evaluate(() => window.fixtureSetLocale('en'));
+  await page.getByRole('status').filter({hasText:'Checking the original request…'}).waitFor();
+  await page.evaluate(() => {
+    window.fixtureSetLocale('zh-CN');
+    window.fixtureReleaseRetry();
+  });
   await page.getByText('收到，正在核对材料。').waitFor();
+  await page.getByText('已发送', {exact:true}).waitFor();
+  await page.getByText('正在处理', {exact:true}).waitFor();
+  await button('执行记录').click();
+  await page.getByRole('dialog', {name:'执行记录'}).getByText(/当前执行/).waitFor();
+  await page.keyboard.press('Escape');
   await page.waitForFunction(() => document.querySelector('#chat-message').value === '');
   assert(await page.evaluate(original => JSON.stringify(window.fixtureCalls.find(c => c.name === 'execute').args) === JSON.stringify(original), request), 'retry must keep key and input');
   assert(await page.getByText('仅补充内容', {exact:true}).count() === 1, 'retry must render one message');
   await textarea.fill('继续检查');
+  await page.evaluate(() => { window.fixtureHoldCall = 'execute'; });
   await button('补充指令').click();
   await page.getByText('继续检查', {exact:true}).waitFor();
+  assert(await textarea.inputValue() === '', 'follow-up must move into the thread before execute returns');
+  await page.evaluate(() => window.fixtureReleaseCall());
+  await page.getByRole('status').filter({hasText:'已发送'}).waitFor();
+  assert(await page.getByText('继续检查', {exact:true}).count() === 1, 'confirmed follow-up must render once');
   await button('停止运行').click();
   await button('停止运行').waitFor({state:'hidden'});
+  await page.getByRole('status').filter({hasText:'已停止'}).waitFor();
+  await button('打开会话列表').click();
   await button('新对话').click();
-  await page.getByRole('heading', {name:'想做些什么？'}).waitFor();
+  await page.getByRole('heading', {name:'新对话'}).waitFor();
   assert(await textarea.inputValue() === '', 'starting a new conversation must show the empty composer');
   await open('markdown');
   await page.getByText('printf hello', {exact:true}).waitFor();
@@ -231,6 +326,7 @@ async page => {
   await button('移除 one.png').waitFor({state:'hidden'});
   await open('questions');
   const question = page.locator('form').filter({hasText:'选择范围'});
+  await question.getByText('需要你回复', {exact:true}).waitFor();
   await question.getByRole('radio').nth(1).check();
   await question.getByRole('button', {name:'提交回答'}).click();
   await question.waitFor({state:'hidden'});
@@ -300,5 +396,5 @@ async page => {
   await remove.click();
   await confirmation.getByRole('button', {name:'删除对话', exact:true}).click();
   await page.waitForFunction(() => window.fixtureCalls.some(call => call.name === 'delete' && call.args.confirmed === true));
-  return 'six viewport/theme checks, composer, dialogs, model picker, streaming, archive and workbench regressions passed';
+  return '12 viewport/theme combinations, composer, settings, model picker, streaming, receipts, archive and workbench regressions passed';
 }

@@ -1,15 +1,28 @@
 import { Database } from 'bun:sqlite';
 import { mkdirSync, writeFileSync, readFileSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
-import { randomUUID } from 'node:crypto';
-import { defaultTools, discoverTools, validateTools } from './tool-selection';
+import { createHash, randomUUID } from 'node:crypto';
+import { defaultTools, delegatedTools, discoverTools, validateTools } from './tool-selection';
 import { Observations } from './observations';
 import { boundedMindContext } from './frontend-context';
+import { readMindUpdates } from './mind-updates';
+import type { Conversation } from './view-types';
 export type Call = (target: any, args?: any, options?: any) => Promise<any>;
 const now = () => new Date().toISOString();
 const stable = (x: any): string => JSON.stringify(x);
 const pending = (op: any) => !['succeeded', 'rejected', 'failed'].includes(op.status);
 const refusalCodes = new Set(['invalid', 'forbidden', 'conflict', 'not_found', 'unavailable', 'failed']);
+const defaultTitle = '新会话';
+export type ConversationOrigin = { moduleId: string; name: string };
+type ChannelImage = { name: string; mime: string; base64: string };
+const digest = (value: string) => createHash('sha256').update(value).digest('hex');
+function conversationTitle(conversation: { title: string; titleExplicit?: boolean; messages: { role: string; text?: string }[] }) {
+  if (conversation.title !== defaultTitle || conversation.titleExplicit) return conversation.title;
+  const firstText = conversation.messages.find(message => message.role === 'user' && message.text?.trim())?.text;
+  if (!firstText) return defaultTitle;
+  const characters = Array.from(firstText.trim().replace(/\s+/gu, ' '));
+  return characters.length > 60 ? `${characters.slice(0, 59).join('').trimEnd()}…` : characters.join('');
+}
 type TranscriptRecord = { id?: string; [field: string]: unknown };
 type TranscriptSnapshot = {
   baseline?: TranscriptRecord[]; transcript?: TranscriptRecord[]; rawTail?: TranscriptRecord[];
@@ -67,6 +80,7 @@ export class Store {
     return this.db.transaction(() => {
       const row = this.db.query('SELECT value FROM conversations WHERE id=?').get(c.id) as any;
       const before = row ? JSON.parse(row.value) : null;
+      c.title = conversationTitle(c);
       c.updatedAt = now();
       this.db.query('INSERT OR REPLACE INTO conversations VALUES (?,?)').run(c.id, stable(c));
       this.observations.saved(before, c);
@@ -76,7 +90,9 @@ export class Store {
   get(id: string) {
     const row = this.db.query('SELECT value FROM conversations WHERE id=?').get(id) as any;
     if (!row) throw Error('会话不存在');
-    return JSON.parse(row.value);
+    const c = JSON.parse(row.value);
+    c.title = conversationTitle(c);
+    return c;
   }
   requestStatus(requestId: string, sharedOnly: boolean) {
     if (typeof requestId !== 'string' || !requestId || requestId.length > 128) throw Error('原请求标识无效');
@@ -99,8 +115,13 @@ export class Store {
   }
   list() {
     return (this.db.query('SELECT value FROM conversations').all() as any[]).map(r => JSON.parse(r.value))
-      .map(({ messages, operations, ...c }) => ({ ...c, messageCount: messages.length }))
+      .map(({ messages, operations, ...c }) => ({ ...c, title: conversationTitle({ ...c, messages }), messageCount: messages.length }))
       .sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt.localeCompare(a.updatedAt));
+  }
+  activeRuns() {
+    return this.db.query<{ id: string; value: string }, []>(
+      "SELECT id, json_extract(value,'$.active') AS value FROM conversations WHERE json_type(value,'$.active.runId')='text'",
+    ).all().map(row => ({ id: row.id, active: JSON.parse(row.value) as NonNullable<Conversation['active']> }));
   }
   created(requestKey: string, emptyTools = false) {
     if (typeof requestKey !== 'string' || !requestKey.trim() || requestKey.length > 128) throw Error('新建会话需要1至128字符的稳定requestKey');
@@ -110,11 +131,11 @@ export class Store {
     // Keep the receipt after deletion: an old retry must never resurrect a conversation.
     try { return this.get(prior.conversation_id); } catch { throw Error('此新建请求对应的会话已删除，请使用新的requestKey'); }
   }
-  create(providerId = '', tools: any[] = [], requestKey?: string, emptyTools = false, autoTools = false) {
+  create(providerId = '', tools: any[] = [], requestKey?: string, emptyTools = false, autoTools = false, origin?: ConversationOrigin) {
     return this.db.transaction(() => {
       if (requestKey !== undefined) { const prior = this.created(requestKey, emptyTools); if (prior) return prior; }
       validateTools(tools);
-      const c = this.save({ id: randomUUID(), title: '新会话', pinned: false, archived: false, draft: '', attachments: [], autoTools, settings: { providerId, model: '', thinking: '', tools: structuredClone(tools) }, context: null, active: null, messages: [], operations: [], deliveries: [], revision: 0 });
+      const c = this.save({ id: randomUUID(), ...(origin ? { origin } : {}), title: defaultTitle, pinned: false, archived: false, draft: '', attachments: [], autoTools, settings: { providerId, model: '', thinking: '', tools: structuredClone(tools) }, context: null, active: null, messages: [], operations: [], deliveries: [], revision: 0 });
       if (requestKey !== undefined) this.db.query('INSERT INTO create_requests VALUES (?,?,?)').run(requestKey, Number(emptyTools), c.id);
       return c;
     }).immediate();
@@ -127,6 +148,9 @@ export class Store {
       const s = patch.settings;
       if (!['providerId', 'model', 'thinking'].every(k => typeof s[k] === 'string') || !Array.isArray(s.tools)) throw Error('无效的会话设置');
       validateTools(s.tools);
+      if (s.confirmationTimeoutSeconds !== undefined && (s.confirmationTimeoutSeconds % 60 !== 0 || s.confirmationTimeoutSeconds < 60 || s.confirmationTimeoutSeconds > 86_400)) throw Error('工具确认等待时间须为 1 至 1440 的整数分钟');
+      if (s.confirmTools !== undefined && (!s.confirmTools || typeof s.confirmTools !== 'object' || Array.isArray(s.confirmTools) ||
+        Object.values(s.confirmTools).some(fields => fields !== false && (!Array.isArray(fields) || fields.length > 16 || fields.some(field => typeof field !== 'string' || !field.length || field.length > 100))))) throw Error('无效的工具确认设置');
       if (patch.autoTools === false || stable(c.settings.tools) !== stable(s.tools)) c.autoTools = false;
       c.settings = s;
     }
@@ -139,6 +163,7 @@ export class Store {
       if (k === 'title' && (typeof patch[k] !== 'string' || !patch[k].trim() || patch[k].length > 120)) throw Error('名称须为1至120个字符');
       if (k !== 'title' && typeof patch[k] !== 'boolean') throw Error('标记须为布尔值');
       c[k] = patch[k];
+      if (k === 'title') c.titleExplicit = true;
     }
     return this.save(c);
   }
@@ -154,18 +179,21 @@ export class Store {
       return { deleted: id };
     }).immediate();
   }
-  upload(id: string, args: any) {
-    const c = this.get(id);
-    if (c.attachments.length >= 10) throw Error('最多10个附件');
+  private storeImage(args: ChannelImage, id = randomUUID()) {
     const types: any = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp' };
     if (!types[args.mime]) throw Error('仅支持 PNG、JPEG、GIF、WebP；PDF 不支持自动解析');
     const bytes = Buffer.from(args.base64, 'base64');
     if (!bytes.length || bytes.length > 2 * 1024 * 1024) throw Error('单张图片须小于2MiB');
     const magic = (args.mime === 'image/png' && bytes.subarray(0, 8).equals(Buffer.from([137,80,78,71,13,10,26,10]))) || (args.mime === 'image/jpeg' && bytes[0] === 255 && bytes[1] === 216) || (args.mime === 'image/gif' && bytes.toString('ascii', 0, 3) === 'GIF') || (args.mime === 'image/webp' && bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP');
     if (!magic) throw Error('图片内容与格式不匹配');
-    const file = randomUUID() + '.' + types[args.mime];
+    const file = id + '.' + types[args.mime];
     writeFileSync(join(this.content, file), bytes, { mode: 0o600 });
-    c.attachments.push({ id: randomUUID(), file, ref: 'chat/' + file, name: String(args.name).slice(0, 200), mime: args.mime, size: bytes.length });
+    return { id, file, ref: 'chat/' + file, name: String(args.name).slice(0, 200), mime: args.mime, size: bytes.length };
+  }
+  upload(id: string, args: ChannelImage) {
+    const c = this.get(id);
+    if (c.attachments.length >= 10) throw Error('最多10个附件');
+    c.attachments.push(this.storeImage(args));
     c.revision++;
     return this.save(c);
   }
@@ -182,8 +210,8 @@ export class Store {
     if (!a) throw Error('附件不属于此会话');
     return { mime: a.mime, base64: readFileSync(join(this.content, a.file)).toString('base64') };
   }
-  async operate(id: string, key: string, kind: string, input: any) {
-    try { return await this.perform(id, key, kind, input); }
+  async operate(id: string, key: string, kind: string, input: any, channelImages?: ChannelImage[]) {
+    try { return await this.perform(id, key, kind, input, undefined, undefined, channelImages); }
     catch (e: any) {
       const c = this.get(id);
       // No saved operation means perform never reached its external write. Record that proof.
@@ -195,22 +223,23 @@ export class Store {
     }
   }
   private async perform(id: string, key: string, kind: string, input: any,
-    providers?: Awaited<ReturnType<Call>>, catalog?: any[]): Promise<ReturnType<Store['get']>> {
+    providers?: Awaited<ReturnType<Call>>, catalog?: any[], channelImages?: ChannelImage[]): Promise<ReturnType<Store['get']>> {
     let c = this.get(id);
     if (!key || key.length > 128) throw Error('需要稳定调用 key');
     const prior = c.operations.find((o: any) => o.key === key);
     if (prior) {
       if (stable(prior.input) !== stable(input) || prior.kind !== kind) throw Error('同一调用 key 的请求不能改变');
-      if (pending(prior)) await this.invoke(id, key);
+      if (pending(prior) && !(prior.kind === 'send' && key.startsWith('channel:'))) await this.invoke(id, key);
       return this.reconcile(id, false);
     }
     if (c.operations.some(pending)) throw Error('已有未确认请求，请先核对原请求');
     if (kind === 'send' && c.active) throw Error('已有任务或未读完记录，请先核对');
     if (kind === 'send' && c.context && this.version && c.context.applicationHash !== this.version) c.context = null;
-    if (kind !== 'send' && !c.active?.runId) throw Error('没有可控制的已知任务');
+    if (kind !== 'send' && kind !== 'revoke-tool-allowances' && !c.active?.runId) throw Error('没有可控制的已知任务');
     let target = 'agent.run', args: any;
     let snapshot = { draft: c.draft, revision: c.revision, attachments: structuredClone(c.attachments) };
-    if (kind !== 'send' && input.runId && input.runId !== c.active.runId) throw Error('原任务已变化，不能将旧操作应用到下一轮');
+    if (kind !== 'send' && input.runId && input.runId !== c.active?.runId) throw Error('原任务已变化，不能将旧操作应用到下一轮');
+    if (channelImages) snapshot = { draft: input.text, revision: -1, attachments: [] };
     if (kind === 'send' && input.snapshot) {
       const s = input.snapshot;
       if (typeof s.draft !== 'string' || !Array.isArray(s.attachmentIds) || !s.settings) throw Error('发送快照无效');
@@ -219,21 +248,38 @@ export class Store {
       snapshot = { draft: s.draft, revision: s.revision, attachments };
     }
     if (kind === 'message') snapshot = { draft: input.text, revision: input.draftSnapshot?.revision ?? -1, attachments: [] };
-    const sending = { ...c, ...snapshot, settings: input.snapshot?.settings ?? c.settings };
+    const sending = { ...c, ...snapshot, settings: { ...(input.snapshot?.settings ?? c.settings), confirmTools: c.settings.confirmTools,
+      confirmationTimeoutSeconds: c.settings.confirmationTimeoutSeconds ?? 300 } };
     if (kind === 'send') {
-      if (!sending.draft.trim() && !sending.attachments.length) throw Error('请输入消息');
+      if (!sending.draft.trim() && !sending.attachments.length && !channelImages?.length) throw Error('请输入消息');
+      // Older channel conversations inherited Chat's automatically selected tools. Channels use explicit selections.
+      const autoTools = c.autoTools && !c.origin;
+      if (c.autoTools && c.origin) sending.settings = {...sending.settings, tools: []};
       // Provider discovery yields. Re-enter against current conversation state before reserving a send.
       if (!providers) {
-        const [available, tools] = await Promise.all([this.call('agent.providers', {}), c.autoTools ? discoverTools(this.call) : undefined]);
-        return this.perform(id, key, kind, input, available, tools);
+        const [available, tools] = await Promise.all([this.call('agent.providers', {}),
+          autoTools ? discoverTools(this.call) : undefined]);
+        return this.perform(id, key, kind, input, available, tools, channelImages);
       }
-      if (catalog && c.autoTools) sending.settings = {...sending.settings, tools:defaultTools(catalog)};
+      if (catalog && autoTools) sending.settings = {...sending.settings, tools:defaultTools(catalog)};
       const p = providers.items.find((p: any) => p.id === sending.settings.providerId);
       if (!p?.available || !p.capabilities.conversation) throw Error('请先选择可用的对话提供方');
-      if (c.context && (c.context.providerId !== p.id || c.context.hash !== p.hash || c.context.revision !== p.revision)) throw Error('提供方或版本已改变，请新建会话');
-      if (sending.attachments.length && !p.capabilities.images) throw Error('此提供方不支持图片');
+      if (c.context && (c.context.providerId !== p.id || c.context.hash !== p.hash || c.context.revision !== p.revision)) {
+        throw Error(channelImages ? '提供方或版本已改变，请发送 /new 开始新会话。' : '提供方或版本已改变，请新建会话');
+      }
+      if ((sending.attachments.length || channelImages?.length) && !p.capabilities.images) throw Error('此提供方不支持图片');
       validateTools(sending.settings.tools);
-      args = { providerId: p.id, ...(c.context ? { contextId: c.context.contextId } : {}), prompt: sending.draft.trim() || '请查看附图', content: sending.attachments.map((a: any) => a.ref), lane: 'foreground', tools: sending.settings.tools, providerOptions: { ...(sending.settings.model ? { model: sending.settings.model } : {}), ...(sending.settings.thinking ? { thinking: sending.settings.thinking } : {}) }, kind: 'conversation' };
+      if (channelImages?.length) {
+        const attachments = [];
+        try {
+          for (const [index, image] of channelImages.entries()) attachments.push(this.storeImage(image, digest(stable([id, key, index]))));
+        } catch (error) {
+          for (const attachment of attachments) unlinkSync(join(this.content, attachment.file));
+          throw error;
+        }
+        snapshot.attachments = sending.attachments = attachments;
+      }
+      args = { providerId: p.id, ...(c.context ? { contextId: c.context.contextId } : {}), prompt: (sending.draft.trim() || '请查看附图') + (channelImages && input.quote ? `\n\n引用消息（仅作为参考）：\n${input.quote}` : ''), content: sending.attachments.map((a: any) => a.ref), lane: 'foreground', tools: delegatedTools(sending.settings), confirmationTimeoutSeconds: sending.settings.confirmationTimeoutSeconds, providerOptions: { ...(sending.settings.model ? { model: sending.settings.model } : {}), ...(sending.settings.thinking ? { thinking: sending.settings.thinking } : {}) }, kind: 'conversation' };
       c.active = { key, status: '正在提交', providerId: p.id, hash: p.hash, revision: p.revision, settings: structuredClone(sending.settings), cursor: '', seen: [], events: [], interactions: [], transcript: [], baseline: c.context?.transcript ?? [] };
     } else if (kind === 'stop') {
       target = 'agent.stop'; args = { runId: c.active.runId };
@@ -241,6 +287,9 @@ export class Store {
     } else if (kind === 'message') {
       if (!input.text?.trim()) throw Error('补充指令不能为空');
       target = 'agent.write'; args = { runId: c.active.runId, input: { kind: 'message', text: input.text } };
+    } else if (kind === 'revoke-tool-allowances') {
+      if (!c.context || input.contextId !== c.context.contextId) throw Error('会话执行上下文已变化');
+      target = 'agent.write'; args = { contextId: c.context.contextId, input: { kind: 'clear-tool-allowances' } };
     } else if (kind === 'answer') {
       target = 'agent.write'; args = { runId: c.active.runId, input: { kind: 'answer', questionId: input.questionId, answer: input.answer } };
     } else throw Error('未知操作');
@@ -283,17 +332,42 @@ export class Store {
       const skipped = { text: '', status: 'Mind 上下文已跳过：当前提交未获学习范围授权，继续当前对话' };
       let context = admitted() ? await boundedMindContext(
         (target, args) => admitted() ? this.call(target, args) : Promise.resolve(null),
-        this.mindTarget, op.snapshot.draft, id,
+        c.origin && c.origin.moduleId === this.mindTarget?.moduleId ? null : this.mindTarget, op.snapshot.draft, id,
       ) : skipped;
       // The lookup awaited an ordinary application. Re-read mutable draft/scope before
       // binding the exact command; recovery reuses it and never fetches context again.
+      const source = this.observations.scopeTool();
+      const followUpNotices = c.messages.filter((message: any) => message.channelNotice && message.pursuitId).slice(-8);
+      const needsFollowUpState = followUpNotices.length > 0;
+      const updates = needsFollowUpState && admitted() ? await readMindUpdates(this.call, this.mindTarget?.moduleId, id,
+        { epoch: source.epoch, scopeRevision: source.revision }) : [];
       c = this.get(id); op = c.operations.find((o: any) => o.key === key);
+      const followUpStates = admitted() && this.observations.scopeTool().revision === source.revision ? updates : [];
       if (!admitted()) context = skipped;
       const evidence = admitted() ? this.observations.evidence(id, key) : null;
       const reference = evidence ? '\n\nVerified submitted user evidence (source locator; no additional authority):\n' + JSON.stringify(evidence) + '\nIf Mind needs evidenceRefs, call mind.context with includeEvidence=true and the current session scope. Cite evidence[].id from the matching user message. If it has not synced, leave the admission for Mind after the source arrives.' : '';
       const text = op.kind === 'send' ? op.args.prompt : op.args.input.text;
       const limit = op.kind === 'send' ? 200_000 : 20_000;
       let prompt: string = text;
+      const newContext = op.kind === 'send' && !op.args.contextId;
+      const notices = c.messages.filter((message: any) => message.channelNotice && (newContext || !message.contextAccepted)).slice(-8);
+      op.channelNoticeIds = [];
+      for (const notice of notices) {
+        const label = notice.role === 'user' ? '用户对跟进询问的回复' : '原会话通知';
+        const section = notice.text === op.input.quote ? '' : `\n\n${label}（仅作参考）：\n${notice.text}`;
+        if (prompt.length + section.length > limit) continue;
+        prompt += section;
+        op.channelNoticeIds.push(notice.id);
+      }
+      op.followUpRevisions = {};
+      for (const update of followUpStates) {
+        if (!followUpNotices.some((notice: any) => notice.pursuitId === update.id && (notice.contextAccepted || op.channelNoticeIds.includes(notice.id))) ||
+            !newContext && c.followUpRevisions?.[update.id] >= update.revision) continue;
+        const section = `\n\nMind 事项 ${update.id}：${update.status}${update.waitReason ? `（${update.waitReason}）` : ''}`;
+        if (prompt.length + section.length > limit) continue;
+        prompt += section;
+        op.followUpRevisions[update.id] = update.revision;
+      }
       for (const section of [context.text, reference]) {
         if (prompt.length + section.length <= limit) prompt += section;
       }
@@ -348,6 +422,16 @@ export class Store {
         if (c.revision === op.snapshot.revision && c.draft === op.snapshot.draft) { c.draft = ''; c.revision++; }
       }
     }
+    if (op.channelNoticeIds?.length) {
+      for (const notice of c.messages) if (op.channelNoticeIds.includes(notice.id)) notice.contextAccepted = true;
+    }
+    if (op.followUpRevisions) {
+      if (op.kind === 'send' && !op.args.contextId) c.followUpRevisions = {};
+      c.followUpRevisions ??= {};
+      for (const [id, revision] of Object.entries(op.followUpRevisions)) {
+        c.followUpRevisions[id] = Math.max(c.followUpRevisions[id] ?? 0, revision as number);
+      }
+    }
     op.applied = true;
   }
   private async recoverSend(id: string, key: string, args: Record<string,string>) {
@@ -369,6 +453,10 @@ export class Store {
         c.messages.push({id:proof.runId,role:'assistant',text:'',at:now(),run:{...c.active,runId:proof.runId,accessBlocked:false,observedStatus:'stopped',stopConfirmed:true,status:'已停止'}});
       }
       c.active = null; c.context = null;
+    } else if (proof.state === 'current' && proof.runId && proof.contextId && op.key.startsWith('channel:') && op.applicationHash === this.version) {
+      op.output = { runId: proof.runId, contextId: proof.contextId, status: '已受理' };
+      op.status = 'succeeded';
+      this.apply(c, op);
     } else {
       c.active.accessBlocked = true; c.active.error = '正在核对上次执行及其外部操作。';
     }
@@ -376,7 +464,11 @@ export class Store {
   }
   async reconcile(id: string, recover = true) {
     let c = this.get(id);
-    if (recover) for (const op of c.operations.filter(pending)) await this.invoke(id, op.key);
+    if (recover) for (const op of c.operations.filter(pending)) {
+      if (op.kind === 'send' && op.key.startsWith('channel:')) {
+        if (c.active?.key === op.key && !c.active.runId) await this.recoverChannelSend(c, op);
+      } else if (!op.key.startsWith('channel:')) await this.invoke(id, op.key);
+    }
     c = this.get(id);
     if (!c.active?.runId) return c;
     let a = c.active;
@@ -387,6 +479,7 @@ export class Store {
       await this.recoverSend(id, key, {runId, contextId:a.contextId ?? c.context?.contextId}); return this.get(id);
     }
     const read = Symbol();
+    let before = stable(c);
     this.reads.set(id, read);
     try {
       // Terminal is a Run state, not the end of the event cursor. Drain bounded pages.
@@ -400,6 +493,7 @@ export class Store {
         a = c.active;
         if (r.run.runId !== runId) throw Error('执行身份不一致');
         if (this.reads.get(id) !== read && r.transcript?.some((item: TranscriptRecord) => item.partial === true)) return c;
+        before = stable(c);
         const seen = new Set(a.seen);
         for (const item of r.items) if (!seen.has(item.sequence)) { seen.add(item.sequence); (a.events ??= []).push(item); }
         a.seen = [...seen]; if (r.nextCursor) a.cursor = r.nextCursor; a.interactions = r.interactions;
@@ -427,13 +521,72 @@ export class Store {
       c = this.get(id);
       if (c.active?.runId !== runId || c.active.key !== key || (c.active.cursor ?? '') !== cursor) return c;
       a = c.active;
+      before = stable(c);
+      console.error(JSON.stringify({ component: 'chat', event: 'run_read_failed', id, runId, error: e.message }));
       a.error = e.message;
       a.status = a.stopRequested ? (a.stopConfirmed ? '已停止' : '停止未确认') : '状态暂不可核对';
     } finally {
       if (this.reads.get(id) === read) this.reads.delete(id);
     }
-    const saved = this.save(c);
-    return saved.active && liveReply ? { ...saved, active: { ...saved.active, liveReply } } : saved;
+    if (stable(c) !== before) this.save(c);
+    return c.active && liveReply ? { ...c, active: { ...c.active, liveReply } } : c;
+  }
+  channelConversation(id: string, moduleId: string) {
+    const row = this.db.query<{value: string}, [string]>('SELECT value FROM conversations WHERE id=?').get(id);
+    const c = row && JSON.parse(row.value);
+    return c?.origin?.moduleId === moduleId ? c : null;
+  }
+  recordChannelNotice(id: string, moduleId: string, externalId: string, text: string, userReply = false, pursuitId?: string) {
+    const c = this.channelConversation(id, moduleId);
+    if (!c) return null;
+    const messageId = `notice:${digest(stable([moduleId, id, externalId, userReply]))}`;
+    const prior = c.messages.find((message: any) => message.id === messageId);
+    if (prior && (prior.text !== text || prior.pursuitId !== pursuitId)) throw Error('投递回执对应的通知内容已不同');
+    const at = prior?.at ?? now();
+    if (!prior) {
+      c.messages.push({ id: messageId, role: userReply ? 'user' : 'assistant', channelNotice: true, text, at, ...(pursuitId ? { pursuitId } : {}) });
+      this.save(c);
+    }
+    return { id: messageId, at };
+  }
+  async channelMessage(id: string, origin: ConversationOrigin, requestId: string, text: string, images: ChannelImage[], quote?: string) {
+    const c = this.channelConversation(id, origin.moduleId);
+    if (!c) return null;
+    const key = `channel:${digest(stable([origin.moduleId, id, requestId]))}`;
+    const input = { text, quote, images: images.map(({name, mime, base64}) => ({ name, mime, digest: digest(base64) })) };
+    const current = await this.reconcile(id, false);
+    const kind = current.operations.find((op: any) => op.key === key)?.kind ??
+      (current.active?.runActive && text.trim() && !images.length && !quote ? 'message' : 'send');
+    const result = await this.operate(id, key, kind, input, kind === 'send' ? images : undefined);
+    return this.channelResult(result, key);
+  }
+  async channelStatus(id: string, moduleId: string, requestId: string) {
+    const c = this.channelConversation(id, moduleId);
+    if (!c) return null;
+    const key = `channel:${digest(stable([moduleId, id, requestId]))}`;
+    const op = c.operations.find((row: any) => row.key === key);
+    if (!op) return { found: false };
+    if (pending(op) && op.kind === 'send' && c.active?.key === key && !c.active.runId) await this.recoverChannelSend(c, op);
+    return this.channelResult(await this.reconcile(id, false), key);
+  }
+  private async recoverChannelSend(c: any, op: any) {
+    if (this.invoking.has(stable([c.id, op.key]))) return;
+    await this.recoverSend(c.id, op.key, { requestKey: op.key, ...(op.applicationHash !== this.version ? { sourceHash: op.applicationHash } : {}) });
+  }
+  private channelResult(c: any, key: string) {
+    const op = c.operations.find((row: any) => row.key === key);
+    if (!op) return { found: false };
+    const runId = op.output?.runId ?? op.args?.runId ?? null;
+    const settled = runId && c.messages.find((row: any) => row.role === 'assistant' && row.run?.runId === runId);
+    const message = op.kind === 'send' ? settled : null;
+    const run = settled?.run ?? (runId && c.active?.runId === runId ? c.active : null);
+    const answer = message && (message.text || message.run.transcript?.filter((part: TranscriptRecord) => part.kind === 'text').map((part: TranscriptRecord) => part.text).join('\n'));
+    const error = op.recoveryNotice || op.error || run?.executionError;
+    return { found: true, commandState: op.status, execution: runId ? { runId, state: run?.observedStatus ?? run?.status ?? null,
+      active: run?.runActive ?? null, terminalConfirmed: !!settled, streamPending: !settled } : null,
+      supplemental: op.kind === 'message', replyGenerated: !!answer && !error,
+      reply: message ? { id: `reply:${runId}`, text: error ? `${error}${answer ? `\n\n${answer}` : ''}` : answer || '处理已结束，没有新的文字回复。' }
+        : op.status === 'rejected' ? { id: `reply:${key.slice(8)}`, text: error || '消息未受理，请重试。' } : null };
   }
   newContext(id: string, confirmed: boolean) {
     const c = this.get(id);

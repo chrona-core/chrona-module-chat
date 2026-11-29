@@ -11,43 +11,14 @@
     "browser-fixture.ts",
     "build.ts",
     "bun.lock",
-    "button.tsx",
     "chat.tsx",
-    "cn.ts",
     "context-admission.bun.test.ts",
     "delivery.ts",
-    "elements/alert-dialog.tsx",
-    "elements/alert.tsx",
-    "elements/attachment.tsx",
-    "elements/badge.tsx",
-    "elements/bubble.tsx",
-    "elements/card.tsx",
-    "elements/checkbox.tsx",
-    "elements/code-block.tsx",
-    "elements/collapsible.tsx",
-    "elements/command.tsx",
-    "elements/dialog.tsx",
-    "elements/dropdown-menu.tsx",
-    "elements/empty.tsx",
-    "elements/field.tsx",
-    "elements/input-group.tsx",
-    "elements/label.tsx",
-    "elements/message-scroller.tsx",
-    "elements/message.tsx",
-    "elements/native-select.tsx",
-    "elements/popover.tsx",
-    "elements/questionnaire.tsx",
-    "elements/separator.tsx",
-    "elements/sheet.tsx",
-    "elements/sidebar-menu.tsx",
-    "elements/tabs.tsx",
-    "elements/trace.tsx",
     "frontend-context.ts",
     "host-agent.integration.test.ts",
     "index.ts",
     "locale-en.json",
     "locale.ts",
-    "input.tsx",
     "mind-tasks.ts",
     "mind-updates.bun.test.ts",
     "mind-updates.ts",
@@ -63,26 +34,25 @@
     "state.test.ts",
     "state.ts",
     "tasks.bun.test.ts",
+    "test-support/build-page.js",
     "test-support/host-style.css",
     "test-support/registration-test.mjs",
     "test.ts",
-    "textarea.tsx",
     "thread.tsx",
     "tool-selection.ts",
     "tsconfig.json",
     "ui.css",
     "view-types.ts",
-    "vite.config.ts",
     "web-registration.bun.test.ts"
   ],
   "artifacts": [
     {
       "path": "dist/ui.js",
-      "sha256": "f5cb34f114c2f537bd6f22db6bc9f0ad919ffd1febfe32b8905d37b6bd1446ef"
+      "sha256": "1000a58e57afc9de04e7f8184093372df90032619586f13397b3dc2539969236"
     },
     {
       "path": "dist/ui.css",
-      "sha256": "12f0970e68bed40ed4802f2512f35a87bae8aa0b5bb5d8cd6ce4911828e242e1"
+      "sha256": "318de328427fd9e730aa8885078a88cb0b606304a1382da7b1a343b247b9b6a9"
     }
   ],
   "build": {
@@ -90,7 +60,7 @@
       "bun install --frozen-lockfile --ignore-scripts --backend=copyfile",
       "bun run build"
     ],
-    "toolchain": "Bun 1.4.2; Node.js 22.22.3; TypeScript 5.9.3; Vite 8.3.8",
-    "target": "browser JavaScript; Chrona TypeScript host"
+    "toolchain": "Bun 1.4.2; TypeScript 5.9.3 (development typecheck)",
+    "target": "Browser ESM for the Chrona Web import map; Chrona TypeScript host"
   }
 }

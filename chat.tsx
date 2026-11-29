@@ -1,505 +1,437 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { createRoot } from 'react-dom/client';
-import { ChatLocale, type Locale, useTranslation } from './locale';
-import { ArrowUp, Brain, ChevronDown, Ellipsis, Menu, Paperclip, Plus, Search, Settings2, Square, X } from 'lucide-react';
-import { Button } from './button';
-import { Input } from './input';
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from './elements/dialog';
-import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from './elements/alert-dialog';
-import { Sheet, SheetContent, SheetTitle, SheetTrigger } from './elements/sheet';
-import { SidebarMenu, SidebarMenuItem, SidebarMenuButton } from './elements/sidebar-menu';
-import { Empty, EmptyTitle } from './elements/empty';
-import { Alert, AlertDescription } from './elements/alert';
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from './elements/collapsible';
-import { Tabs, TabsContent, TabsList, TabsTrigger } from './elements/tabs';
-import { Attachment, AttachmentAction, AttachmentActions, AttachmentGroup, AttachmentTitle } from './elements/attachment';
-import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from './elements/input-group';
-import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from './elements/command';
-import { Card, CardContent, CardHeader, CardTitle } from './elements/card';
-import { Field, FieldGroup, FieldLabel } from './elements/field';
-import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem } from './elements/dropdown-menu';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import { List, MoreHorizontal, Paperclip, Plus, Send, Settings2, Square, X } from 'lucide-react';
+import {
+  Alert, AlertDialog, Button, ConversationKit, Dialog, DropdownMenu, EmptyState, Input, Select,
+  Sheet, SplitWorkspace, Textarea, ViewTabs, WorkspaceHeader, defineChronaPage, useIdempotentMutation,
+  useLocale, useLocation, useModuleEvent, useModuleHost, useModuleQuery,
+} from '@chrona/web-ui';
+import { ChatLocale, useTranslation } from './locale';
+import { Delivery, ModelPicker, Scope, Tools, TranscriptHistory, type Api } from './panels';
 import { Thread } from './thread';
-import { Tools, Delivery, Scope, type Api } from './panels';
-import type { Catalog, Conversation, ConversationSummary } from './view-types';
+import type { Attachment, Catalog, Conversation, ConversationSummary } from './view-types';
 
-const conversationParam = 'conversation';
+type Settings = Conversation['settings'];
+type Command = { id: string; key: string; kind: string; input: Record<string, unknown> };
+type Preview = Conversation['messages'][number] & { conversationId?: string };
+type Panel = 'model' | 'settings' | 'scope' | 'delivery' | 'history' | 'rename' | 'delete' | 'context';
+const { ComposerBox } = ConversationKit;
+const settled = (status?: string) => status === 'succeeded' || status === 'rejected' || status === 'failed';
 const draftKey = (id: string) => `chrona.chat.draft.${id}`;
-const requestKey = (id: string) => `chrona.chat.request.${id}`;
-type CreateRequest = { key: string; emptyTools: boolean; firstMessage?: string };
-type Command = { id: string; key: string; kind: string; input: Record<string, unknown>; text?: string };
-const messageOf = (error: unknown) => error instanceof Error ? error.message : String(error);
+const emptyArgs = {};
+const legacyCreateKey = 'chrona.chat.create-pending';
+function readLegacyCreate() {
+  const raw = sessionStorage.getItem(legacyCreateKey);
+  if (!raw) return;
+  try {
+    const value = JSON.parse(raw) as { key?: unknown; emptyTools?: unknown; firstMessage?: unknown };
+    if (typeof value?.key === 'string' && value.key && typeof value.emptyTools === 'boolean') {
+      return { args: { requestKey: value.key, emptyTools: value.emptyTools }, firstMessage: typeof value.firstMessage === 'string' ? value.firstMessage : undefined };
+    }
+  } catch (error) {
+    console.error(JSON.stringify({ component: 'chat', event: 'legacy_create_receipt_invalid', error: String(error) }));
+  }
+}
 
-function selectedId() { return new URL(location.href).searchParams.get(conversationParam) ?? ''; }
-
-function Chat({ api, container }: { api: Api; container: HTMLElement }) {
+function Chat() {
   const t = useTranslation();
-  const [id, setId] = useState(selectedId);
-  const [loaded, setLoaded] = useState<Conversation>();
-  const [items, setItems] = useState<ConversationSummary[]>([]);
-  const [catalog, setCatalog] = useState<Catalog>();
-  const [error, setError] = useState('');
-  const [readError, setReadError] = useState('');
-  const [ready, setReady] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [drawer, setDrawer] = useState(false);
-  const [drawerContainer, setDrawerContainer] = useState<HTMLDivElement | null>(null);
-  const [query, setQuery] = useState('');
+  const host = useModuleHost();
+  const query = useQueryClient();
+  const base = ['chrona-module', host.moduleId, host.hash];
+  const id = new URL(useLocation(), location.origin).searchParams.get('conversation') ?? '';
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [legacyCreate, setLegacyCreate] = useState(readLegacyCreate);
+  useEffect(() => { sessionStorage.removeItem('chrona.chat.lastConversation'); }, []);
+  const [newModel, setNewModel] = useState<Pick<Settings, 'providerId' | 'model' | 'thinking'>>();
+  const [sidebar, setSidebar] = useState(false);
+  const [search, setSearch] = useState('');
   const [archived, setArchived] = useState(false);
-  const [find, setFind] = useState<string | null>(null);
-  const [panel, setPanel] = useState<'tools' | 'manage' | 'rename' | 'confirm' | 'delivery' | 'scope' | 'image' | 'run' | null>(null);
-  const [confirmation, setConfirmation] = useState<'delete' | 'new-context' | null>(null);
-  const confirmationTrigger = useRef<HTMLButtonElement>(null);
-  const cancelConfirmation = useRef<HTMLButtonElement>(null);
-  const [modelOpen, setModelOpen] = useState(false);
-  const modelSearch = useRef<HTMLInputElement>(null);
-  const modelTrigger = useRef<HTMLButtonElement>(null);
-  const [image, setImage] = useState<{name: string; src: string}>();
-  const [drafts, setDrafts] = useState<Record<string, string | undefined>>({});
-  const [retry, setRetry] = useState<Command>();
+  const [panel, setPanel] = useState<{ kind: Panel; target?: string }>();
+  const [image, setImage] = useState<{ file: Attachment; id: string }>();
+  const [previews, setPreviews] = useState<Preview[]>([]);
+  const [pending, setPending] = useState<Record<string, boolean>>({});
+  const [error, setError] = useState('');
+  const [delivery, setDelivery] = useState<Conversation>();
+  const locks = useRef(new Set<string>());
+  const creating = useRef<Promise<Conversation> | undefined>(undefined);
+  const uploadInput = useRef<HTMLInputElement>(null);
+  const surface = useRef<HTMLDivElement>(null);
+  const safeFocus = useRef<HTMLButtonElement>(null);
   const selection = useRef(id);
-  const action = useRef(false);
-  const actionRevision = useRef(0);
-  const createKey = useRef<CreateRequest | undefined>(undefined);
-  const [retryCreate, setRetryCreate] = useState(() => !!sessionStorage.getItem('chrona.chat.create-pending'));
-  const composerInput = useRef<HTMLTextAreaElement>(null);
-  const fileInput = useRef<HTMLInputElement>(null);
-  const conversation = loaded?.id === id ? loaded : undefined;
-  const text = drafts[id] ?? sessionStorage.getItem(draftKey(id)) ?? conversation?.draft ?? '';
+
+  const makeRead = (target: string) => ({ id: target, cached: true });
+  const list = useModuleQuery<{ items: ConversationSummary[] }>('list', emptyArgs, { refetchOnWindowFocus: false, refetchOnReconnect: false });
+  const catalog = useModuleQuery<Catalog>('catalog', emptyArgs, { staleTime: 60_000 });
+  const read = useModuleQuery<Conversation>('read', makeRead(id), { enabled: !!id, placeholderData: undefined, refetchOnWindowFocus: false, refetchOnReconnect: false });
+  const conversation = read.data;
   const active = conversation?.active;
-  const currentRequest = retry?.id === id ? retry : undefined;
-  const conversationReady = !!conversation;
-  useEffect(() => { if (conversationReady && !matchMedia('(max-width: 720px)').matches) composerInput.current?.focus(); }, [id, conversationReady]);
-  const pending = conversation?.operations.find(o => !['succeeded', 'rejected', 'failed'].includes(o.status));
-  const available = catalog?.providers.filter(p => p.available && p.capabilities.conversation) ?? [];
-
-  function select(next: string, push = true) {
-    const url = new URL(location.href);
-    if (next) url.searchParams.set(conversationParam, next);
-    else url.searchParams.delete(conversationParam);
-    if (url.pathname === '/p/chat/main') {
-      if (next) sessionStorage.setItem('chrona.chat.lastConversation', next);
-      else sessionStorage.removeItem('chrona.chat.lastConversation');
-    }
-    if (url.href !== location.href) history[push ? 'pushState' : 'replaceState'](history.state, '', url);
-    selection.current = next;
-    setId(next);
-    setError('');
-    setReadError('');
-    setFind(null);
-    setDrawer(false);
-    setPanel(null);
-    setConfirmation(null);
-    setModelOpen(false);
+  const draft = drafts[id] ?? sessionStorage.getItem(draftKey(id)) ?? conversation?.draft ?? '';
+  const sendScope = `send:${id}`;
+  const available = catalog.data?.providers.filter(provider => provider.available && provider.capabilities.conversation) ?? [];
+  const activeProvider = newModel?.providerId ?? (available.length === 1 ? available[0]?.id : undefined);
+  const providerId = conversation?.settings.providerId ?? activeProvider ?? '';
+  const model = conversation?.settings.model ?? newModel?.model ?? '';
+  const providerConfig = catalog.data?.configs[providerId];
+  const modelLabel = providerConfig?.models.find(item => item.value === (model || providerConfig.defaultModel))?.label;
+  const api = useCallback<Api>(async <T,>(tool: string, args?: Record<string, unknown>) => host.call<T>(tool, args), [host]);
+  const invalidate = (target: string) => {
+    void query.invalidateQueries({ queryKey: [...base, 'list'] });
+    void query.invalidateQueries({ queryKey: [...base, 'read', makeRead(target)] });
+  };
+  useModuleEvent('conversation.updated', event => {
+    const payload = event.payload as { id?: string } | undefined;
+    const target = payload?.id;
+    if (typeof target !== 'string') return;
+    const filter = { queryKey: [...base, 'read', makeRead(target)], exact: true };
+    void query.cancelQueries(filter).then(() => invalidate(target));
+  });
+  function cache(row: Conversation) {
+    query.setQueryData<Conversation>([...base, 'read', makeRead(row.id)], previous => {
+      if (previous && (previous.revision > row.revision || previous.revision === row.revision && (previous.updatedAt ?? '') > (row.updatedAt ?? ''))) return previous;
+      return row;
+    });
+    invalidate(row.id);
   }
-
-
-  async function refreshList() { setItems((await api<{items: ConversationSummary[]}>('list')).items); }
-  async function initialize() {
-    setError('');
-    await refreshList();
-    setReady(true);
-    setCatalog(await api<Catalog>('catalog'));
-  }
-
-  useEffect(() => {
-    void initialize().catch(e => setError(messageOf(e)));
-    const back = () => select(selectedId(), false);
-    window.addEventListener('popstate', back);
-    return () => window.removeEventListener('popstate', back);
+  const execute = useIdempotentMutation<Conversation>('execute', {
+    requestKeyField: 'key', retry: false,
+    isSettled(value, args) { return settled(value.operations.find(op => op.key === args.key)?.status); },
+    onSuccess(value) { cache(value); },
+  });
+  const create = useIdempotentMutation<Conversation>('create', { requestKeyField: 'requestKey', retry: false });
+  const unresolvedCreation = legacyCreate?.args ?? create.pendingReceipts[0]?.args;
+  const editDraft = useCallback((target: string, text: string) => {
+    if (text || target) sessionStorage.setItem(draftKey(target), text);
+    else sessionStorage.removeItem(draftKey(target));
+    setDrafts(previous => ({ ...previous, [target]: text }));
   }, []);
-
-  useEffect(() => {
-    if (!id) return;
-    let live = true;
-    let timer: ReturnType<typeof setTimeout>;
-    const stored = sessionStorage.getItem(requestKey(id));
-    setRetry(stored ? JSON.parse(stored) as Command : undefined);
-    let running = false;
-    async function read() {
-      try {
-        if (!action.current && !document.hidden) {
-          const revision = actionRevision.current;
-          const next = await api<Conversation>('read', { id, observe: true });
-          if (live && selection.current === id && !action.current && revision === actionRevision.current) {
-            running = !!next.active;
-            setLoaded(next);
-            setReadError('');
-          }
-        }
-      } catch (e) {
-        if (live) setReadError(messageOf(e));
-      } finally {
-        if (live) timer = setTimeout(read, running ? 400 : 1800);
-      }
-    }
-    void read();
-    return () => { live = false; clearTimeout(timer); };
-  }, [id, api]);
-
-  async function task(work: () => Promise<unknown>) {
-    if (action.current) return;
-    action.current = true;
-    actionRevision.current++;
-    setBusy(true);
+  function select(target = '') {
+    selection.current = target;
+    if (!target) setArchived(false);
+    const url = new URL(location.href);
+    if (target) url.searchParams.set('conversation', target);
+    else url.searchParams.delete('conversation');
+    url.searchParams.delete('new');
+    host.navigate(url.pathname + url.search, target === id || !id && !!target);
+    setSidebar(false);
+    setPanel(undefined);
     setError('');
-    try { await work(); }
-    catch (e) { setError(messageOf(e)); }
-    finally { action.current = false; setBusy(false); }
   }
-
-  function update(next: Conversation) {
-    if (selection.current === next.id) setLoaded(next);
-    setItems(previous => [{id: next.id, title: next.title, pinned: next.pinned, archived: next.archived}, ...previous.filter(c => c.id !== next.id)]);
-  }
-
-  function writeDraft(value: string) {
-    sessionStorage.setItem(draftKey(id), value);
-    setDrafts(previous => ({...previous, [id]: value}));
-  }
-
-  async function create(firstMessage?: string) {
-    const stored = sessionStorage.getItem('chrona.chat.create-pending');
-    createKey.current ??= stored ? JSON.parse(stored) as CreateRequest : { key: crypto.randomUUID(), firstMessage, emptyTools: false };
-    sessionStorage.setItem('chrona.chat.create-pending', JSON.stringify(createKey.current));
-    setRetryCreate(true);
-    const { key, emptyTools, firstMessage: submitted } = createKey.current;
-    const origin = selection.current;
-    const draft = submitted ?? (origin ? undefined : sessionStorage.getItem(draftKey('')) ?? undefined);
-    const next = await api<Conversation>('create', { requestKey: key, emptyTools });
-    createKey.current = undefined;
-    sessionStorage.removeItem('chrona.chat.create-pending');
-    setRetryCreate(false);
-    if (draft !== undefined) {
-      sessionStorage.setItem(draftKey(next.id), draft);
-      if (sessionStorage.getItem(draftKey('')) === draft) {
-        sessionStorage.removeItem(draftKey(''));
-        setDrafts(previous => ({...previous, '': undefined}));
-      }
-    }
-    if (selection.current !== origin || (submitted !== undefined && origin)) { update(next); return; }
-    setArchived(false);
-    select(next.id);
-    update(next);
-    if (submitted !== undefined) {
-      if (next.settings.providerId) await sendMessage(next, submitted);
-      else setModelOpen(true);
-    }
-    return next;
-  }
-
-  async function execute(command: Command) {
-    const { id: target, key, kind, input } = command;
-    sessionStorage.setItem(requestKey(target), JSON.stringify(command));
-    setRetry(command);
-    const next = await api<Conversation>('execute', { id: target, key, kind, input });
-    update(next);
-    const result = next.operations.find(o => o.key === key);
-    if (!result || !['succeeded', 'failed', 'rejected'].includes(result.status)) {
-      throw Error(result?.recoveryNotice ?? result?.error ?? t('请求结果待确认，请核对原请求。'));
-    }
-    sessionStorage.removeItem(requestKey(target));
-    setRetry(undefined);
-    if (result.status !== 'succeeded') throw Error(result.error ?? t('操作失败'));
-    if (command.text !== undefined && sessionStorage.getItem(draftKey(target)) === command.text) {
-      sessionStorage.setItem(draftKey(target), '');
-      setDrafts(previous => ({...previous, [target]: ''}));
+  async function action(scope: string, fn: () => Promise<void>) {
+    if (locks.current.has(scope)) return;
+    locks.current.add(scope);
+    setPending(prev => ({ ...prev, [scope]: true }));
+    setError('');
+    try { await fn(); }
+    catch (failure) {
+      console.error(JSON.stringify({ component: 'chat', event: 'page_action_failed', scope, error: String(failure) }));
+      setError(failure instanceof Error ? failure.message : String(failure));
+    } finally {
+      locks.current.delete(scope);
+      setPending(prev => ({ ...prev, [scope]: false }));
     }
   }
-
-  function run(kind: string, input: Record<string, unknown> = {}, submitted?: string) {
-    if (!conversation || currentRequest) return;
-    void task(() => execute({ id, key: crypto.randomUUID(), kind, input, text: submitted }));
+  async function ensureConversation() {
+    if (conversation) return conversation;
+    if (id) throw new Error(t('正在读取对话…'));
+    if (!creating.current) {
+      const original = unresolvedCreation ?? {};
+      creating.current = create.mutateAsync(original).then(row => {
+        cache(row);
+        if (legacyCreate) {
+          if (legacyCreate.firstMessage && !sessionStorage.getItem(draftKey(row.id))) editDraft(row.id, legacyCreate.firstMessage);
+          sessionStorage.removeItem(legacyCreateKey);
+          setLegacyCreate(undefined);
+        }
+        if (!selection.current) select(row.id);
+        return row;
+      }).finally(() => { creating.current = undefined; });
+    }
+    return creating.current;
   }
-
-  function effortFor(settings: Conversation['settings']) {
-    const config = catalog?.configs[settings.providerId];
-    return config?.models.find(model => model.value === (settings.model || config.defaultModel))?.effort;
+  async function saveSettings(target: Conversation, settings: Settings, manualTools = false) {
+    const updated = await api('draft', { id: target.id, revision: target.revision, patch: JSON.stringify({ settings, ...(manualTools ? { autoTools: false } : {}) }) });
+    cache(updated);
+    return updated;
   }
-
-  function sendMessage(target: Conversation, value: string) {
-    const modelEffort = effortFor(target.settings);
-    const settings = modelEffort && !modelEffort.options.includes(target.settings.thinking)
-      ? {...target.settings, thinking: ''}
-      : target.settings;
-    return execute({ id: target.id, key: crypto.randomUUID(), kind: 'send', text: value, input: {
-      snapshot: { draft: value, revision: target.revision, attachmentIds: target.attachments.map(a => a.id), settings },
-    } });
+  function chosenModel(choice: Pick<Settings, 'providerId' | 'model' | 'thinking'>) {
+    if (!conversation && !id) { setNewModel(choice); setPanel(undefined); return; }
+    if (!conversation) return;
+    void action(`settings:${id}`, async () => {
+      await saveSettings(conversation, { ...conversation.settings, ...choice });
+      setPanel(undefined);
+    });
   }
-
+  function receiptStatus(row: Conversation, key: string) {
+    const operation = row.operations.find(item => item.key === key);
+    if (operation?.status === 'failed' || operation?.status === 'rejected') throw new Error(operation.recoveryNotice ?? operation.error ?? t('失败'));
+    return operation?.status;
+  }
+  const settleDraft = useCallback((command: Command) => {
+    if (command.kind !== 'send' && command.kind !== 'message') return;
+    const text = command.kind === 'send' ? (command.input.snapshot as { draft: string }).draft : command.input.text;
+    if (sessionStorage.getItem(draftKey(command.id)) === text) editDraft(command.id, '');
+  }, [editDraft]);
+  async function executeCommand(command: Command) {
+    const result = await execute.mutateAsync(command);
+    if (receiptStatus(result, command.key) === 'succeeded') settleDraft(command);
+  }
+  const { pendingReceipts, forget } = execute;
+  useEffect(() => {
+    if (!conversation) return;
+    for (const receipt of pendingReceipts) {
+      if (receipt.args.id !== conversation.id) continue;
+      const op = conversation.operations.find(operation => operation.key === receipt.requestKey);
+      if (!settled(op?.status)) continue;
+      if (op?.status === 'succeeded') settleDraft(receipt.args as Command);
+      forget(receipt.requestKey);
+    }
+  }, [conversation, pendingReceipts, forget, settleDraft]);
+  function control(kind: string, input: Record<string, unknown>, scope: string) {
+    if (!id) return;
+    void action(scope, () => executeCommand({ id, key: crypto.randomUUID(), kind, input }));
+  }
+  const unknown = pendingReceipts.filter(receipt => receipt.args.id === id && !settled(conversation?.operations.find(op => op.key === receipt.requestKey)?.status));
+  for (const operation of conversation?.operations ?? []) {
+    if (!operation.input || operation.key.startsWith('channel:') || !['prepared', 'unknown', 'unconfirmed'].includes(operation.status)) continue;
+    if (unknown.some(receipt => receipt.requestKey === operation.key)) continue;
+    const scope = operation.kind === 'send' || operation.kind === 'message' ? sendScope : operation.kind === 'answer' ? `answer:${operation.input.questionId}` : `${operation.kind === 'revoke-tool-allowances' ? 'revoke' : operation.kind}:${id}`;
+    if (pending[scope] || (scope === sendScope && pending['send:'])) continue;
+    unknown.push({ requestKey: operation.key, tool: 'execute', args: { id, key: operation.key, kind: operation.kind, input: operation.input } });
+  }
+  useEffect(() => {
+    if (selection.current === id) return;
+    selection.current = id;
+    setPanel(undefined);
+    setError('');
+  }, [id]);
+  const sendUnknown = unknown.some(receipt => receipt.args.kind === 'send' || receipt.args.kind === 'message');
+  const sendDisabled = (!id && !!unresolvedCreation) || !!pending[sendScope] || !!pending['send:'] || !!pending[`upload:${id}`] || !!pending['upload:'] || sendUnknown || !!(id && !conversation) || (!draft.trim() && (!conversation?.attachments.length || !!active)) || !!(active && (!active.runId || active.ended));
   function send() {
-    if (!id) {
-      if (ready && catalog && !retryCreate && text.trim()) void task(() => create(text));
-      return;
-    }
-    if (!conversation || (active && !active.runId) || pending || currentRequest || (!text.trim() && (!conversation.attachments.length || active))) return;
-    if (!conversation.settings.providerId) { setModelOpen(true); return; }
-    sessionStorage.setItem(draftKey(id), text);
-    if (active) run('message', { text, runId: active.runId }, text);
-    else void task(() => sendMessage(conversation, text));
+    if (sendDisabled) return;
+    if (id && !providerId && !active) { setPanel({ kind: 'model' }); return; }
+    void action(sendScope, async () => {
+      const key = crypto.randomUUID();
+      setPreviews(prev => [...prev, { id: key, role: 'user', text: draft, attachments: conversation?.attachments, conversationId: id }]);
+      try {
+        let target = await ensureConversation();
+        setPreviews(prev => prev.map(item => item.id === key ? { ...item, conversationId: target.id } : item));
+        if (!id) {
+          editDraft(target.id, draft);
+          if (sessionStorage.getItem(draftKey('')) === draft) editDraft('', '');
+          if (newModel) target = await saveSettings(target, { ...target.settings, ...newModel });
+        }
+        if (!target.settings.providerId && !target.active) {
+          if (selection.current === target.id) setPanel({ kind: 'model' });
+          return;
+        }
+        const command = target.active ? { id: target.id, key, kind: 'message', input: { text: draft, runId: target.active.runId } } : {
+          id: target.id, key, kind: 'send', input: { snapshot: { draft, revision: target.revision, attachmentIds: target.attachments.map(file => file.id), settings: target.settings } },
+        };
+        await executeCommand(command);
+      } finally { setPreviews(prev => prev.filter(item => item.id !== key)); }
+    });
   }
-
-  function upload(files: FileList | File[]) {
-    if (active || pending || currentRequest || !files.length || (!conversation && (!ready || !catalog || retryCreate))) return;
-    void task(async () => {
-      const oversized = [...files].find(file => file.size > 2 * 1024 * 1024);
-      if (oversized) throw Error(t('{0} 超过 2 MiB', oversized.name));
-      const target = conversation ?? await create();
-      if (!target) return;
+  function checkCreation() {
+    void action('create', async () => {
+      const row = await ensureConversation();
+      if (draft && !sessionStorage.getItem(draftKey(row.id))) editDraft(row.id, draft);
+      if (sessionStorage.getItem(draftKey('')) === draft) editDraft('', '');
+    });
+  }
+  function upload(files: File[]) {
+    if (!files.length || active || locks.current.has(sendScope) || locks.current.has('send:') || pending[`upload:${id}`] || pending['upload:']) return;
+    void action(`upload:${id}`, async () => {
+      const oversized = files.find(file => file.size > 2 * 1024 * 1024);
+      if (oversized) throw new Error(t('{0} 超过 2 MiB', oversized.name));
+      const target = await ensureConversation();
+      if (!id && draft) {
+        editDraft(target.id, draft);
+        if (sessionStorage.getItem(draftKey('')) === draft) editDraft('', '');
+      }
+      if (!id && newModel) await saveSettings(target, { ...target.settings, ...newModel });
       for (const file of files) {
-        const base64 = (await new Promise<string>((resolve, reject) => {
+        const base64 = await new Promise<string>((resolve, reject) => {
           const reader = new FileReader();
           reader.onload = () => resolve(String(reader.result).split(',')[1] ?? '');
           reader.onerror = () => reject(reader.error);
           reader.readAsDataURL(file);
-        }));
-        update(await api<Conversation>('upload', {id: target.id, name: file.name, mime: file.type, base64}));
+        });
+        cache(await api('upload', { id: target.id, name: file.name, mime: file.type, base64 }));
       }
     });
   }
-
-  const visible = useMemo(() => items.filter(c => c.archived === archived && c.title.toLowerCase().includes(query.toLowerCase())).sort((a, b) => Number(b.pinned) - Number(a.pinned)), [items, query, archived]);
-  const provider = available.find(p => p.id === conversation?.settings.providerId);
-  const contextProvider = conversation?.context?.providerId;
-  const pickerProviders = contextProvider ? available.filter(p => p.id === contextProvider) : available;
-  const modelEffort = conversation && effortFor(conversation.settings);
-  const effortLevels = modelEffort?.options ?? [];
-  const savedEffort = conversation?.settings.thinking ?? '';
-  const effort = effortLevels.includes(savedEffort) ? savedEffort : '';
-  const effortLabels: Record<string, string> = {off:t('关闭'), minimal:t('最低'), low:t('低'), medium:t('中'), high:t('高'), xhigh:t('很高'), max:t('最高')};
-  const settingsLocked = busy || !!active || !!pending || !!currentRequest || (!id && (!ready || !catalog || retryCreate));
-  const selectedTools = conversation?.autoTools && catalog ? catalog.tools.filter(tool => tool.available !== false).map(tool => tool.target)
-    : conversation?.settings.tools;
-  function saveSettings(patch: Partial<Conversation['settings']>, close?: () => void, manualTools = false) {
-    return task(async () => {
-      const target = conversation ?? await create();
-      if (!target) return;
-      const settings = {...target.settings, ...patch};
-      update(await api('draft', {id: target.id, revision: target.revision, patch: JSON.stringify({settings, ...(manualTools ? { autoTools: false } : {})})}));
-      close?.();
-    });
-  }
-  const canChangeContext = !busy && !active && !pending;
-  function confirmConversationChange() {
-    if (!confirmation || !canChangeContext || (confirmation === 'delete' && currentRequest)) return;
-    const action = confirmation;
-    setConfirmation(null);
-    void task(async () => {
-      if (action === 'delete') {
-        await api('delete', {id, confirmed: true});
-        sessionStorage.removeItem(draftKey(id));
-        select('');
-        await refreshList();
-      } else {
-        update(await api('new-context', {id, confirmed: true}));
-      }
-      setPanel(null);
+  function edit(row: ConversationSummary, patch: Partial<ConversationSummary>) {
+    return action(`edit:${row.id}`, async () => {
+      const key = [...base, 'list', emptyArgs];
+      await query.cancelQueries({ queryKey: key });
+      const replace = (changes: Partial<ConversationSummary>) => query.setQueryData<{ items: ConversationSummary[] }>(key, previous => previous && ({
+        items: previous.items.map(item => item.id === row.id ? { ...item, ...changes } : item),
+      }));
+      replace(patch);
+      try { cache(await api('edit', { id: row.id, patch: JSON.stringify(patch) })); setPanel(undefined); }
+      catch (failure) { replace(row); throw failure; }
     });
   }
 
-  function openConversationPanel(row: ConversationSummary, nextPanel: 'manage' | 'rename' | 'run' | 'scope' | 'delivery', action?: 'delete' | 'new-context') {
-    if (selection.current !== row.id) select(row.id);
-    setDrawer(false);
-    setPanel(action ? 'confirm' : nextPanel);
-    if (action) {
-      confirmationTrigger.current = null;
-      setConfirmation(action);
+  const rows = list.data?.items ?? [];
+  const filtered = rows.filter(row => row.archived === archived && `${row.title} ${row.origin?.name ?? ''}`.toLowerCase().includes(search.trim().toLowerCase()));
+  const targetRow = rows.find(row => row.id === panel?.target);
+  const contentUrl = (file: Attachment, target = id) => host.contentUrl(`chat/${target}/${file.id}`);
+  function menu(label: string, actions: [string, () => void, boolean?][]) {
+    return <DropdownMenu.Root><DropdownMenu.Trigger render={<Button variant="ghost" size="sm" aria-label={label} />}><MoreHorizontal /></DropdownMenu.Trigger>
+      <DropdownMenu.Portal><DropdownMenu.Positioner className="ui-menu-position" sideOffset={6}><DropdownMenu.Popup className="shell-menu">
+        {actions.map(([text, run, disabled]) => <DropdownMenu.Item key={text} disabled={disabled} onClick={run}>{text}</DropdownMenu.Item>)}
+      </DropdownMenu.Popup></DropdownMenu.Positioner></DropdownMenu.Portal>
+    </DropdownMenu.Root>;
+  }
+  function sidebarContent() {
+    return <div className="chat-sidebar">
+      <Button variant="primary" onClick={() => select()}><Plus />{t('新对话')}</Button>
+      <Input aria-label={t('搜索对话')} placeholder={t('搜索对话')} value={search} onChange={event => setSearch(event.target.value)} />
+      <ViewTabs items={[{ value: 'open', label: t('所有对话') }, { value: 'archive', label: t('已归档') }]} value={archived ? 'archive' : 'open'} onChange={next => setArchived(next === 'archive')} />
+      {list.isPending && <p role="status">{t('正在读取对话…')}</p>}
+      {list.isError && <Alert>{t('读取对话失败')} <Button variant="ghost" onClick={() => void list.refetch()}>{t('重试')}</Button></Alert>}
+      {list.isSuccess && !filtered.length && <EmptyState title={t('没有匹配的对话')} />}
+      {([true, false] as const).map(pinned => {
+        const group = filtered.filter(row => row.pinned === pinned);
+        return group.length ? <div key={String(pinned)} className="chat-group"><h2>{t(pinned ? '已置顶' : '最近')}</h2><ul>
+          {group.map(row => <li key={row.id} data-selected={row.id === id}>
+            <Button variant="ghost" title={row.title} aria-current={row.id === id ? 'page' : undefined} onClick={() => select(row.id)}><span>{row.title}</span>{row.origin && <small>{row.origin.name}</small>}</Button>
+            {menu(`${row.title} · ${t('更多操作')}`, [
+              [t(row.pinned ? '取消置顶' : '置顶'), () => void edit(row, { pinned: !row.pinned }), pending[`edit:${row.id}`]],
+              [t(row.archived ? '取消归档' : '归档'), () => void edit(row, { archived: !row.archived }), pending[`edit:${row.id}`]],
+              [t('重命名'), () => { setSidebar(false); setPanel({ kind: 'rename', target: row.id }); }],
+              [t('删除对话'), () => { setSidebar(false); setPanel({ kind: 'delete', target: row.id }); }],
+            ])}
+          </li>)}
+        </ul></div> : null;
+      })}
+    </div>;
+  }
+
+  function checkReceipt(key: string) {
+    const receipt = unknown.find(item => item.requestKey === key);
+    if (!receipt) return;
+    void action(`receipt:${key}`, () => executeCommand(receipt.args as Command));
+  }
+  function receiptText(key: string) {
+    const original = unknown.find(item => item.requestKey === key);
+    if (!original) return null;
+    return <div role="status" className="chat-receipt">{t('原请求结果待核对')} <Button variant="outline" size="xs" loading={pending[`receipt:${key}`]} onClick={() => checkReceipt(key)}>{t('核对原请求')}</Button></div>;
+  }
+  const localPreviews: Preview[] = [...previews.filter(item => item.conversationId === id)];
+  for (const item of unknown) {
+    const command = item.args as Command;
+    if (localPreviews.some(preview => preview.id === command.key)) continue;
+    if (command.kind === 'send' || command.kind === 'message') {
+      const snapshot = command.input.snapshot as { draft: string; attachmentIds: string[] } | undefined;
+      localPreviews.push({ id: command.key, role: 'user', text: snapshot?.draft ?? String(command.input.text), attachments: conversation?.attachments.filter(file => snapshot?.attachmentIds.includes(file.id)) });
     }
   }
-
-  function toggleConversation(row: ConversationSummary, field: 'pinned' | 'archived') {
-    return task(async () => update(await api('edit', {id: row.id, patch: JSON.stringify({[field]: !row[field]})})));
+  const composer = <div className="chat-column chat-composer" onDragOver={event => { if (event.dataTransfer.types.includes('Files')) event.preventDefault(); }} onDrop={event => { event.preventDefault(); upload(Array.from(event.dataTransfer.files)); }}>
+    {!!conversation?.attachments.length && <div className="chat-actions chat-draft-files">{conversation.attachments.map(file => <span key={file.id} className="chat-actions">
+      <Button className="chat-thumbnail" size="sm" variant="outline" onClick={() => setImage({ file, id })}><img src={contentUrl(file)} alt="" />{file.name}</Button>
+      <Button variant="ghost" size="xs" aria-label={`${t('移除附件')} · ${file.name}`} disabled={!!active || pending[`detach:${file.id}`]} onClick={() => void action(`detach:${file.id}`, async () => cache(await api('detach', { id, attachmentId: file.id })))}><X /></Button>
+    </span>)}</div>}
+    <ComposerBox disabled={sendDisabled} onSubmit={send} actions={<>
+      <input type="file" ref={uploadInput} accept="image/png,image/jpeg,image/gif,image/webp" hidden multiple onChange={event => { upload(Array.from(event.target.files ?? [])); event.target.value = ''; }} />
+      <Button size="sm" variant="ghost" aria-label={t('附件')} disabled={!!active || pending[`upload:${id}`] || pending['upload:']} onClick={() => uploadInput.current?.click()}><Paperclip /></Button>
+      <Button size="sm" variant="outline" className="chat-model-button" onClick={() => { setPanel({ kind: 'model' }); }}>{modelLabel ?? (model || t('选择模型'))}</Button>
+      {conversation && <Button size="sm" variant="ghost" aria-label={t('对话设置')} onClick={() => setPanel({ kind: 'settings' })}><Settings2 /></Button>}
+      {active?.runId && !active.ended && <Button size="sm" variant="danger" aria-label={t('停止运行')} loading={pending[`stop:${id}`]} disabled={active.stopRequested || unknown.some(receipt => receipt.args.kind === 'stop')} onClick={() => control('stop', { runId: active.runId }, `stop:${id}`)}><Square /></Button>}
+      <Button size="sm" variant="primary" aria-label={t('发送')} disabled={sendDisabled} loading={pending[sendScope] || pending['send:']} onClick={send}><Send /></Button>
+    </>}><Textarea aria-label={t('写下问题或拖入图片')} placeholder={t('写下问题或拖入图片')} value={draft} onChange={event => editDraft(id, event.target.value)} onPaste={event => {
+      const files = Array.from(event.clipboardData.files).filter(file => file.type.startsWith('image/'));
+      if (files.length) { event.preventDefault(); upload(files); }
+    }} /></ComposerBox>
+  </div>;
+  const hasThread = localPreviews.length > 0 || !!(conversation?.messages.length || active || conversation?.mindUpdates?.length);
+  const panels: Record<Panel, Parameters<typeof t>[0]> = { model: '选择模型', settings: '对话设置', scope: '学习范围', delivery: '交付回执', history: '执行记录', rename: '重命名', delete: '删除对话？', context: '清空上下文' };
+  let dialog: ReactNode;
+  if (panel?.kind === 'model') dialog = <div className="chat-stack">
+    {catalog.isPending && <p role="status">{t('正在读取模型目录…')}</p>}
+    {catalog.isError && <Alert>{catalog.error.message} <Button onClick={() => void catalog.refetch()}>{t('重试')}</Button></Alert>}
+    {catalog.data && <ModelPicker catalog={catalog.data} providerId={providerId} model={model} busy={!!pending[`settings:${id}`]} choose={chosenModel} />}
+  </div>;
+  if (panel?.kind === 'settings' && conversation) {
+    const effort = providerConfig?.models.find(item => item.value === (model || providerConfig.defaultModel))?.effort;
+    dialog = <div className="chat-stack">
+      <Select label={t('思考强度')} options={[{ value: '', label: t('提供方默认') }, ...(effort?.options ?? []).map(value => ({ value, label: value }))]} value={conversation.settings.thinking} onChange={thinking => void action(`settings:${id}`, async () => { await saveSettings(conversation, { ...conversation.settings, thinking }); })} />
+      <form className="chat-actions" onSubmit={event => {
+        event.preventDefault();
+        const minutes = Number(new FormData(event.currentTarget).get('minutes'));
+        void action(`settings:${id}`, async () => { await saveSettings(conversation, { ...conversation.settings, confirmationTimeoutSeconds: minutes * 60 }); });
+      }}><Input label={t('工具确认等待时间（分钟）')} type="number" name="minutes" min={1} max={1440} required defaultValue={(conversation.settings.confirmationTimeoutSeconds ?? 300) / 60} /><Button type="submit" variant="outline" disabled={pending[`settings:${id}`]}>{t('保存等待时间')}</Button></form>
+      <Tools key={id} conversation={conversation} catalog={catalog.data ?? { tools: [], configs: {}, providers: [] }} busy={!!pending[`settings:${id}`]} save={settings => action(`settings:${id}`, async () => { await saveSettings(conversation, settings, true); })} />
+      {conversation.context?.contextId && <Button variant="outline" disabled={pending[`revoke:${id}`] || unknown.some(receipt => receipt.args.kind === 'revoke-tool-allowances')} onClick={() => control('revoke-tool-allowances', { contextId: conversation.context?.contextId }, `revoke:${id}`)}>{t('撤销本次对话的工具允许')}</Button>}
+    </div>;
   }
-
-  const title = {tools: t('应用工具'), manage: t('管理对话'), rename: t('重命名对话'), run: t('执行记录'), delivery: t('应用交付'), scope: t('Mind 学习范围'), image: image?.name ?? t('附件')};
-  const confirmationDialog = conversation && (<AlertDialog open={confirmation !== null} onOpenChange={open => {if (!open) {setConfirmation(null); if (panel === 'confirm') setPanel(null);}}}>
-          <AlertDialogContent container={container} initialFocus={cancelConfirmation} finalFocus={confirmationTrigger}>
-            <AlertDialogHeader>
-              <AlertDialogTitle>{confirmation === 'delete' ? t('删除对话？') : t('重置执行上下文？')}</AlertDialogTitle>
-              <AlertDialogDescription>{confirmation === 'delete' ? t('将删除「{0}」及其附件。此操作无法撤销。', conversation.title) : t('后续执行将使用新的上下文，现有对话消息会保留。')}</AlertDialogDescription>
-            </AlertDialogHeader>
-            <AlertDialogFooter>
-              <AlertDialogCancel ref={cancelConfirmation}>{t("取消")}</AlertDialogCancel>
-              <AlertDialogAction variant={confirmation === 'delete' ? 'destructive' : 'default'} disabled={!canChangeContext || (confirmation === 'delete' && !!currentRequest)} onClick={confirmConversationChange}>
-                {confirmation === 'delete' ? t('删除对话') : t('重置执行上下文')}
-              </AlertDialogAction>
-            </AlertDialogFooter>
-          </AlertDialogContent>
-        </AlertDialog>);
-  const conversationList = <>
-      <Button className="chat-new" disabled={busy} onClick={() => {select(''); requestAnimationFrame(() => composerInput.current?.focus());}}><Plus />{t("新对话")}</Button>
-      <Input aria-label={t("搜索对话")} placeholder={t("搜索对话")} value={query} onChange={e => setQuery(e.target.value)} />
-      <Tabs className="min-h-0 flex-1" value={archived ? 'archived' : 'current'} onValueChange={value => setArchived(value === 'archived')}>
-        <TabsList aria-label={t("筛选对话")} className="min-h-10 w-full shrink-0" activateOnFocus>
-          <TabsTrigger value="current" className="data-active:font-semibold">{t("未归档")}</TabsTrigger>
-          <TabsTrigger value="archived" className="data-active:font-semibold">{t("已归档")}</TabsTrigger>
-        </TabsList>
-        {(['current', 'archived'] as const).map(value => <TabsContent key={value} value={value} className="min-h-0 overflow-y-auto">
-          {(value === 'archived') === archived && (
-            <nav aria-label={t("会话列表")}>
-              <SidebarMenu>{visible.map(row => <SidebarMenuItem key={row.id} className="flex items-center gap-1">
-                <SidebarMenuButton type="button" className="chat-conversation-title min-w-0 flex-1" title={row.title} isActive={id === row.id} aria-current={id === row.id ? 'page' : undefined} onClick={() => select(row.id)}>
-                  {row.pinned && <span aria-label={t("已置顶")}>↟</span>}<span className="truncate">{row.title}</span>
-                </SidebarMenuButton>
-                <DropdownMenu modal={false}>
-                  <DropdownMenuTrigger render={<Button type="button" size="icon-sm" variant="ghost" aria-label={t('操作：{0}', row.title)} />}><Ellipsis /></DropdownMenuTrigger>
-                  <DropdownMenuContent container={drawer ? drawerContainer ?? container : container} align="end" aria-label={t('{0}的操作', row.title)}>
-                    <DropdownMenuItem onClick={() => openConversationPanel(row, 'rename')}>{t("重命名")}</DropdownMenuItem>
-                    <DropdownMenuItem disabled={busy} onClick={() => void toggleConversation(row, 'pinned')}>{row.pinned ? t('取消置顶') : t('置顶')}</DropdownMenuItem>
-                    <DropdownMenuItem disabled={busy} onClick={() => void toggleConversation(row, 'archived')}>{row.archived ? t('取消归档') : t('归档')}</DropdownMenuItem>
-                    <DropdownMenuItem onClick={() => openConversationPanel(row, 'run')}>{t("执行记录")}</DropdownMenuItem>
-                    <DropdownMenuItem onClick={() => openConversationPanel(row, 'delivery')}>{t("应用交付")}</DropdownMenuItem>
-                    <DropdownMenuItem onClick={() => openConversationPanel(row, 'scope')}>{t("Mind 学习范围")}</DropdownMenuItem>
-                    <DropdownMenuItem disabled={busy} onClick={() => openConversationPanel(row, 'manage', 'new-context')}>{t("重置执行上下文")}</DropdownMenuItem>
-                    <DropdownMenuItem disabled={busy} variant="destructive" onClick={() => openConversationPanel(row, 'manage', 'delete')}>{t("删除对话")}</DropdownMenuItem>
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              </SidebarMenuItem>)}</SidebarMenu>
-              {ready && !visible.length && <Empty className="chat-list-empty"><EmptyTitle>{query ? t('没有匹配的对话') : archived ? t('没有归档对话') : t('还没有对话')}</EmptyTitle></Empty>}
-            </nav>
-          )}
-        </TabsContent>)}
-      </Tabs>
-  </>;
-  return <div className="chat-layout">
-    <aside className="chat-sidebar" aria-label={t("聊天导航")}><strong className="chat-sidebar-heading">{t("对话")}</strong>{conversationList}</aside>
-    <main className="chat-main">
-      <header className="chat-header">
-        <Sheet open={drawer} onOpenChange={setDrawer} modal="trap-focus">
-          <SheetTrigger render={<Button variant="ghost" size="icon-sm" aria-label={t("打开会话列表")} className="chat-mobile" />}><Menu /></SheetTrigger>
-          <SheetContent ref={setDrawerContainer} container={container} side="left" className="chat-sidebar chat-sidebar-sheet"><SheetTitle>{t("对话")}</SheetTitle>{conversationList}</SheetContent>
-        </Sheet>
-        <h1>{conversation?.title ?? items.find(c => c.id === id)?.title ?? t('对话')}</h1>
-        {!!id && <Button className="chat-mobile" size="icon-sm" aria-label={t("新对话")} disabled={busy} onClick={() => select('')}><Plus /></Button>}
-        {conversation && <><span className="chat-run-status" role="status">{active ? active.stopRequested ? t('正在停止') : t('运行中') : ''}</span><Button variant="ghost" size="icon-sm" aria-label={t("搜索消息")} onClick={() => setFind(find === null ? '' : null)}><Search /></Button><Button variant="ghost" size="icon-sm" aria-label={t("管理对话")} onClick={() => setPanel('manage')}><Ellipsis /></Button></>}
-      </header>
-      {find !== null && <div className="chat-find"><Input autoFocus aria-label={t("搜索消息")} placeholder={t("搜索本对话的消息")} value={find} onChange={e => setFind(e.target.value)} /><Button variant="ghost" size="icon-sm" aria-label={t("关闭搜索")} onClick={() => setFind(null)}><X /></Button></div>}
-      {(error || readError || currentRequest || pending || retryCreate) && <Alert variant="destructive" className="chat-notice"><AlertDescription>{error || readError || pending?.recoveryNotice || t('请求结果待确认')}</AlertDescription>{retryCreate && !currentRequest ? <Button variant="outline" size="sm" disabled={busy} onClick={() => void task(() => create())}>{t("核对新对话")}</Button> : currentRequest ? <Button variant="outline" size="sm" disabled={busy} onClick={() => void task(() => execute(currentRequest))}>{t("核对原请求")}</Button> : pending ? <Button variant="outline" size="sm" disabled={busy} onClick={() => void task(async () => update(await api('read', {id})))}>{t("核对请求")}</Button> : !ready || !catalog ? <Button variant="outline" size="sm" disabled={busy} onClick={() => void task(initialize)}>{t("重试")}</Button> : <Button variant="ghost" size="icon-sm" aria-label={t("关闭提示")} onClick={() => {setError(''); setReadError('');}}><X /></Button>}</Alert>}
-      {conversation ? <Thread key={id} conversation={conversation} query={find ?? ''} disabled={busy || !!currentRequest || !!pending} answer={(questionId, answer) => run('answer', {questionId, answer, runId: active?.runId})} showImage={attachment => void task(async () => {
-        const data = await api<{ mime: string; base64: string }>('image', {id, attachmentId: attachment.id});
-        setImage({ name: attachment.name, src: `data:${data.mime};base64,${data.base64}` }); setPanel('image');
-      })} /> : id && <div className="chat-welcome" role="status">{readError ? t('无法打开对话') : t('正在读取对话…')}</div>}
-      {(conversation || !id) && <form className={`chat-composer${id ? '' : ' chat-composer-start'}`} onDragOver={e => {if (e.dataTransfer.types.includes('Files')) e.preventDefault();}} onDrop={e => {if (e.dataTransfer.files.length) {e.preventDefault(); upload(e.dataTransfer.files);}}} onSubmit={e => {e.preventDefault(); send();}}>
-        {!id && <h2>{t("想做些什么？")}</h2>}
-        <InputGroup className="chat-prompt overflow-hidden bg-background dark:bg-background">
-          {!!conversation?.attachments.length && <InputGroupAddon align="block-start">
-            <AttachmentGroup>{conversation.attachments.map(file => <Attachment key={file.id} size="sm">
-              <Paperclip size={14} /><AttachmentTitle>{file.name}</AttachmentTitle>
-              <AttachmentActions><AttachmentAction type="button" aria-label={t('移除 {0}', file.name)} disabled={busy || !!pending || !!currentRequest} onClick={() => void task(async () => update(await api('detach', {id, attachmentId: file.id})))}><X /></AttachmentAction></AttachmentActions>
-            </Attachment>)}</AttachmentGroup>
-          </InputGroupAddon>}
-          <label className="sr-only" htmlFor="chat-message">{t("消息")}</label>
-          <InputGroupTextarea className="min-h-16 max-h-[24dvh] p-3" ref={composerInput} id="chat-message" value={text} onChange={e => writeDraft(e.target.value)} placeholder={active ? t('给正在运行的 Agent 补充指令…') : id ? t('输入消息，或粘贴图片…') : t('输入第一条消息，或粘贴图片…')} onPaste={e => {
-            const images = [...e.clipboardData.files].filter(file => file.type.startsWith('image/'));
-            if (images.length && !settingsLocked) {e.preventDefault(); upload(images);}
-          }} onKeyDown={e => {
-            if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
-            e.preventDefault(); e.currentTarget.form?.requestSubmit();
-          }} />
-          <InputGroupAddon align="block-end" className="gap-1 border-t border-input bg-muted px-2 py-2">
-            <Input ref={fileInput} type="file" hidden multiple accept="image/png,image/jpeg,image/gif,image/webp" onChange={e => {if (e.currentTarget.files) upload(e.currentTarget.files); e.currentTarget.value = '';}} />
-            <InputGroupButton type="button" variant="outline" size="icon-sm" className="rounded-full" aria-label={t("添加图片")} disabled={settingsLocked} onClick={() => fileInput.current?.click()}><Plus /></InputGroupButton>
-            <Dialog open={modelOpen} onOpenChange={setModelOpen} modal="trap-focus">
-              <DialogTrigger render={<InputGroupButton ref={modelTrigger} type="button" variant="ghost" size="sm" className="min-w-0 max-w-[min(38vw,350px)] shrink" aria-label={t("选择模型")} disabled={settingsLocked} />}>
-                <span className="truncate">{conversation?.settings.model || provider?.name || t('选择模型')}</span><ChevronDown />
-              </DialogTrigger>
-              <DialogContent container={container} initialFocus={modelSearch} finalFocus={modelTrigger} showCloseButton={false} aria-describedby={undefined} className="p-0">
-                <DialogTitle className="sr-only">{t('模型选择')}</DialogTitle>
-                <Command className="**:data-[slot=command-input-wrapper]:h-auto">
-                  <CommandInput ref={modelSearch} aria-label={t("搜索模型")} placeholder={t("搜索模型")} onKeyDown={event => {
-                    if (event.key === 'Enter' && (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229)) event.stopPropagation();
-                  }} />
-                  <CommandList className="max-h-[min(50dvh,320px)]">
-                    <CommandEmpty>{!catalog ? t('正在读取模型目录…') : pickerProviders.length ? t('没有匹配的模型') : t('没有可用的执行提供方')}</CommandEmpty>
-                    {pickerProviders.map(candidate => {
-                      const config = catalog?.configs[candidate.id];
-                      const sameProvider = candidate.id === conversation?.settings.providerId;
-                      const models = [{value:'', label:t('继承提供方设置'), effort:config?.models.find(model => model.value === config.defaultModel)?.effort}, ...(config?.models ?? []).filter(model => model.value)];
-                      return <CommandGroup key={candidate.id} heading={candidate.name} className="[&_[cmdk-group-items]]:grid [&_[cmdk-group-items]]:gap-1">
-                        {models.map(model => <CommandItem key={model.value} className="min-h-11 cursor-pointer border border-transparent px-3 data-[selected=true]:border-input" value={JSON.stringify([candidate.id, model.value])} keywords={[candidate.name, model.label]} disabled={settingsLocked} data-checked={sameProvider && model.value === conversation?.settings.model} onSelect={() => void saveSettings({
-                          providerId: candidate.id, model: model.value, thinking: sameProvider && model.effort?.options.includes(savedEffort) ? savedEffort : '',
-                        }, () => setModelOpen(false))}>
-                          <span className="min-w-0 flex-1 truncate">{model.label}</span>
-                        </CommandItem>)}
-                        {config && models.length === 1 && <p className="px-2 py-1 text-xs text-muted-foreground">{t('提供方未返回可选模型')}</p>}
-                        {config?.warning && <p className="px-2 py-1 text-xs text-muted-foreground wrap-anywhere">{config.warning}</p>}
-                      </CommandGroup>;
-                    })}
-                  </CommandList>
-                  {error && <p role="alert" className="px-3 pb-2 text-sm text-destructive">{error}</p>}
-                </Command>
-              </DialogContent>
-            </Dialog>
-            {!!effortLevels.length && <DropdownMenu modal={false}>
-              <DropdownMenuTrigger render={<InputGroupButton type="button" variant="ghost" size="sm" aria-label={t("思考强度")} className="chat-effort" disabled={settingsLocked} />}><Brain /><span>{effort ? effortLabels[effort] ?? effort : modelEffort?.default ? effortLabels[modelEffort.default] ?? modelEffort.default : t('默认')}</span><ChevronDown /></DropdownMenuTrigger>
-              <DropdownMenuContent container={container} side="top" align="start" aria-label={t("思考强度")}>
-                <DropdownMenuRadioGroup value={effort} onValueChange={thinking => void saveSettings({thinking})}>
-                  <DropdownMenuRadioItem closeOnClick value="">{t("继承提供方设置")}</DropdownMenuRadioItem>
-                  {effortLevels.filter(Boolean).map(level => <DropdownMenuRadioItem closeOnClick key={level} value={level}>{effortLabels[level] ?? level}</DropdownMenuRadioItem>)}
-                </DropdownMenuRadioGroup>
-              </DropdownMenuContent>
-            </DropdownMenu>}
-            <InputGroupButton type="button" variant="ghost" size="sm" className="chat-tools-button" aria-label={selectedTools ? t('应用工具（已选 {0}）', selectedTools.length) : t('应用工具')} disabled={settingsLocked || !catalog} onClick={() => {
-              if (conversation) setPanel('tools');
-              else void task(async () => { if (await create()) setPanel('tools'); });
-            }}><Settings2 /><span>{t("应用工具")}</span>{selectedTools && <span>{selectedTools.length}</span>}</InputGroupButton>
-            {active && <InputGroupButton type="button" variant="outline" size="icon-sm" className="ml-auto rounded-full" aria-label={t("停止运行")} disabled={busy || !active.runId || !!active.stopRequested || !!pending || !!currentRequest} onClick={() => run('stop', {runId: active.runId})}><Square /></InputGroupButton>}
-            <InputGroupButton type="submit" size="icon-sm" className={active ? 'rounded-full' : 'ml-auto rounded-full'} aria-label={active ? t('补充指令') : t('发送消息')} disabled={busy || !!pending || !!currentRequest || (!id && (!ready || !catalog || retryCreate)) || (!!active && !active.runId) || (!text.trim() && (!!active || !conversation?.attachments.length))}><ArrowUp /></InputGroupButton>
-          </InputGroupAddon>
-        </InputGroup>
-      </form>}
-    </main>
-    {panel && panel !== 'confirm' && <Dialog open modal="trap-focus" onOpenChange={open => {if (!open) setPanel(null);}}>
-      <DialogContent container={container} className="max-h-[86dvh] overflow-auto overscroll-contain sm:max-w-xl">
-        <DialogHeader><DialogTitle>{title[panel]}</DialogTitle></DialogHeader>
-        {panel === 'tools' && conversation && catalog && <Tools key={id} conversation={{ ...conversation, settings: { ...conversation.settings, tools: selectedTools ?? [] } }} catalog={catalog} busy={settingsLocked} save={settings => saveSettings(settings, () => setPanel(null), true)} />}
-        {panel === 'run' && conversation && <div className="grid gap-3">{active && <p>{t("当前执行 ·")} {active.observedStatus || t('正在启动')}{active.runId && <><br /><code>{active.runId}</code></>}</p>}{!conversation.operations.length && <p>{t("还没有执行记录")}</p>}{[...conversation.operations].reverse().map(op => <Card size="sm" key={op.key}><CardHeader><CardTitle>{{send:t('发送'), message:t('补充'), stop:t('停止'), answer:t('回答')}[op.kind] ?? op.kind} · {{succeeded:t('已受理'), rejected:t('已拒绝'), failed:t('失败')}[op.status] ?? t('待确认')}</CardTitle></CardHeader><CardContent>{(op.error || op.recoveryNotice) && <p>{op.recoveryNotice || op.error}</p>}<Collapsible><CollapsibleTrigger render={<Button variant="link" size="sm" />}>{t("请求编号")}</CollapsibleTrigger><CollapsibleContent><code>{op.key}</code></CollapsibleContent></Collapsible></CardContent></Card>)}</div>}
-        {panel === 'scope' && <Scope api={api} id={id} run={task} busy={busy} />}
-        {panel === 'delivery' && conversation && <Delivery conversation={conversation} busy={busy} refresh={() => task(async () => update(await api('delivery', {id})))} />}
-        {panel === 'image' && image && <img className="chat-image" src={image.src} alt={image.name} />}
-        {panel !== 'tools' && panel !== 'image' && !conversation && <p role="status">{readError || t('正在读取对话…')}</p>}
-        {(panel === 'manage' || panel === 'rename') && conversation && (<form onSubmit={e => {e.preventDefault(); const title = String(new FormData(e.currentTarget).get('title')).trim(); void task(async () => {update(await api('edit', {id, patch: JSON.stringify({title})})); setPanel(null);});}}><FieldGroup className="gap-3"><Field><FieldLabel htmlFor="chat-rename">{t("对话名称")}</FieldLabel><Input id="chat-rename" name="title" defaultValue={conversation.title} required maxLength={120} /></Field><div className="flex justify-end"><Button disabled={busy} type="submit">{t("重命名")}</Button></div></FieldGroup></form>)}
-        {panel === 'manage' && conversation && <div className="grid gap-4">
-          <div className="flex flex-wrap gap-2">
-            {(['pinned', 'archived'] as const).map(field => <Button key={field} variant="outline" disabled={busy} onClick={() => void task(async () => {update(await api('edit', {id, patch: JSON.stringify({[field]: !conversation[field]})})); setPanel(null);})}>{t(field === 'pinned' ? conversation.pinned ? '取消置顶' : '置顶' : conversation.archived ? '取消归档' : '归档')}</Button>)}
-            <Button variant="outline" onClick={() => setPanel('run')}>{t("执行记录")}</Button><Button variant="outline" onClick={() => setPanel('delivery')}>{t("应用交付")}</Button><Button variant="outline" onClick={() => setPanel('scope')}>{t("Mind 学习范围")}</Button>
-            <Button variant="outline" disabled={!canChangeContext} onClick={event => {confirmationTrigger.current = event.currentTarget; setConfirmation('new-context');}}>{t("重置执行上下文")}</Button>
-            <Button variant="destructive" disabled={!canChangeContext || !!currentRequest} onClick={event => {confirmationTrigger.current = event.currentTarget; setConfirmation('delete');}}>{t("删除对话")}</Button>
+  if (panel?.kind === 'rename' && targetRow) dialog = <form className="chat-stack" onSubmit={event => { event.preventDefault(); void edit(targetRow, { title: String(new FormData(event.currentTarget).get('title')).trim() }); }}>
+    <Input label={t('重命名')} name="title" defaultValue={targetRow.title} maxLength={120} required /><Button type="submit" loading={pending[`edit:${targetRow.id}`]}>{t('保存')}</Button>
+  </form>;
+  if (panel?.kind === 'scope' && id) dialog = <Scope api={api} id={id} busy={!!pending[`scope:${id}`]} run={fn => action(`scope:${id}`, fn)} />;
+  if (panel?.kind === 'delivery' && conversation) dialog = <Delivery conversation={delivery?.id === id ? delivery : conversation} busy={!!pending[`delivery:${id}`]} refresh={() => action(`delivery:${id}`, async () => setDelivery(await api('delivery', { id })))} />;
+  if (panel?.kind === 'history' && conversation) dialog = panel.target ? <TranscriptHistory key={panel.target} api={api} id={id} runId={panel.target} /> : <div className="chat-stack">
+    {[active, ...conversation.messages.map(message => message.run)].filter(run => run?.runId).map(run => <Button key={run!.runId} variant="outline" onClick={() => setPanel({ kind: 'history', target: run!.runId })}>{run!.observedStatus ?? t('查看执行记录')} · {run!.runId}</Button>)}
+    {[...conversation.operations].reverse().map(op => <p key={op.key}>{op.kind} · {op.status}{(op.error ?? op.recoveryNotice) && <> · {op.error ?? op.recoveryNotice}</>}</p>)}
+  </div>;
+  const confirm = panel?.kind === 'delete' || panel?.kind === 'context';
+  const displayNew = !hasThread && !read.isError && (!id || !!conversation);
+  return <div ref={surface} className="chat-layout">
+    <SplitWorkspace sidebar={sidebarContent()} sidebarLabel={t('所有对话')} mainLabel={t('对话')} mobileSidebarOpen={false}>
+      <div className="chat-main">
+        <div className="chat-header">
+          <Button className="chat-mobile-toggle" variant="ghost" aria-label={t('所有对话')} onClick={() => setSidebar(true)}><List /></Button>
+          <WorkspaceHeader title={conversation?.title || t('新对话')} status={active && !active.ended ? t('执行中') : undefined} statusTone="neutral" />
+          {conversation && menu(t('更多操作'), [
+            [t('执行记录'), () => setPanel({ kind: 'history' })], [t('学习范围'), () => setPanel({ kind: 'scope' })],
+            [t('交付回执'), () => { setDelivery(undefined); setPanel({ kind: 'delivery' }); }], [t('清空上下文'), () => setPanel({ kind: 'context' }), !!active],
+          ])}
+        </div>
+        {error && !panel && <Alert>{error}</Alert>}
+        {read.isError && <Alert>{read.error.message} <Button variant="ghost" onClick={() => void read.refetch()}>{t('重试')}</Button></Alert>}
+        {id && read.isPending && !hasThread && <p role="status" className="chat-column">{t('正在读取对话…')}</p>}
+        {displayNew ? <div className="chat-welcome">
+          <h2>{t('有什么想一起做？')}</h2>{composer}
+          {!id && !!unresolvedCreation && <div className="chat-receipt" role="status">{t('暂时无法确认新对话是否已创建。')} <Button variant="outline" size="xs" loading={pending.create} onClick={checkCreation}>{t('核对原请求')}</Button></div>}
+          <div className="chat-actions chat-prompts">
+            <Button size="sm" variant="outline" onClick={() => editDraft(id, t('帮我排查这个问题。先列出可能的原因，再逐一验证：'))}>{t('排查问题')}</Button>
+            <Button size="sm" variant="outline" onClick={() => editDraft(id, t('帮我把这个目标拆成可执行的步骤，并标出需要我决定的事项：'))}>{t('拆解任务')}</Button>
           </div>
-        </div>}
-        {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
-        {panel === 'manage' && confirmationDialog}
-      </DialogContent>
-    </Dialog>}
-    {panel === 'confirm' && confirmationDialog}
+        </div> : <>
+          <div className="chat-scroller"><Thread key={id} conversation={conversation} previews={localPreviews} receipt={receiptText} contentUrl={contentUrl} showImage={file => setImage({ file, id })}
+            openHistory={runId => setPanel({ kind: 'history', target: runId })} answering={questionId => !!pending[`answer:${questionId}`] || unknown.some(receipt => (receipt.args.input as Command['input']).questionId === questionId)}
+            answer={(questionId, answer) => control('answer', { questionId, answer, runId: active?.runId }, `answer:${questionId}`)} /></div>
+          {unknown.filter(item => item.args.kind !== 'send' && item.args.kind !== 'message').map(item => <div key={item.requestKey} className="chat-column">{receiptText(item.requestKey)}</div>)}
+          {composer}
+        </>}
+      </div>
+    </SplitWorkspace>
+    {sidebar && <Sheet open container={surface.current} title={t('所有对话')} closeLabel={t('关闭会话列表')} onClose={() => setSidebar(false)}>{sidebarContent()}</Sheet>}
+    {panel && !confirm && <Dialog open container={surface.current} closeLabel={t('关闭弹窗')} title={t(panels[panel.kind])} onClose={() => { setPanel(undefined); setError(''); }}>{error && <Alert>{error}</Alert>}{dialog}</Dialog>}
+    {panel && confirm && <AlertDialog open container={surface.current} title={t(panels[panel.kind])} message={t(panel.kind === 'delete' ? '删除后无法恢复对话及其附件。' : '保留消息记录，后续消息将使用新上下文。')} initialFocus={safeFocus} onClose={() => { setPanel(undefined); setError(''); }}>
+      {error && <Alert>{error}</Alert>}<div className="chat-actions"><Button ref={safeFocus} variant="outline" onClick={() => setPanel(undefined)}>{t('取消')}</Button>
+      <Button variant={panel.kind === 'delete' ? 'danger' : undefined} loading={pending.confirmation} onClick={() => void action('confirmation', async () => {
+        if (panel.kind === 'delete') {
+          if (!targetRow) throw new Error(t('没有匹配的对话'));
+          await api('delete', { id: targetRow.id, confirmed: true });
+          sessionStorage.removeItem(draftKey(targetRow.id));
+          setDrafts(previous => {
+            const next = { ...previous };
+            delete next[targetRow.id];
+            return next;
+          });
+          if (id === targetRow.id) select();
+          invalidate(targetRow.id);
+        } else cache(await api('new-context', { id, confirmed: true }));
+        setPanel(undefined);
+      })}>{t(panel.kind === 'delete' ? '删除对话' : '清空上下文')}</Button></div>
+    </AlertDialog>}
+    {image && <Dialog open container={surface.current} closeLabel={t('关闭弹窗')} title={image.file.name} onClose={() => setImage(undefined)}><img className="chat-preview-image" src={contentUrl(image.file, image.id)} alt={image.file.name} /></Dialog>}
   </div>;
 }
 
-export default function mount(element: HTMLElement, host: { readonly locale?: Locale; subscribeLocale?(listener: (locale: Locale) => void): () => void; call(name: string, args: Record<string, unknown>): Promise<{json: string}>}) {
-  const container = document.createElement('div');
-  container.dataset.chronaApp = 'chat';
-  container.className = 'chat-workbench';
-  element.append(container);
-  function sizeWorkspace() {
-    const viewport = window.visualViewport;
-    const top = container.getBoundingClientRect().top;
-    container.style.blockSize = `${Math.max(260, (viewport?.height ?? window.innerHeight) + (viewport?.offsetTop ?? 0) - Math.max(0, top))}px`;
-  }
-  sizeWorkspace();
-  window.addEventListener('resize', sizeWorkspace);
-  window.visualViewport?.addEventListener('resize', sizeWorkspace);
-  const root = createRoot(container);
-  const api: Api = async (name, args = {}) => JSON.parse((await host.call(name, args)).json);
-  const render = (locale: Locale) => {
-    container.lang = locale;
-    root.render(<ChatLocale value={locale}><Chat api={api} container={container} /></ChatLocale>);
-  };
-  const unsubscribe = host.subscribeLocale?.(render);
-  render(host.locale ?? 'zh-CN');
-  return () => {
-    unsubscribe?.();
-    window.removeEventListener('resize', sizeWorkspace);
-    window.visualViewport?.removeEventListener('resize', sizeWorkspace);
-    root.unmount();
-    container.remove();
-  };
-}
+export default defineChronaPage(function ChatPage() {
+  const locale = useLocale();
+  return <ChatLocale.Provider value={locale === 'zh-CN' ? 'zh-CN' : 'en'}><Chat /></ChatLocale.Provider>;
+});

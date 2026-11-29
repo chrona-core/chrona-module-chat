@@ -20,11 +20,18 @@ Chat 是 Chrona 的独立中文对话工作台，管理自己的会话、草稿�
 
 ```sh
 bun install --frozen-lockfile --ignore-scripts
+bunx tsc --noEmit
 bun run build
 bun run test
 ```
 
-`bun run build` 先检查严格 TypeScript，再用 Vite 构建 `dist/ui.js` 和 `dist/ui.css`。构建需要 Bun 和 Node.js（20.19+ 或 22.12+）。工作台按 AI Elements 的 Chat、Prompt Input、Model Selector 和 Tool 示例组合组件。会话导航、弹窗、筛选和表单使用 shadcn/ui。`elements/` 保存项目使用的 registry 组件，适配了本地导入、中文标签和 Web 的 portal 容器。`index.ts` 在激活时注册两个制品。`chrona-material.json` 列出源码、构建命令及产物摘要；修改或重建产物后应同步摘要和实际使用的工具链版本。
+`bunx tsc --noEmit` 使用同级 `../chrona-module-web` 的 SDK 类型。`bun run build` 使用随材料固定的 Web SDK `buildChronaPage`，生成 `dist/ui.js` 和 `dist/ui.css`。Chat 在 Web 的 React 树内运行，从宿主 import map 加载共享依赖。`index.ts` 激活时登记页面制品、工具和只读附件入口。重建产物后同步 `chrona-material.json` 的摘要。
+
+更新 Web 构建 SDK 时，从 Chat 根目录运行：
+
+```sh
+bun build ../chrona-module-web/sdk/build-page.ts --target bun --format esm --outfile test-support/build-page.js
+```
 
 主要文件：
 
@@ -34,11 +41,11 @@ bun run test
 | `state.ts` | 私有会话存储、操作快照与执行恢复 |
 | `observations.ts`、`mind-updates.ts`、`mind-tasks.ts` | 持久观察事件与学习范围、Mind 更新读取与任务代理 |
 | `tool-selection.ts`、`delivery.ts` | 工具发现与选择、交付回执识别 |
-| `chat.tsx` | React 挂载、会话导航、输入与命令恢复 |
-| `thread.tsx` | AI Elements 消息、工具轨迹、图片与 Agent 提问 |
+| `chat.tsx` | Web 页面组件、会话导航、输入与命令恢复 |
+| `thread.tsx` | 共享消息组件、工具轨迹、图片与 Agent 提问 |
 | `panels.tsx` | 工具设置、Mind 学习范围、交付回执 |
-| `elements/`、`ui.css` | shadcn/ui 组件源码和应用局部样式 |
-| `test-support/` | Web 注册测试工具与浏览器预览样式夹具 |
+| `ui.css` | 由宿主按页面版本作用域化的样式 |
+| `test-support/` | 固定的 Web SDK 构建工具和注册测试工具 |
 
 ## 验证
 
@@ -48,7 +55,7 @@ bun run test
 | Chrona 应用检查 | `module.json` 声明的 `test.ts` | 由 Chrona 应用检查流程提供 `chrona/testing` SDK 进程测试工具。 |
 | Chrona 内核集成 | `host-agent.integration.test.ts`，运行命令见下方 | 同级 `../Chrona` checkout、已安装的内核依赖、已生成的 Prisma 客户端和临时 SQLite 数据库。使用离线 Provider 替身。 |
 | Chat 与 Mind 组合测试 | `bun test ./integration/chat-mind-updates.bun.test.ts` | 同级 `../chrona-module-mind` checkout 及其依赖。 |
-| 浏览器检查 | `browser-check.js`，预览步骤见下方 | 前端构建产物、本地 HTTP 服务和 Playwright CLI。 |
+| 浏览器检查 | `../chrona-web-review/web-v2-redesign/browser-slice-2.ts` | Web 与 Chat 构建产物和 `CHRONA_TEST_CHROME` 指向的 Chromium。 |
 
 内核集成测试会在导入数据库模块时初始化数据库。从本目录运行时指定同级 Chrona checkout 的迁移目录，并隔离数据库和配置。
 
@@ -65,4 +72,4 @@ bun run test
 )
 ```
 
-浏览器预览运行 `bun run build` 和 `bun run browser-fixture.ts`，然后通过本地静态 HTTP 服务打开 `browser-fixture.html`。用 `playwright-cli run-code --filename=browser-check.js` 运行检查，覆盖三个视口和明暗主题、空白页直接发送首条消息、工具弹窗打开时导航位置稳定、就地选择模型、按应用配置工具、运行中增量正文、工具调用结果配对、刷新后核对原发送、运行中补充和停止、提问及归档恢复。预览使用合成数据和宿主样式夹具。
+浏览器检查使用真实 Web 宿主加载已登记的 Chat 页面产物，复用宿主鉴权、SSE 和附件路由。Provider 和外部应用使用离线夹具。旧的 `browser-fixture.ts` 和 `browser-check.js` 面向独立挂载入口，留作旧版验证记录。

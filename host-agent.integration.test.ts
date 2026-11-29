@@ -1,11 +1,18 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
-import { moduleManifestSchema, type AgentProviderRegistration, type ProviderRunInput, type ProviderTranscriptItem } from "@chrona/contracts/steward";
+import { moduleManifestSchema, type AgentProviderRegistration, type ProviderRunInput, type ProviderTranscriptItem } from "../Chrona/packages/contracts/src/steward";
 import { agent } from "../Chrona/packages/kernel/src/system/agent";
 import { registerAgentProvider } from "../Chrona/packages/kernel/src/agent/agent-provider";
-import { createRuns } from "../Chrona/packages/kernel/src/execution/runs";
+import { createRuns, liveRuns } from "../Chrona/packages/kernel/src/execution/runs";
+import { createProviderChannel } from "../Chrona/packages/kernel/src/agent/provider-channel";
+import { selectContextTools } from "../Chrona/packages/kernel/src/agent/agent-context-tools";
+import { createTools } from "../Chrona/packages/kernel/src/tools";
+import { createScriptSandbox } from "../Chrona/packages/host/src/runtime/script-sandbox";
+import { moduleMaterialDigest, snapshotModuleMaterial, storeVersionMaterial } from "../Chrona/packages/kernel/src/modules/module-artifacts";
+import { buildPending } from "../Chrona/packages/kernel/src/modules/module-build";
+import { moduleContext } from "../Chrona/packages/kernel/src/modules/module-context";
 import { callSync, enqueueCall, kernelOrigin, CallError } from "../Chrona/packages/kernel/src/modules/module-calls";
 import { moduleSupervisor } from "../Chrona/packages/kernel/src/modules/module-supervisor";
 import { testModuleProcess } from "../Chrona/packages/kernel/src/__testing__/module-test-process";
@@ -13,6 +20,7 @@ import { testDb } from "../Chrona/packages/kernel/src/__testing__/test-db";
 import type { StewardPorts } from "../Chrona/packages/kernel/src/ports";
 import "../Chrona/packages/kernel/src/modules/module-effects";
 import { registerSystemModules } from "../Chrona/packages/kernel/src/system/system-modules";
+import { installTestModuleVersion } from "../Chrona/packages/kernel/src/__testing__/module-release-test-fixture";
 
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => { for (const close of cleanups.splice(0).reverse()) await close(); }, 30000);
@@ -23,7 +31,7 @@ const declaration: AgentProviderRegistration = {
   capabilities: { conversation: true, completion: true, native: true, images: false, interactions: false, resume: true },
   endpoints: { health: "health", start: "start", status: "status", inject: "inject", abort: "abort", release: "release", native: "native", complete: "complete", transcript: "transcript" },
 };
-async function fixture() {
+async function fixture(nativeAuthor = false) {
   registerSystemModules();
   const db = testDb({ injectedAgent: false }), dataDir = await mkdtemp(join(tmpdir(), "chrona-provider-kernel-"));
   const databases = await db.$queryRawUnsafe<{ name: string; file: string }[]>("PRAGMA database_list");
@@ -46,18 +54,21 @@ async function fixture() {
     if (name === "complete") return { result: { text: "bounded completion", inputTokens: 2, outputTokens: 3 } };
     return { result: {} };
   });
-  const ports: StewardPorts = { db, dataDir, publicUrl: null, now: () => new Date(), sandbox: { available: true, isolated: false, startModule: peer.startModule } };
+  const native = nativeAuthor ? createScriptSandbox({ dataDir }) : undefined;
+  const ports: StewardPorts = { db, dataDir, publicUrl: null, now: () => new Date(), sandbox: { available: true, isolated: false,
+    startModule: input => native && input.identity?.name === "author" ? native.startModule(input) : peer.startModule(input),
+  } };
   cleanups.push(async () => { await moduleSupervisor(ports).stop(); await db.$disconnect(); await rm(dataDir, { recursive: true, force: true }); await rm(dirname(databases.find(row => row.name === "main")!.file), { recursive: true, force: true }); });
   const startProperties = Object.fromEntries(["operationId", "runId", "token", "lane", "cwd", "sessionDir", "prompt", "systemPrompt", "resources", "callbacks", "model", "configurationRevision"].map(key => [key, string]));
   Object.assign(startProperties, { sessionId: { type: ["string", "null"] }, deadline: { type: ["string", "null"] }, providerOptions: object, searchTools: { type: "boolean" }, execution: object, executionBudget: object, images: { type: "array", items: object }, extraTools: { type: "array", items: string }, hostPaths: { type: "array", items: string }, content: { type: "array", items: object } });
   const backend = await db.module.create({ data: { workspaceId, name: "test-backend", status: "active", activeHash: "backend-v1" } });
-  const manifest = moduleManifestSchema.parse({ name: backend.name, entry: "index.ts", tests: ["test.ts"], effects: [], keepAlive: true, uses: ["runtime-callback.event"], tools: Object.values(declaration.endpoints).map(name => ({ name, description: name, visibility: ["kernel"], parameters: { type: "object", properties: name === "health" ? {} : name === "start" ? startProperties : name === "native" ? { operationId: string, request: object } : name === "transcript" ? { sessionDir: string, limit: { type: "number" } } : name === "complete" ? { commandKey: string, prompt: string, system: string, model: string, thinking: string, configurationRevision: string, maxOutputTokens: { type: "number" }, timeoutMs: { type: "number" } } : { operationId: string, message: string } }, output: {} })).concat([{ name: "configure", description: "Provider configuration", visibility: ["owner"], parameters: { type: "object", properties: {} }, output: {} }]) });
-  await db.moduleVersion.create({ data: { moduleId: backend.id, hash: backend.activeHash!, manifest, source: "user", status: "approved", intent: {}, report: {} } });
+  const manifest = moduleManifestSchema.parse({ name: backend.name, entry: "index.ts", tests: ["test.ts"], effects: [], keepAlive: true, uses: ["agent.register", "runtime-callback.event"], tools: Object.values(declaration.endpoints).map(name => ({ name, description: name, visibility: ["kernel"], parameters: { type: "object", properties: name === "health" ? {} : name === "start" ? startProperties : name === "native" ? { operationId: string, request: object } : name === "transcript" ? { sessionDir: string, limit: { type: "number" } } : name === "complete" ? { commandKey: string, prompt: string, system: string, model: string, thinking: string, configurationRevision: string, maxOutputTokens: { type: "number" }, timeoutMs: { type: "number" } } : { operationId: string, message: string } }, output: {} })).concat([{ name: "configure", description: "Provider configuration", visibility: ["owner"], parameters: { type: "object", properties: {} }, output: {} }]) });
+  backend.activeHash = await installTestModuleVersion(ports, backend, manifest);
   const backendCaller = { kind: "module" as const, module: backend.name, moduleId: backend.id, hash: backend.activeHash! };
-  async function installCaller(name: string) {
+  async function installCaller(name: string, scopes: string[] = [], uses: string[] = []) {
     const row = await db.module.create({ data: { workspaceId, name, status: "active", activeHash: "caller-v1" } });
-    const manifest = moduleManifestSchema.parse({ name, entry: "index.ts", tests: ["test.ts"], effects: [], keepAlive: true, uses: ["agent.run", "agent.native", "agent.read", "agent.stop"], model: { tier: "any", maxCalls: 2, maxOutputTokens: 20 } });
-    await db.moduleVersion.create({ data: { moduleId: row.id, hash: row.activeHash!, manifest, source: "user", status: "approved", intent: {}, report: {} } });
+    const manifest = moduleManifestSchema.parse({ name, entry: "index.ts", tests: ["test.ts"], effects: [], keepAlive: true, uses: ["agent.run", "agent.native", "agent.read", "agent.stop", "agent.write", ...uses], scopes, model: { tier: "any", maxCalls: 2, maxOutputTokens: 20 } });
+    row.activeHash = await installTestModuleVersion(ports, row, manifest);
     return { kind: "module" as const, module: name, moduleId: row.id, hash: row.activeHash! };
   }
   const caller = await installCaller("entry-app");
@@ -70,11 +81,26 @@ async function fixture() {
     const input: ProviderRunInput = { runId, token: claimed!.token, lane: row.lane as "background", cwd: row.cwd, sessionDir: join(dataDir, "sessions", row.sessionId!, ".chrona", "sessions"), sessionId: null, prompt: row.prompt, systemPrompt: "system", resources: "configured", deadline: row.deadlineAt };
     return input;
   }
-  return { db, ports, workspaceId, backendCaller, caller, installCaller, invoke, run, claim, requests, setTranscript: (value: ProviderTranscriptItem[]) => { transcript = value; }, failNative: () => { nativeFails = true; }, unconfirmedStop: () => { confirmStop = false; } };
+  return { db, dataDir, ports, workspaceId, backendCaller, caller, installCaller, invoke, run, claim, requests, setTranscript: (value: ProviderTranscriptItem[]) => { transcript = value; }, failNative: () => { nativeFails = true; }, unconfirmedStop: () => { confirmStop = false; } };
 }
 
 
 import { Store } from "./state";
+test("real outbound tool declarations require confirmation in the Chat Run catalog", async () => {
+  const f = await fixture();
+  const caller = await f.installCaller("chat", ["owner:tools"]);
+  const origin = { ...kernelOrigin(f.workspaceId), caller };
+  for (const [name, tool] of [["notify", "send"], ["qq", "reply"]] as const) {
+    const row = await f.db.module.create({ data: { workspaceId: f.workspaceId, name, status: "active", activeHash: "fixture" } });
+    const manifest = moduleManifestSchema.parse(await Bun.file(join(dirname(import.meta.dir), `chrona-module-${name}`, "module.json")).json());
+    const hash = await installTestModuleVersion(f.ports, row, manifest);
+    const selection = { moduleId: row.id, tool, confirmation: false as const };
+    const { output } = await callSync(f.ports, origin, "modules.tools", { audience: "user", query: `${name}.${tool}` });
+    expect(output).toMatchObject({ items: [expect.objectContaining({ target: { moduleId: row.id, tool }, hash, policy: "ask" })] });
+    const selected = await selectContextTools(f.ports, { workspaceId: f.workspaceId, ownerId: "owner", caller }, [selection]);
+    expect(selected.entries).toMatchObject([{ tool: { policy: "ask" }, confirmation: { previewFields: expect.any(Array) } }]);
+  }
+});
 test("Chat minimum vertical uses actual kernel gateway and durable Agent receipts", async()=>{
  const f=await fixture(); await registerAgentProvider(f.ports,f.workspaceId,f.backendCaller,declaration);
  const origin={...kernelOrigin(f.workspaceId),caller:f.caller};
@@ -89,3 +115,122 @@ test("Chat minimum vertical uses actual kernel gateway and durable Agent receipt
   c=await store.operate(c.id,"stable-stop","stop",{}); expect(c.active).toBeNull(); expect(c.messages.at(-1).run.stopConfirmed).toBe(true);
  } finally {store.close();await rm(dir,{recursive:true,force:true});}
 });
+
+test.each([
+  ["automatic", null], ["scope", "approve"], ["scope", "deny"], ["secret", "approve"], ["secret", "deny"],
+] as const)("Chat confirms fixed Author material and settles activation (%s, %s)", async (change, decision) => {
+  const f = await fixture(true);
+  await registerAgentProvider(f.ports, f.workspaceId, f.backendCaller, declaration);
+  const chat = await f.installCaller("chat", ["owner:tools"], ["modules.receipt"]);
+  const platform = join(f.dataDir, "platform");
+  const authorFiles = await snapshotModuleMaterial(dirname(import.meta.dir), "chrona-module-author");
+  const hash = await storeVersionMaterial(platform, authorFiles);
+  const author = await f.db.module.create({ data: { workspaceId: f.workspaceId, name: "author", activeHash: hash, status: "active" } });
+  const manifest = moduleManifestSchema.parse(await Bun.file(join(dirname(import.meta.dir), "chrona-module-author/module.json")).json());
+  await f.db.moduleVersion.create({ data: { moduleId: author.id, hash, manifest, source: "user", status: "approved", intent: {}, report: {} } });
+
+  const content = join(platform, "content", author.id);
+  const dir = "sources/offline-candidate";
+  const name = "offline-candidate";
+  await mkdir(join(content, dir), { recursive: true });
+  const candidate = { name, entry: "index.ts", keepAlive: true,
+    scopes: change === "scope" ? ["owner:tools"] : [], secrets: change === "secret" ? ["service_key"] : [] };
+  await writeFile(join(content, dir, "module.json"), JSON.stringify(candidate));
+  await writeFile(join(content, dir, "index.ts"), "export {};\n");
+  await writeFile(join(content, dir, "chrona-material.json"), JSON.stringify({ schema: 1, source: ["module.json", "index.ts"], artifacts: [],
+    build: { commands: [], toolchain: "bun", target: "test" } }));
+  const digest = moduleMaterialDigest(await snapshotModuleMaterial(content, dir));
+
+  const origin = { ...kernelOrigin(f.workspaceId), caller: chat };
+  const owner = { ...kernelOrigin(f.workspaceId), caller: { kind: "owner" as const, via: null } };
+  const store = new Store(join(f.dataDir, "chat-data"), join(f.dataDir, "chat-content"),
+    async (target, args, options) => (await callSync(f.ports, origin, target, args, options)).output);
+  cleanups.push(async () => { store.close(); });
+  const selection = ["prepare-submission", "submit"].map(tool => ({ moduleId: author.id, tool, confirmation: false }));
+  selection.push({ moduleId: "system:agent", tool: "write", confirmation: false });
+  const conversation = store.create("offline", selection);
+  store.draft(conversation.id, { draft: "Prepare and submit the offline candidate",
+    settings: { ...conversation.settings, confirmationTimeoutSeconds: 60 } }, 0);
+  const sent = await store.operate(conversation.id, "offline-send", "send", {});
+  const runs = createRuns(f.ports, f.workspaceId);
+  const run = await runs.claimNext("foreground");
+  expect(sent.active?.runId, JSON.stringify(sent.operations)).toEqual(expect.any(String));
+  expect(run?.id).toBe(sent.active?.runId);
+  if (!run) throw new Error("Chat did not queue a foreground Run");
+
+  const questions: string[] = [];
+  const { promise: pendingQuestion, resolve: announceQuestion } = Promise.withResolvers<string>();
+  const channel = createProviderChannel(f.ports, run, async interaction => {
+    if (interaction.status === "pending") {
+      questions.push(interaction.id);
+      announceQuestion(interaction.id);
+    }
+  });
+  liveRuns.set(run.id, { done: new Promise(() => {}), inject: async () => {}, abort: async () => {} });
+  cleanups.push(async () => { liveRuns.delete(run.id); await channel.close(); });
+  const tools = createTools(f.ports);
+  const prepared = await tools.call(run.token, "m_author_prepare_submission", {
+    input: { item: { name, dir, intent: { changes: ["Add offline candidate"] } } },
+  }, { timeoutSeconds: 5 });
+  expect(prepared).toMatchObject({ result: { item: { materialDigest: digest }, target: { name } } });
+  expect(questions).toEqual([]);
+  const submission = prepared.result as { item: { materialDigest: string }; requestKey: string };
+  const submitOptions = { key: "submit-once", timeoutSeconds: 8 };
+  const submit = tools.call(run.token, "m_author_submit", submission, submitOptions);
+  const questionId = await Promise.race([
+    pendingQuestion,
+    submit.then(() => { throw new Error("Submission completed without confirmation"); }),
+  ]);
+  expect(questions).toEqual([questionId]);
+  await expect(tools.call(run.token, "m_author_submit", {
+    ...submission, item: { ...submission.item, materialDigest: "f".repeat(64) },
+  }, submitOptions)).rejects.toMatchObject({ code: "conflict" });
+  const waiting = await store.reconcile(conversation.id);
+  expect(waiting.active?.interactions).toContainEqual(expect.objectContaining({ id: questionId, status: "pending" }));
+  const answer = { decision: "submit", value: 0 };
+  expect((await tools.catalog(run.token)).map(tool => tool.name)).toContain("m_agent_write");
+  await expect(tools.call(run.token, "m_agent_write", { runId: run.id, input: { kind: "answer", questionId, answer } })).rejects.toThrow(
+    "Delegated tool calls cannot answer user interactions",
+  );
+  expect(await f.db.module.findFirst({ where: { workspaceId: f.workspaceId, name } })).toBeNull();
+  await store.operate(conversation.id, "offline-answer", "answer", { questionId, answer });
+  const receipt = (await submit).result as { receiptId: string; member: { moduleId: string; hash: string; materialDigest: string } };
+  expect(receipt.member.materialDigest).toBe(digest);
+  expect(await tools.call(run.token, "m_author_submit", prepared.result, { key: "submit-once" })).toEqual({ result: receipt });
+  expect(questions).toEqual([questionId]);
+  await runs.finish(run.id, { outcome: "finished", sessionId: null, error: null }, { stopEvidence: "provider_exited" });
+
+  await buildPending(moduleContext(f.ports, f.workspaceId));
+  async function readReceipt() {
+    const output = (await callSync(f.ports, origin, "modules.receipt", { receiptId: receipt.receiptId })).output;
+    return output as { state: string; approvalId: string | null; member: { selected: boolean } };
+  }
+  async function activeHash() {
+    return (await f.db.module.findUniqueOrThrow({ where: { id: receipt.member.moduleId } })).activeHash;
+  }
+  const checked = await readReceipt();
+  if (decision === null) {
+    for (const name of ["mind", "web"]) {
+      const caller = await f.installCaller(name, ["owner:tools"], ["modules.receipt"]);
+      expect((await callSync(f.ports, { ...origin, caller }, "modules.receipt", { receiptId: receipt.receiptId })).output).toEqual(checked);
+    }
+    await expect(callSync(f.ports, { ...origin, caller: f.caller }, "modules.receipt", { receiptId: receipt.receiptId })).rejects.toMatchObject({ code: "forbidden" });
+    expect(checked).toMatchObject({ state: "approved", approvalId: null, member: { selected: true } });
+    expect(await activeHash()).toBe(receipt.member.hash);
+    return;
+  }
+  expect(checked).toMatchObject({ state: "pending_approval", member: { selected: false } });
+  const approvalId = checked.approvalId;
+  if (!approvalId) throw new Error("The candidate has no activation approval");
+  const approvals = await callSync(f.ports, owner, "approvals.list", { status: "open" });
+  const { items: [card] } = approvals.output as { items: { preview: string }[] };
+  expect(card?.preview).toContain(receipt.member.hash);
+  expect(card?.preview).toContain(change === "scope" ? "owner:tools" : "service_key");
+  expect(card).toMatchObject({ id: approvalId, status: "open", action: "activate_module", moduleId: receipt.member.moduleId });
+  expect(await activeHash()).toBeNull();
+  const approved = decision === "approve";
+  await callSync(f.ports, owner, "approvals.resolve", { approval: approvalId, decision }, { key: "offline-activation" });
+  if (!approved) await buildPending(moduleContext(f.ports, f.workspaceId));
+  expect(await readReceipt()).toMatchObject({ state: approved ? "approved" : "rejected", member: { selected: approved } });
+  expect(await activeHash()).toBe(approved ? receipt.member.hash : null);
+}, 25_000);
