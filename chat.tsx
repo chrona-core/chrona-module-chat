@@ -9,6 +9,7 @@ import {
 import { ChatLocale, useTranslation } from './locale';
 import { Delivery, ModelPicker, Scope, Tools, TranscriptHistory, type Api } from './panels';
 import { Thread } from './thread';
+import { defaultConfirmationTimeoutSeconds } from './tool-selection';
 import type { Attachment, Catalog, Conversation, ConversationSummary } from './view-types';
 
 type Settings = Conversation['settings'];
@@ -361,7 +362,7 @@ function Chat() {
         event.preventDefault();
         const minutes = Number(new FormData(event.currentTarget).get('minutes'));
         void action(`settings:${id}`, async () => { await saveSettings(conversation, { ...conversation.settings, confirmationTimeoutSeconds: minutes * 60 }); });
-      }}><Input label={t('工具确认等待时间（分钟）')} type="number" name="minutes" min={1} max={1440} required defaultValue={(conversation.settings.confirmationTimeoutSeconds ?? 300) / 60} /><Button type="submit" variant="outline" disabled={pending[`settings:${id}`]}>{t('保存等待时间')}</Button></form>
+      }}><Input label={t('工具确认等待时间（分钟）')} type="number" name="minutes" min={1} max={1440} required defaultValue={(conversation.settings.confirmationTimeoutSeconds ?? defaultConfirmationTimeoutSeconds) / 60} /><Button type="submit" variant="outline" disabled={pending[`settings:${id}`]}>{t('保存等待时间')}</Button></form>
       <Tools key={id} conversation={conversation} catalog={catalog.data ?? { tools: [], configs: {}, providers: [] }} busy={!!pending[`settings:${id}`]} save={settings => action(`settings:${id}`, async () => { await saveSettings(conversation, settings, true); })} />
       {conversation.context?.contextId && <Button variant="outline" disabled={pending[`revoke:${id}`] || unknown.some(receipt => receipt.args.kind === 'revoke-tool-allowances')} onClick={() => control('revoke-tool-allowances', { contextId: conversation.context?.contextId }, `revoke:${id}`)}>{t('撤销本次对话的工具允许')}</Button>}
     </div>;

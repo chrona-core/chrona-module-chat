@@ -1,5 +1,7 @@
 import type { Conversation } from './view-types';
 
+export const defaultConfirmationTimeoutSeconds = 86_400;
+
 export function delegatedTools(settings: Conversation['settings']) {
  return settings.tools.map(target => {
   const fields = settings.confirmTools?.[targetKey(target)];

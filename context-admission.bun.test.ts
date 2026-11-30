@@ -56,14 +56,14 @@ for (const mode of ['private', 'excluded', 'global-off'] as const) {
   });
 }
 
-test('existing conversations forward saved per-tool preferences to the kernel', async () => {
+test('existing conversations default to a day and forward saved per-tool preferences to the kernel', async () => {
   const { store, id, calls } = fixture();
   const conversation = store.get(id);
   store.draft(id, { settings: { ...conversation.settings, tools: ['secrets.remove', 'secrets.set', 'secrets.list'],
     confirmTools: { 'secrets.set': false } } }, conversation.revision);
   await store.operate(id, 'owner-write-default', 'send', {});
   expect(calls.find(call => call.target === 'agent.run')?.args).toMatchObject({
-    confirmationTimeoutSeconds: 300,
+    confirmationTimeoutSeconds: 86_400,
     tools: ['secrets.remove', { moduleId: 'system:secrets', tool: 'set', confirmation: false }, 'secrets.list'],
   });
 });

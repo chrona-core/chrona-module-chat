@@ -2,7 +2,7 @@ import { Database } from 'bun:sqlite';
 import { mkdirSync, writeFileSync, readFileSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import { defaultTools, delegatedTools, discoverTools, validateTools } from './tool-selection';
+import { defaultConfirmationTimeoutSeconds, defaultTools, delegatedTools, discoverTools, validateTools } from './tool-selection';
 import { Observations } from './observations';
 import { boundedMindContext } from './frontend-context';
 import { readMindUpdates } from './mind-updates';
@@ -249,7 +249,7 @@ export class Store {
     }
     if (kind === 'message') snapshot = { draft: input.text, revision: input.draftSnapshot?.revision ?? -1, attachments: [] };
     const sending = { ...c, ...snapshot, settings: { ...(input.snapshot?.settings ?? c.settings), confirmTools: c.settings.confirmTools,
-      confirmationTimeoutSeconds: c.settings.confirmationTimeoutSeconds ?? 300 } };
+      confirmationTimeoutSeconds: c.settings.confirmationTimeoutSeconds ?? defaultConfirmationTimeoutSeconds } };
     if (kind === 'send') {
       if (!sending.draft.trim() && !sending.attachments.length && !channelImages?.length) throw Error('请输入消息');
       // Older channel conversations inherited Chat's automatically selected tools. Channels use explicit selections.

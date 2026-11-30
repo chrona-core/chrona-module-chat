@@ -72,7 +72,7 @@ function RunContent({ run, fallback, openHistory }: {run: Run; fallback?: string
         const summary = summarizeToolArgs(call?.args).replace(/\r\n?|\n/g, ' ↵ ').trim();
         const hasError = result?.error || (!result && run.ended);
         const output = result?.text || (hasError ? t('未收到工具结果') : result ? t('无输出') : undefined);
-        const line = <TraceLine><strong>{toolName}</strong>{summary && <code title={summary}>{summary}</code>}{(hasError || !result) && <span>{hasError ? t('失败') : t('执行中')}</span>}</TraceLine>;
+        const line = <TraceLine><strong>{toolName}</strong>{summary && <code title={summary}>{summary}</code>}{(hasError || !result) && <span className={hasError ? 'chat-run-error' : undefined}>{hasError ? t('失败') : t('执行中')}</span>}</TraceLine>;
         return <li key={key}>{output === undefined ? line : <TraceCollapsible>
           <Collapsible.Trigger className="chat-trace-trigger">{line}<ChevronDown /></Collapsible.Trigger>
           <Collapsible.Panel><CodeBlock code={output} /></Collapsible.Panel>

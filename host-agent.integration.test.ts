@@ -5,8 +5,7 @@ import { tmpdir } from "node:os";
 import { moduleManifestSchema, type AgentProviderRegistration, type ProviderRunInput, type ProviderTranscriptItem } from "../Chrona/packages/contracts/src/steward";
 import { agent } from "../Chrona/packages/kernel/src/system/agent";
 import { registerAgentProvider } from "../Chrona/packages/kernel/src/agent/agent-provider";
-import { createRuns, liveRuns } from "../Chrona/packages/kernel/src/execution/runs";
-import { createProviderChannel } from "../Chrona/packages/kernel/src/agent/provider-channel";
+import { createRuns } from "../Chrona/packages/kernel/src/execution/runs";
 import { selectContextTools } from "../Chrona/packages/kernel/src/agent/agent-context-tools";
 import { createTools } from "../Chrona/packages/kernel/src/tools";
 import { createScriptSandbox } from "../Chrona/packages/host/src/runtime/script-sandbox";
@@ -117,8 +116,8 @@ test("Chat minimum vertical uses actual kernel gateway and durable Agent receipt
 });
 
 test.each([
-  ["automatic", null], ["scope", "approve"], ["scope", "deny"], ["secret", "approve"], ["secret", "deny"],
-] as const)("Chat confirms fixed Author material and settles activation (%s, %s)", async (change, decision) => {
+  ["automatic", null], ["first activation", "approve"], ["scope", "approve"], ["scope", "deny"], ["secret", "approve"], ["secret", "deny"],
+] as const)("Chat submits fixed Author material and Chrona settles activation after the Run ends (%s, %s)", async (change, decision) => {
   const f = await fixture(true);
   await registerAgentProvider(f.ports, f.workspaceId, f.backendCaller, declaration);
   const chat = await f.installCaller("chat", ["owner:tools"], ["modules.receipt"]);
@@ -133,6 +132,7 @@ test.each([
   const dir = "sources/offline-candidate";
   const name = "offline-candidate";
   await mkdir(join(content, dir), { recursive: true });
+  const baseline = change === "first activation" ? null : await f.installCaller(name);
   const candidate = { name, entry: "index.ts", keepAlive: true,
     scopes: change === "scope" ? ["owner:tools"] : [], secrets: change === "secret" ? ["service_key"] : [] };
   await writeFile(join(content, dir, "module.json"), JSON.stringify(candidate));
@@ -146,8 +146,7 @@ test.each([
   const store = new Store(join(f.dataDir, "chat-data"), join(f.dataDir, "chat-content"),
     async (target, args, options) => (await callSync(f.ports, origin, target, args, options)).output);
   cleanups.push(async () => { store.close(); });
-  const selection = ["prepare-submission", "submit"].map(tool => ({ moduleId: author.id, tool, confirmation: false }));
-  selection.push({ moduleId: "system:agent", tool: "write", confirmation: false });
+  const selection = ["prepare-submission", "submit"].map(tool => ({ moduleId: author.id, tool }));
   const conversation = store.create("offline", selection);
   store.draft(conversation.id, { draft: "Prepare and submit the offline candidate",
     settings: { ...conversation.settings, confirmationTimeoutSeconds: 60 } }, 0);
@@ -158,46 +157,16 @@ test.each([
   expect(run?.id).toBe(sent.active?.runId);
   if (!run) throw new Error("Chat did not queue a foreground Run");
 
-  const questions: string[] = [];
-  const { promise: pendingQuestion, resolve: announceQuestion } = Promise.withResolvers<string>();
-  const channel = createProviderChannel(f.ports, run, async interaction => {
-    if (interaction.status === "pending") {
-      questions.push(interaction.id);
-      announceQuestion(interaction.id);
-    }
-  });
-  liveRuns.set(run.id, { done: new Promise(() => {}), inject: async () => {}, abort: async () => {} });
-  cleanups.push(async () => { liveRuns.delete(run.id); await channel.close(); });
   const tools = createTools(f.ports);
   const prepared = await tools.call(run.token, "m_author_prepare_submission", {
-    input: { item: { name, dir, intent: { changes: ["Add offline candidate"] } } },
+    input: { item: { name, dir, intent: { changes: ["Update offline candidate"] } } },
   }, { timeoutSeconds: 5 });
-  expect(prepared).toMatchObject({ result: { item: { materialDigest: digest }, target: { name } } });
-  expect(questions).toEqual([]);
-  const submission = prepared.result as { item: { materialDigest: string }; requestKey: string };
-  const submitOptions = { key: "submit-once", timeoutSeconds: 8 };
-  const submit = tools.call(run.token, "m_author_submit", submission, submitOptions);
-  const questionId = await Promise.race([
-    pendingQuestion,
-    submit.then(() => { throw new Error("Submission completed without confirmation"); }),
-  ]);
-  expect(questions).toEqual([questionId]);
-  await expect(tools.call(run.token, "m_author_submit", {
-    ...submission, item: { ...submission.item, materialDigest: "f".repeat(64) },
-  }, submitOptions)).rejects.toMatchObject({ code: "conflict" });
-  const waiting = await store.reconcile(conversation.id);
-  expect(waiting.active?.interactions).toContainEqual(expect.objectContaining({ id: questionId, status: "pending" }));
-  const answer = { decision: "submit", value: 0 };
-  expect((await tools.catalog(run.token)).map(tool => tool.name)).toContain("m_agent_write");
-  await expect(tools.call(run.token, "m_agent_write", { runId: run.id, input: { kind: "answer", questionId, answer } })).rejects.toThrow(
-    "Delegated tool calls cannot answer user interactions",
-  );
-  expect(await f.db.module.findFirst({ where: { workspaceId: f.workspaceId, name } })).toBeNull();
-  await store.operate(conversation.id, "offline-answer", "answer", { questionId, answer });
-  const receipt = (await submit).result as { receiptId: string; member: { moduleId: string; hash: string; materialDigest: string } };
-  expect(receipt.member.materialDigest).toBe(digest);
-  expect(await tools.call(run.token, "m_author_submit", prepared.result, { key: "submit-once" })).toEqual({ result: receipt });
-  expect(questions).toEqual([questionId]);
+  expect(prepared).toMatchObject({ result: { item: { materialDigest: digest }, target: { name, expectedActiveHash: baseline?.hash ?? null } } });
+  const submitted = await tools.call(run.token, "m_author_submit", prepared.result, { key: "submit-once", timeoutSeconds: 8 });
+  const receipt = submitted.result as { receiptId: string; member: { moduleId: string; hash: string } };
+  expect(submitted).toMatchObject({ result: { state: "submitted", approvalId: null, member: { materialDigest: digest, selected: false } } });
+  expect(await tools.call(run.token, "m_author_submit", prepared.result, { key: "submit-once" })).toEqual(submitted);
+  expect((await store.reconcile(conversation.id)).active?.interactions).toEqual([]);
   await runs.finish(run.id, { outcome: "finished", sessionId: null, error: null }, { stopEvidence: "provider_exited" });
 
   await buildPending(moduleContext(f.ports, f.workspaceId));
@@ -223,14 +192,15 @@ test.each([
   const approvalId = checked.approvalId;
   if (!approvalId) throw new Error("The candidate has no activation approval");
   const approvals = await callSync(f.ports, owner, "approvals.list", { status: "open" });
-  const { items: [card] } = approvals.output as { items: { preview: string }[] };
+  const { items: [card] } = approvals.output as { items: { preview: string; detail: string }[] };
   expect(card?.preview).toContain(receipt.member.hash);
-  expect(card?.preview).toContain(change === "scope" ? "owner:tools" : "service_key");
+  if (change === "first activation") expect(card?.detail).toContain("此应用尚未启用");
+  else expect(card?.preview).toContain(change === "scope" ? "owner:tools" : "service_key");
   expect(card).toMatchObject({ id: approvalId, status: "open", action: "activate_module", moduleId: receipt.member.moduleId });
-  expect(await activeHash()).toBeNull();
+  expect(await activeHash()).toBe(baseline?.hash ?? null);
   const approved = decision === "approve";
   await callSync(f.ports, owner, "approvals.resolve", { approval: approvalId, decision }, { key: "offline-activation" });
   if (!approved) await buildPending(moduleContext(f.ports, f.workspaceId));
   expect(await readReceipt()).toMatchObject({ state: approved ? "approved" : "rejected", member: { selected: approved } });
-  expect(await activeHash()).toBe(approved ? receipt.member.hash : null);
+  expect(await activeHash()).toBe(approved ? receipt.member.hash : baseline?.hash ?? null);
 }, 25_000);
