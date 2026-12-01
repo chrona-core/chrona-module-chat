@@ -14,12 +14,7 @@
     "allowSyntheticDefaultImports": true,
     "types": [
       "node"
-    ],
-    "paths": {
-      "@chrona/web-ui": [
-        "../chrona-module-web/sdk/index.ts"
-      ]
-    }
+    ]
   },
   "include": [
     "browser-entry.ts"

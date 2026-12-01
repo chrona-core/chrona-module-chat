@@ -2,7 +2,6 @@ import { strict as assert } from 'node:assert';
 import { mkdtemp,rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-// @ts-expect-error Author supplies the SDK test harness.
 import { startModule } from 'chrona/testing';
 import { runStateChecks } from './state-checks';
 import { runRegistrationChecks } from './registration-checks';

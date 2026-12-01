@@ -34,7 +34,6 @@
     "state.test.ts",
     "state.ts",
     "tasks.bun.test.ts",
-    "test-support/build-page.js",
     "test-support/host-style.css",
     "test-support/registration-test.mjs",
     "test.ts",

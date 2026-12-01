@@ -25,13 +25,7 @@ bun run build
 bun run test
 ```
 
-`bunx tsc --noEmit` 使用同级 `../chrona-module-web` 的 SDK 类型。`bun run build` 使用随材料固定的 Web SDK `buildChronaPage`，生成 `dist/ui.js` 和 `dist/ui.css`。Chat 在 Web 的 React 树内运行，从宿主 import map 加载共享依赖。`index.ts` 激活时登记页面制品、工具和只读附件入口。重建产物后同步 `chrona-material.json` 的摘要。
-
-更新 Web 构建 SDK 时，从 Chat 根目录运行：
-
-```sh
-bun build ../chrona-module-web/sdk/build-page.ts --target bun --format esm --outfile test-support/build-page.js
-```
+`bunx tsc --noEmit` 与 `bun run build` 使用共享 `@chrona/web-ui` 与 `@chrona/web-ui/build-page` SDK（开发目录由上层 `node_modules` 提供，Author 导出工作区由 `.chrona/web-ui` 提供），生成 `dist/ui.js` 和 `dist/ui.css`。Chat 在 Web 的 React 树内运行，从宿主 import map 加载共享依赖。`index.ts` 激活时登记页面制品、工具和只读附件入口。重建产物后同步 `chrona-material.json` 的摘要。
 
 主要文件：
 
@@ -45,7 +39,7 @@ bun build ../chrona-module-web/sdk/build-page.ts --target bun --format esm --out
 | `thread.tsx` | 共享消息组件、工具轨迹、图片与 Agent 提问 |
 | `panels.tsx` | 工具设置、Mind 学习范围、交付回执 |
 | `ui.css` | 由宿主按页面版本作用域化的样式 |
-| `test-support/` | 固定的 Web SDK 构建工具和注册测试工具 |
+| `test-support/` | 离线注册测试工具与宿主样式夹具 |
 
 ## 验证
 
