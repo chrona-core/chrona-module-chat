@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { FolderPlus, Laptop, Server, List, MoreHorizontal, Paperclip, Plus, Send, Settings2, Square, X } from 'lucide-react';
+import { Archive, ChevronRight, FolderGit2, FolderPlus, Laptop, Server, List, MoreHorizontal, Paperclip, Plus, Send, Settings2, Square, X } from 'lucide-react';
 import {
-  Alert, AlertDialog, Button, ConversationKit, Dialog, DropdownMenu, EmptyState, Input, Select,
-  Sheet, SplitWorkspace, Textarea, ViewTabs, WorkspaceHeader, defineChronaPage, useIdempotentMutation,
+  Alert, AlertDialog, Badge, Button, ConversationKit, Dialog, DropdownMenu, EmptyState, Input, Select,
+  Sheet, SplitWorkspace, Textarea, WorkspaceHeader, defineChronaPage, useIdempotentMutation,
   useLocale, useLocation, useModuleEvent, useModuleHost, useModuleQuery,
 } from '@chrona/web-ui';
 import { ChatLocale, useTranslation } from './locale';
@@ -323,35 +323,46 @@ function Chat() {
   }
   function sidebarContent() {
     return <div className="chat-sidebar">
-      <div className="chat-actions"><Button variant="primary" onClick={() => select()}><Plus />{t('新对话')}</Button>
-      <Button variant="outline" aria-label={t('新建项目')} onClick={() => { setSidebar(false); setPanel({ kind: 'project-create' }); }}><FolderPlus /></Button></div>
+      <div className="chat-sidebar-top"><div className="chat-actions"><Button variant="primary" onClick={() => select()}><Plus />{t('新对话')}</Button>
+      <Button variant="outline" aria-label={t('新建项目')} title={t('新建项目')} onClick={() => { setSidebar(false); setPanel({ kind: 'project-create' }); }}><FolderPlus /></Button></div>
       <Input aria-label={t('搜索对话')} placeholder={t('搜索对话')} value={search} onChange={event => setSearch(event.target.value)} />
-      <ViewTabs items={[{ value: 'open', label: t('所有对话') }, { value: 'archive', label: t('已归档') }]} value={archived ? 'archive' : 'open'} onChange={next => setArchived(next === 'archive')} />
+      {archived && <div className="chat-actions" role="status">{t('正在查看已归档')}<Button variant="ghost" size="xs" onClick={() => setArchived(false)}>{t('返回所有对话')}</Button></div>}
+      </div>
+      <div className="chat-sidebar-scroll">
       {list.isPending && <p role="status">{t('正在读取对话…')}</p>}
       {list.isError && <Alert>{t('读取对话失败')} <Button variant="ghost" onClick={() => void list.refetch()}>{t('重试')}</Button></Alert>}
       {list.isSuccess && !filtered.length && <EmptyState title={t('没有匹配的对话')} />}
-      {projects.some(project => !!project.archived === archived) && <div className="chat-group"><h2>{t('项目')}</h2>
-        {projects.filter(project => !!project.archived === archived).map(project => <details key={project.id} open={filtered.some(row => row.id === id && row.workspace?.projectId === project.id) || undefined}>
-          <summary title={workspaceLabel(project.binding)}>{project.binding.locality === 'local' ? <Laptop size={14} /> : <Server size={14} />} {project.name}
-            {project.binding.locality === 'remote' && !catalog.data?.providers.some(provider => provider.available && !catalog.data?.configs[provider.id]?.offline && sameHost(project.binding, catalog.data?.configs[provider.id]?.environment)) && ` · ${t('离线')}`}
-          </summary>
-          <div className="chat-actions">
-            {!project.archived && <Button variant="ghost" size="sm" onClick={() => selectProject(project)}><Plus />{t('新对话')}</Button>}
+      {projects.some(project => !!project.archived === archived) && <div className="chat-group"><h2 className="chat-group-header">{t('项目')}</h2>
+        {projects.filter(project => !!project.archived === archived).map(project => {
+          const offline = project.binding.locality === 'remote' && !catalog.data?.providers.some(provider => provider.available && !catalog.data?.configs[provider.id]?.offline && sameHost(project.binding, catalog.data?.configs[provider.id]?.environment));
+          return <div className="chat-project" key={project.id}>
+            <details open={filtered.some(row => row.id === id && row.workspace?.projectId === project.id) || undefined}>
+              <summary title={workspaceLabel(project.binding)}><ChevronRight size={14} aria-hidden="true" />
+                {project.binding.locality === 'local' ? <FolderGit2 size={14} aria-hidden="true" /> : <Server size={14} aria-hidden="true" />}
+                <span>{project.name}</span>{offline && <Badge variant="warning">{t('离线')}</Badge>}
+              </summary>
+              <ul>{filtered.filter(row => row.workspace?.projectId === project.id).map(renderRow)}</ul>
+            </details>
+            <div className="chat-project-actions" onClick={event => event.stopPropagation()}>
+              {!project.archived && <Button variant="ghost" size="icon-sm" aria-label={t('在此项目新建对话')} title={t('在此项目新建对话')} onClick={() => selectProject(project)}><Plus size={14} /></Button>}
             {menu(`${project.name} · ${t('更多操作')}`, [
               [t('项目设置'), () => { setSidebar(false); setPanel({ kind: 'project-edit', target: project.id }); }],
               [t(project.pinned ? '取消置顶' : '置顶'), () => void action('project', async () => { await changeProject({ action: 'update', id: project.id, pinned: !project.pinned }); })],
               [t(project.archived ? '取消归档' : '归档'), () => void action('project', async () => { await changeProject({ action: 'update', id: project.id, archived: !project.archived }); })],
               [t('删除项目'), () => { setSidebar(false); setPanel({ kind: 'project-remove', target: project.id }); }],
             ])}
-          </div><ul>{filtered.filter(row => row.workspace?.projectId === project.id).map(row => renderRow(row))}</ul>
-        </details>)}
+            </div>
+          </div>;
+        })}
       </div>}
       {([true, false] as const).map(pinned => {
         const group = filtered.filter(row => row.pinned === pinned && !projects.some(project => project.id === row.workspace?.projectId && !!project.archived === archived));
-        return group.length ? <div key={String(pinned)} className="chat-group"><h2>{t(pinned ? '已置顶' : '最近')}</h2><ul>
+        return group.length ? <div key={String(pinned)} className="chat-group"><h2 className="chat-group-header">{t(pinned ? '已置顶' : '最近')}</h2><ul>
           {group.map(renderRow)}
         </ul></div> : null;
       })}
+      </div>
+      <div className="chat-sidebar-footer"><Button variant="ghost" size="sm" aria-pressed={archived} onClick={() => setArchived(value => !value)}><Archive size={14} />{t('已归档')}</Button></div>
     </div>;
   }
 
@@ -425,8 +436,8 @@ function Chat() {
   </div>;
   if (panel?.kind === 'directories' || panel?.kind === 'project-create') dialog = catalog.data ? <div className="chat-stack">
     {panel.kind === 'directories' && <>
-      <Button variant="ghost" onClick={() => { setNewWorkspace(undefined); setNewModel(undefined); setPanel(undefined); }}>{t('通用对话')}</Button>
-      {projects.filter(project => !project.archived).map(project => <Button key={project.id} variant="outline" title={workspaceLabel(project.binding)} onClick={() => selectProject(project)}>{project.name}</Button>)}
+      <Button variant="ghost" onClick={() => { setNewWorkspace(undefined); setNewModel(undefined); setPanel(undefined); }}>{t('通用对话（不绑定目录）')}</Button>
+      <div className="ui-picker-pills" role="group" aria-label={t('已有项目')}>{projects.filter(project => !project.archived).map(project => <Button key={project.id} variant="outline" title={workspaceLabel(project.binding)} onClick={() => selectProject(project)}>{project.name}</Button>)}</div>
     </>}
     <DirectoryPicker api={api} catalog={catalog.data} projectOnly={panel.kind === 'project-create'} choose={async (providerId, binding, save, name) => {
       if (save) { selectProject(await changeProject({ action: 'create', providerId, path: binding.path, ...(name ? { name } : {}) })); return; }
@@ -493,7 +504,7 @@ function Chat() {
         </>}
       </div>
     </SplitWorkspace>
-    {sidebar && <Sheet open container={surface.current} title={t('所有对话')} closeLabel={t('关闭会话列表')} onClose={() => setSidebar(false)}>{sidebarContent()}</Sheet>}
+    {sidebar && <Sheet open container={surface.current} title={t('所有对话')} className="chat-sidebar-sheet" closeLabel={t('关闭会话列表')} onClose={() => setSidebar(false)}>{sidebarContent()}</Sheet>}
     {panel && !confirm && <Dialog open container={surface.current} closeLabel={t('关闭弹窗')} title={t(panels[panel.kind])} onClose={() => { setPanel(undefined); setError(''); }}>{error && <Alert>{error}</Alert>}{dialog}</Dialog>}
     {panel && confirm && <AlertDialog open container={surface.current} title={t(panels[panel.kind])} message={t(panel.kind === 'delete' ? '删除后无法恢复对话及其附件。' : '保留消息记录，后续消息将使用新上下文。')} initialFocus={safeFocus} onClose={() => { setPanel(undefined); setError(''); }}>
       {error && <Alert>{error}</Alert>}<div className="chat-actions"><Button ref={safeFocus} variant="outline" onClick={() => setPanel(undefined)}>{t('取消')}</Button>

@@ -252,5 +252,17 @@
   "未绑定特定项目默认提供方时，新建通用对话优先使用的执行提供方。": "Provider used for new general chats when no project default applies.",
   "自动（仅有一个可用提供方时自动选中）": "Automatic (selects the only available provider)",
   "当前在线": "Currently online",
-  "当前离线": "Currently offline"
+  "当前离线": "Currently offline",
+  "筛选当前目录下的文件夹…": "Filter folders in this directory…",
+  "输入路径跳转": "Enter a path",
+  "返回上级目录": "Go to parent directory",
+  "正在查看已归档": "Viewing archived chats",
+  "返回所有对话": "Back to all chats",
+  "推理": "Reasoning",
+  "全部": "All",
+  "已有项目": "Existing projects",
+  "通用对话（不绑定目录）": "General chat (no directory)",
+  "没有匹配的目录": "No matching folders",
+  "执行节点或驱动当前不可用": "The host or driver is currently unavailable",
+  "在此项目新建对话": "Start a chat in this project"
 }
