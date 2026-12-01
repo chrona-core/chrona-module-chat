@@ -257,7 +257,9 @@ export class Store {
       if (c.autoTools && c.origin) sending.settings = {...sending.settings, tools: []};
       // Provider discovery yields. Re-enter against current conversation state before reserving a send.
       if (!providers) {
-        const [available, tools] = await Promise.all([this.call('agent.providers', {}),
+        const providerId = sending.settings.providerId;
+        if (!providerId) throw Error('请先选择可用的对话提供方');
+        const [available, tools] = await Promise.all([this.call('agent.providers', { id: providerId }),
           autoTools ? discoverTools(this.call) : undefined]);
         return this.perform(id, key, kind, input, available, tools, channelImages);
       }

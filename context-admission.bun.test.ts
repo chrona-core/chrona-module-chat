@@ -175,6 +175,7 @@ test('concurrent sends reserve one Run and provider preflight preserves draft ed
   const prompts: string[] = [];
   const store = new Store(join(dir, 'data'), join(dir, 'content'), async (target, args) => {
     if (target === 'agent.providers') {
+      expect(args).toEqual({ id: 'pi' });
       entered(); await gate;
       return { items: [{ id: 'pi', available: true, hash: 'h', revision: 'v', capabilities: { conversation: true } }] };
     }
