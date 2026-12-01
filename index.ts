@@ -1,5 +1,6 @@
 import { on, onDisconnect, chrona, ModelError, type CallTarget, type CallOptions } from 'chrona';
 import { readFileSync } from 'node:fs';
+import { rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Store } from './state';
 import { receiptWithMembers, submittedReceipts } from './delivery';
@@ -12,25 +13,26 @@ type InputSchema = { properties?: Record<string, InputSchema | undefined> };
 type ToolArgs = { id: string; requestKey: string; requestId: string; emptyTools?: boolean; observe?: boolean; cached?: boolean; patch: string;
  key: string; kind: string; input: string; confirmed: boolean; revision: number; attachmentId: string; ref: string; pursuitId?: string; type: string; receiptId?: string; runId: string; cursor?: string;
  projectId?: string; conversationId?: string; providerId?: string; workspace?: { path: string }; path?: string; includeHidden?: boolean;
- action?: string; name?: string; archiveConversations?: boolean; pinned?: boolean; archived?: boolean; defaults?: Project['defaults'];
+ action?: string; values?: Record<string, unknown>; name?: string; archiveConversations?: boolean; pinned?: boolean; archived?: boolean; defaults?: Project['defaults'];
  text: string; userReply?: boolean; quote?: string; images?: {name: string; mime: string; base64: string}[] };
 const store=new Store(chrona.paths.data,chrona.paths.content,chrona.call);
 store.version=chrona.self.hash;
 store.moduleId=chrona.self.moduleId;
+const setupPath = join(chrona.paths.data, 'chat-setup.json');
+const providerIdPattern = /^[a-z][a-z0-9-]{0,63}$/;
 async function configuredProvider(): Promise<string | null | undefined> {
- const file = Bun.file(join(chrona.paths.data, 'chat-setup.json'));
+ const file = Bun.file(setupPath);
  if (!await file.exists()) return undefined;
  const value = (await file.json() as { provider?: unknown })?.provider;
- if (value !== null && (typeof value !== 'string' || !/^[a-z][a-z0-9-]{0,63}$/.test(value))) {
+ if (value !== null && (typeof value !== 'string' || !providerIdPattern.test(value))) {
   throw Error('默认 Provider 配置无效');
  }
  return value;
 }
 async function newConversationProvider() {
  const preference = await configuredProvider();
- if (preference === null) return '';
- const providers = await chrona.call('agent.providers', typeof preference === 'string' ? { id: preference } : {}) as ProviderList;
- const conversations = providers.items.filter(provider => provider.capabilities.conversation);
+ const registered = typeof preference === 'string' ? await chrona.call('agent.providers', { id: preference }) as ProviderList : await providers();
+ const conversations = registered.items.filter(provider => provider.capabilities.conversation);
  if (typeof preference === 'string') return conversations.some(provider => provider.id === preference) ? preference : '';
  const available = conversations.filter(provider => provider.available);
  return available.length === 1 ? available[0].id : '';
@@ -61,6 +63,32 @@ async function providers(call: typeof chrona.call = chrona.call): Promise<Provid
   cursor = page.nextCursor ?? undefined;
  } while (cursor);
  return { items };
+}
+async function chatSettings(action = 'read', values?: ToolArgs['values']) {
+ if (action !== 'read' && action !== 'write') throw new ModelError('invalid', '设置操作格式无效');
+ const selected = values?.defaultProvider;
+ if (action === 'write' && (typeof selected !== 'string' || (selected && !providerIdPattern.test(selected)))) {
+  throw new ModelError('invalid', '默认 Provider 配置无效');
+ }
+ const conversations = (await providers()).items.filter(provider => provider.capabilities.conversation);
+ let current = await configuredProvider();
+ if (action === 'write' && typeof selected === 'string') {
+  if (selected && !conversations.some(provider => provider.id === selected)) throw new ModelError('invalid', '请选择已注册的对话提供方');
+  current = selected || null;
+  const temporary = `${setupPath}.${crypto.randomUUID()}.tmp`;
+  try {
+   await writeFile(temporary, JSON.stringify({ provider: current }, null, 2) + '\n', { mode: 0o600 });
+   await rename(temporary, setupPath);
+  } finally { await rm(temporary, { force: true }); }
+  if (chrona.dependencies.web) await chrona.call(dep('web', 'publish'), { topic: 'chat.settings.updated', invalidate: ['settings'] })
+   .catch(() => console.error(JSON.stringify({ component: 'chat', event: 'settings_publish_failed' })));
+ }
+ const options: { value: string; label: string; description?: string }[] = conversations.map(provider => ({ value: provider.id, label: provider.name, description: provider.available ? '当前在线' : '当前离线' }));
+ if (current && !options.some(option => option.value === current)) options.push({ value: current, label: current, description: '未注册' });
+ return { version: 1, sections: [{ id: 'defaults', title: '新对话默认设置',
+  description: '未绑定特定项目默认提供方时，新建通用对话优先使用的执行提供方。',
+  fields: [{ key: 'defaultProvider', kind: 'select', label: '默认提供方', placeholder: '自动（仅有一个可用提供方时自动选中）', options }],
+ }], values: { defaultProvider: current ?? '' } };
 }
 async function getProvider(id: string | undefined) {
  if (!id) throw new ModelError('invalid', '请选择目录所在节点的提供方');
@@ -145,7 +173,7 @@ async function deliveries(c:Conversation){
  return store.save(current);
 }
 const live = new Map<string, { runId: string; reply?: string | null }>();
-const changeTools = new Set(['create', 'execute', 'edit', 'delete', 'upload', 'detach', 'draft', 'new-context', 'channel-open', 'channel-send', 'channel-record-notice']);
+const changeTools = new Set(['create', 'execute', 'edit', 'delete', 'upload', 'detach', 'draft', 'channel-open', 'channel-send', 'channel-record-notice']);
 const pendingPublications = new Map<string, boolean>();
 async function publishConversation(id: string, invalidate = false) {
  try {
@@ -166,6 +194,9 @@ on('tool',async event=>{
    case 'catalog':result=await catalog(event.call?.id);break;
    case 'list':result={items:store.list()};break;
    case 'default-provider': return { result: { provider: await configuredProvider() ?? null } };
+   case 'settings':
+    if (event.call?.executionRunId) throw new ModelError('forbidden', '默认提供方设置需要用户操作');
+    return { result: await chatSettings(a.action, a.values) };
    case 'task-view':case 'task-control':result=await mindTaskCall((target,args)=>chrona.call(target,args),chrona.dependencies,event.caller,event.id,a);break;
    case 'browse-directories':
     if (event.call?.executionRunId) throw new ModelError('forbidden', '目录浏览需要用户操作');
@@ -289,11 +320,17 @@ on('tool',async event=>{
     result=store.draft(a.id,patch,a.revision);
     break;
    }
-   case 'edit':result=store.edit(a.id,JSON.parse(a.patch));break;
+   case 'edit': {
+    const patch = JSON.parse(a.patch);
+    if (patch?.newContext === true) {
+     if (event.call?.executionRunId) throw new ModelError('forbidden', '清空上下文需要用户操作');
+     result = store.newContext(a.id, patch.confirmed === true);
+    } else result = store.edit(a.id, patch);
+    break;
+   }
    case 'delete':result=store.delete(a.id,a.confirmed);break;
    case 'upload':result=store.upload(a.id,a);break;
    case 'detach':result=store.detach(a.id,a.attachmentId);break;
-   case 'new-context':result=store.newContext(a.id,a.confirmed);break;
    case 'attachment-content': {
     const ref = /^chat\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/.exec(a.ref);
     if (!ref) throw new ModelError('invalid', '无效的对话附件引用');
@@ -333,7 +370,7 @@ on('tool',async event=>{
 on('activated',async()=>{
  // The approved integration observes future sent facts by default; any explicit scope choice wins.
  const learning=store.observations.scopeTool();if(learning.revision===0&&!learning.enabled)store.observations.scopeTool({expectedRevision:0,enabled:true});
- await chrona.call(dep('web','page-set'),{id:'main',title:'Chat',layout:'workspace',icon:'message-square',description:'Start a conversation or continue ongoing work.',content:{tool:'attachment-content'},javascript:readFileSync(join(chrona.paths.module,'dist/ui.js'),'utf8'),css:readFileSync(join(chrona.paths.module,'dist/ui.css'),'utf8'),tools:['catalog','list','project','browse-directories','create','read','transcript-page','draft','edit','delete','upload','detach','execute','native','delivery','new-context','observation-scope','task-view','task-control']});
+ await chrona.call(dep('web','page-set'),{id:'main',title:'Chat',layout:'workspace',icon:'message-square',description:'Start a conversation or continue ongoing work.',content:{tool:'attachment-content'},javascript:readFileSync(join(chrona.paths.module,'dist/ui.js'),'utf8'),css:readFileSync(join(chrona.paths.module,'dist/ui.css'),'utf8'),tools:['catalog','list','project','browse-directories','create','read','transcript-page','draft','edit','delete','upload','detach','execute','native','delivery','observation-scope','task-view','task-control']});
 });
 
 // Observe existing runs independently of the browser and keep partial text in memory.

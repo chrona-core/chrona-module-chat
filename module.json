@@ -259,7 +259,7 @@
     },
     {
       "name": "edit",
-      "description": "重命名、置顶或归档 Chat 会话",
+      "description": "重命名、置顶、归档或明确重置 Chat 会话执行上下文",
       "visibility": [
         "owner"
       ],
@@ -575,37 +575,25 @@
       }
     },
     {
-      "name": "new-context",
-      "description": "明确确认后开始新执行上下文，保留Chat消息；未确认请求不允许切换。",
-      "visibility": [
-        "owner"
-      ],
-      "idempotent": false,
+      "name": "settings",
+      "description": "读取或设置新对话默认提供方",
+      "visibility": ["owner"],
+      "idempotent": true,
       "parameters": {
         "type": "object",
         "properties": {
-          "id": {
-            "type": "string"
-          },
-          "confirmed": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "id",
-          "confirmed"
-        ]
+          "action": { "type": "string", "enum": ["read", "write"] },
+          "values": { "type": "object", "properties": { "defaultProvider": { "type": "string" } }, "additionalProperties": false }
+        }
       },
       "output": {
         "type": "object",
         "properties": {
-          "json": {
-            "type": "string"
-          }
+          "version": { "type": "number", "enum": [1] },
+          "sections": { "type": "array", "items": { "type": "object", "properties": { "id": { "type": "string" }, "title": { "type": "string" } }, "required": ["id", "title"], "additionalProperties": true } },
+          "values": { "type": "object", "properties": { "defaultProvider": { "type": "string" } }, "required": ["defaultProvider"], "additionalProperties": false }
         },
-        "required": [
-          "json"
-        ],
+        "required": ["version", "sections", "values"],
         "additionalProperties": false
       }
     },

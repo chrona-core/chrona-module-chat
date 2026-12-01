@@ -509,7 +509,7 @@ function Chat() {
           });
           if (id === targetRow.id) select();
           invalidate(targetRow.id);
-        } else cache(await api('new-context', { id, confirmed: true }));
+        } else cache(await api('edit', { id, patch: JSON.stringify({ newContext: true, confirmed: true }) }));
         setPanel(undefined);
       })}>{t(panel.kind === 'delete' ? '删除对话' : '清空上下文')}</Button></div>
     </AlertDialog>}

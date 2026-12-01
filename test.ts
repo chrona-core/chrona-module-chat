@@ -11,12 +11,19 @@ const directory=await mkdtemp(join(tmpdir(),'chat-sdk-v2-'));
 const oldData=process.env.CHRONA_DATA,oldContent=process.env.CHRONA_CONTENT;
 process.env.CHRONA_DATA=join(directory,'data');process.env.CHRONA_CONTENT=join(directory,'content');
 let stopped=false;
+let legacyProviderVisible = true;
 let releaseProviders!:()=>void;const providersGate=new Promise<void>(resolve=>{releaseProviders=resolve;});
 const run={runId:'sdk-run',contextId:'sdk-context',status:'running',active:true};
 const m=await startModule('index.ts',{self:{moduleId:'chat',name:'chat',hash:'fixture-hash'},stubs:{
   'modules.list':()=>({items:[{id:'chat',name:'chat',activeHash:'fixture-hash'}],nextCursor:null}),
   'modules.tools':(args: {target?: unknown})=>args.target ? {inputSchema:{properties:{}}} : ({items:[{target:{moduleId:'chat',tool:'list'},description:'self'}],nextCursor:null}),
-  'agent.providers':async()=>{await providersGate;return {items:[{id:'pi',available:true,hash:'p',revision:'v',moduleId:'pi',configuration:{tool:'configure'},inspections:['models','environment','directories'].map(query=>({query,scope:'provider',version:1})),capabilities:{conversation:true,images:true}}],nextCursor:null};},
+  'agent.providers':async({id, cursor}: {id?: string; cursor?: string})=>{
+    await providersGate;
+    const pi={id:'pi',name:'Pi',available:true,hash:'p',revision:'v',moduleId:'pi',configuration:{tool:'configure'},inspections:['models','environment','directories'].map(query=>({query,scope:'provider',version:1})),capabilities:{conversation:true,images:true}};
+    const others=[{...pi,id:'offline',name:'Offline',available:false,inspections:[],configuration:undefined},{...pi,id:'completion',name:'Completion',inspections:[],configuration:undefined,capabilities:{conversation:false,images:false}}].filter(p=>p.id!=='offline'||legacyProviderVisible);
+    if(id)return {items:[pi,...others].filter(p=>p.id===id),nextCursor:null};
+    return cursor ? {items:others,nextCursor:null} : {items:[pi],nextCursor:'others'};
+  },
   'agent.inspect':({query,args}:{query:string;args?:{path?:string}})=>{
     if(query==='environment')return {query,version:1,data:{locality:'local',hostId:'local',hostName:'Local',driver:'pi',driverLabel:'Pi'}};
     if(query==='directories')return {query,version:1,data:{currentPath:args?.path??directory,parentPath:null,roots:[],entries:[],truncated:false}};
@@ -25,16 +32,18 @@ const m=await startModule('index.ts',{self:{moduleId:'chat',name:'chat',hash:'fi
   'agent.run':(a:{tools: unknown; prompt: string; cwd?: string; providerOptions?: unknown},o:{mode?: string; key?: string})=>{assert.notEqual(o.mode,'async');assert.ok(o.key);assert.deepEqual(a.tools,a.prompt==='QQ hello'?[]:[{moduleId:'chat',tool:'list'}]);if(a.prompt==='Project hello'){assert.equal(a.cwd,directory);assert.deepEqual(a.providerOptions,{model:'pi/example',thinking:'high'});}return a.prompt==='QQ hello'?{...run,runId:'qq-run',contextId:'qq-context'}:run;},
   'agent.stop':(_a:unknown,o:{mode?: string})=>{assert.notEqual(o.mode,'async');stopped=true;return {...run,status:'finished',active:false,stopConfirmed:true};},
   'agent.read':({runId}:{runId:string})=>({run:{...run,runId,status:stopped?'finished':'running',active:!stopped},items:[],nextCursor:stopped?null:'cursor',ended:stopped,interactions:[],transcript:runId==='qq-run'?[{id:'qq-answer',kind:'text',text:'QQ answer'}]:[]}),
-  'web.page-set':()=>({id:'main',revision:'fixture'})
+  'web.page-set':()=>({id:'main',revision:'fixture'}),
+  'web.publish':()=>({published:true})
 }});
 const now=new Date().toISOString();
 const qq={kind:'module' as const,module:'qq',moduleId:'qq-id',hash:'qq-v1'};
 const mind={kind:'module' as const,module:'mind',moduleId:'mind-id',hash:'mind-v1'};
-async function send(id:string,args:Record<string,unknown>={},caller: typeof qq | {kind:'owner';via:string}={kind:'owner',via:'test'}){
+async function tool(id:string,args:Record<string,unknown>={},caller: typeof qq | {kind:'owner';via:string}={kind:'owner',via:'test'}){
   const reply=await m.send({trigger:{kind:'tool',id,args,caller,firedAt:now},now,params:{}});
   if(reply.error)throw Error(reply.error);
-  return JSON.parse(reply.result.result.json);
+  return reply.result.result;
 }
+async function send(...args: Parameters<typeof tool>){return JSON.parse((await tool(...args)).json);}
 try {
   const catalogRead=send('catalog');
   for(let i=0;i<100&&!m.calls.some((call:{params:{target:unknown}})=>call.params.target==='modules.tools');i++)await new Promise(resolve=>setTimeout(resolve,5));
@@ -77,6 +86,26 @@ try {
   assert.equal(retained.workspace.projectId,null);
   assert.equal(retained.workspace.path,directory);
   assert.equal(retained.messages[0].text,'Project hello');
+  assert.equal((await send('edit',{id:c.id,patch:JSON.stringify({newContext:true,confirmed:true})})).context,null);
+  const initial=await tool('settings',{action:'read'});
+  assert.equal(initial.version,1);
+  assert.deepEqual(initial.values,{defaultProvider:''});
+  assert.deepEqual(initial.sections[0].fields[0].options.map((option:{value:string})=>option.value),['pi','offline']);
+  const settings=(defaultProvider:unknown)=>tool('settings',{action:'write',values:{defaultProvider}});
+  assert.deepEqual((await settings('offline')).values,{defaultProvider:'offline'});
+  assert.deepEqual(await tool('default-provider'),{provider:'offline'});
+  assert.equal((await send('create',{requestKey:'offline-preference'})).settings.providerId,'offline');
+  for(const invalid of ['missing','completion','../pi',2]) await assert.rejects(settings(invalid));
+  assert.deepEqual(await Bun.file(join(directory,'data','chat-setup.json')).json(),{provider:'offline'});
+  legacyProviderVisible=false;
+  assert.deepEqual((await tool('settings')).sections[0].fields[0].options.at(-1),{value:'offline',label:'offline',description:'未注册'});
+  assert.deepEqual((await settings('')).values,{defaultProvider:''});
+  assert.deepEqual(await tool('default-provider'),{provider:null});
+  assert.deepEqual(await Bun.file(join(directory,'data','chat-setup.json')).json(),{provider:null});
+  assert.equal((await send('create',{requestKey:'automatic-preference'})).settings.providerId,'pi');
+  const publications=m.calls.filter((call:{params:{args?:{topic?:string}}})=>call.params.args?.topic==='chat.settings.updated');
+  assert.equal(publications.length,2);
+  assert.deepEqual(publications[0].params.args.invalidate,['settings']);
   const result=await m.send({trigger:{kind:'activated',id:'activated',firedAt:now},now,params:{}});assert.equal(result.error,undefined);
   console.log(JSON.stringify({stateChecks:15,registration:'passed',sdk:'passed'}));
 }finally{

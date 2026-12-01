@@ -247,5 +247,10 @@
   "默认提供方": "Default provider",
   "默认模型": "Default model",
   "默认工具": "Default tools",
-  "继承默认工具": "Inherit default tools"
+  "继承默认工具": "Inherit default tools",
+  "新对话默认设置": "New chat defaults",
+  "未绑定特定项目默认提供方时，新建通用对话优先使用的执行提供方。": "Provider used for new general chats when no project default applies.",
+  "自动（仅有一个可用提供方时自动选中）": "Automatic (selects the only available provider)",
+  "当前在线": "Currently online",
+  "当前离线": "Currently offline"
 }
