@@ -1,12 +1,16 @@
+.chat-layout { height: 100%; min-height: 0; overflow: hidden; }
 .chat-main { display: flex; flex-direction: column; flex: 1 1 0; min-height: 0; }
 .chat-header { display: flex; align-items: center; gap: 8px; padding: 8px 16px; background: var(--bg-surface); border-bottom: 1px solid var(--border-strong); }
 .chat-header .renderer-workspace-header { flex: 1; min-width: 0; padding: 0; border: 0; }
+.chat-workspace { min-width: 0; max-width: 100%; }
+.chat-workspace > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-workspace[data-remote="true"] { color: var(--accent); }
 .chat-header h1, .chat-user-text, .chat-thumbnail { overflow-wrap: anywhere; }
 .chat-user-text { white-space: pre-wrap; }
 .chat-sidebar, .chat-stack { display: grid; align-content: start; gap: 12px; }
 .chat-sidebar { grid-template-columns: minmax(0, 1fr); overflow-y: auto; }
 .ui-sheet .chat-sidebar { padding: 4px; }
-.chat-sidebar > button, .chat-group li > button:first-child { justify-content: flex-start; }
+.chat-group li > button:first-child { justify-content: flex-start; }
 .chat-group ul, .chat-trace { margin: 0; padding: 0; list-style: none; }
 .chat-group h2 { margin: 0 0 6px; font-size: 12px; font-weight: 600; }
 .chat-group h2, .chat-group small, .chat-muted, .chat-receipt, .chat-model-option[data-disabled] { color: var(--muted); }
@@ -14,7 +18,7 @@
 .chat-group li[data-selected="true"], .chat-trace-trigger, .chat-model-option[data-highlighted], .chat-model-option[data-selected] { background: var(--bg-subtle); }
 .chat-group li > button:first-child { flex: 1; min-width: 0; }
 .chat-group li > button:last-child { flex: none; padding-inline: 6px; }
-.chat-group li > button span, .chat-model-button, .chat-trace-line code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-group li :is(button span, small), .chat-model-button, .chat-trace-line code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-layout .chat-mobile-toggle, .chat-layout .workspace-toolbar, .chat-thread .message-user .message-avatar { display: none; }
 .chat-layout .renderer-workspace { grid-template-rows: minmax(0, 1fr); }
 .chat-layout :is(.workspace-main, .workspace-sidebar) { grid-row: 1; }
@@ -35,8 +39,6 @@
 .chat-field, .chat-stack fieldset { min-width: 0; }
 .chat-selected-count { margin-inline-end: auto; }
 .chat-history { padding-inline-start: 20px; }
-.chat-history-item { padding-block: 6px; }
-.chat-stack form.chat-actions { align-items: flex-end; }
 .chat-welcome { display: grid; align-content: center; justify-items: center; gap: 12px; flex: 1; min-height: 0; padding-inline: 12px; }
 .chat-welcome h2 { text-align: center; font-size: clamp(1.4rem, 3vw, 2rem); }
 .chat-prompts { justify-content: center; }
@@ -62,15 +64,14 @@
 .chat-preview-image { display: block; max-inline-size: 100%; max-block-size: 70dvh; margin: auto; object-fit: contain; }
 .chat-model-options { display: grid; gap: 14px; max-height: 52dvh; overflow-y: auto; }
 .chat-model-option { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; cursor: pointer; }
-.chat-model-option[data-disabled] { cursor: default; }
 .chat-check { display: flex; align-items: start; gap: 8px; }
 .chat-check [role="checkbox"] { display: grid; place-items: center; flex: none; width: 18px; height: 18px; border: 1px solid var(--line); border-radius: 4px; }
 @media (max-width: 767px) {
   .chat-layout .chat-mobile-toggle { display: inline-flex; }
   .chat-header { padding: 6px 10px; }
-  .chat-welcome { align-content: stretch; grid-template-rows: minmax(0, 1fr) auto auto; gap: 4px; padding-bottom: 8px; }
+  .chat-welcome { align-content: stretch; grid-template-rows: minmax(min-content, 1fr) repeat(4, auto); overflow-y: auto; gap: 4px; padding-bottom: 8px; }
   .chat-welcome h2 { align-self: center; }
-  .chat-welcome .chat-prompts { grid-row: 2; }
-  .chat-welcome .chat-composer { grid-row: 3; }
-  .chat-welcome .chat-receipt { grid-row: 4; }
+  .chat-welcome .chat-prompts { grid-row: 3; }
+  .chat-welcome .chat-composer { grid-row: 4; }
+  .chat-welcome .chat-receipt { grid-row: 5; }
 }

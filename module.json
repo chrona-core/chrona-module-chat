@@ -141,6 +141,8 @@
         "additionalProperties": false
       }
     },
+    {"name": "browse-directories","description": "浏览所选执行节点上的目录","visibility": ["owner"],"readOnly": true,"idempotent": true,"parameters": {"type": "object","properties": {"providerId": {"type": "string"},"path": {"type": "string"},"includeHidden": {"type": "boolean"}},"required": ["providerId"]},"output": {"type": "object","properties": {"json": {"type": "string"}},"required": ["json"],"additionalProperties": false}},
+    {"name": "project","description": "管理 Chat 项目","visibility": ["owner"],"idempotent": true,"parameters": {"type": "object","properties": {"action": {"type": "string","enum": ["list","create","update","remove"]},"id": {"type": "string"},"providerId": {"type": "string"},"path": {"type": "string"},"name": {"type": "string"},"pinned": {"type": "boolean"},"archived": {"type": "boolean"},"conversationId": {"type": "string"},"archiveConversations": {"type": "boolean"},"confirmed": {"type": "boolean"},"defaults": {"type": "object","properties": {"providerId": {"type": "string"},"model": {"type": "string"},"thinking": {"anyOf": [{"type": "string"},{"type": "null"}]},"tools": {"type": "array","items": {"type": "string"}}},"required": [],"additionalProperties": false}},"required": ["action"]},"output": {"type": "object","properties": {"json": {"type": "string"}},"required": ["json"],"additionalProperties": false}},
     {
       "name": "create",
       "description": "以持久requestKey幂等新建会话，重试返回同一会话；默认全部可委派工具启用，emptyTools显式关闭后手动选择",
@@ -155,6 +157,9 @@
             "type": "string",
             "description": "稳定的新建请求key，1至128字符；未知结果重试必须复用"
           },
+          "projectId": { "type": "string" },
+          "providerId": { "type": "string" },
+          "workspace": { "type": "object", "properties": { "path": { "type": "string" } }, "required": ["path"], "additionalProperties": false },
           "emptyTools": {
             "type": "boolean"
           }
@@ -407,42 +412,6 @@
       "readOnly": true,
       "parameters": { "type": "object", "properties": { "ref": { "type": "string" } }, "required": ["ref"] },
       "output": { "type": "object", "properties": { "mime": { "type": "string" }, "base64": { "type": "string" } }, "required": ["mime", "base64"] }
-    },
-    {
-      "name": "image",
-      "readOnly": true,
-      "description": "读取此会话拥有的图片",
-      "visibility": [
-        "owner"
-      ],
-      "idempotent": true,
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "attachmentId": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "id",
-          "attachmentId"
-        ]
-      },
-      "output": {
-        "type": "object",
-        "properties": {
-          "json": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "json"
-        ],
-        "additionalProperties": false
-      }
     },
     {
       "name": "execute",

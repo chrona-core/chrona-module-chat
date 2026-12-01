@@ -14,6 +14,7 @@
     "chat.tsx",
     "context-admission.bun.test.ts",
     "delivery.ts",
+    "directory-picker.tsx",
     "frontend-context.ts",
     "host-agent.integration.test.ts",
     "index.ts",
@@ -28,6 +29,7 @@
     "package.json",
     "panels.tsx",
     "playwright.config.json",
+    "projects.ts",
     "reconcile.bun.test.ts",
     "registration-checks.ts",
     "state-checks.ts",
@@ -47,11 +49,11 @@
   "artifacts": [
     {
       "path": "dist/ui.js",
-      "sha256": "b7d5604bd3857c4d4a091bfddd00612b2d1cdc553c7ee0f686779928b4af3a50"
+      "sha256": "23f43f72f8f2bc084e191ebdde42a424ec6b2a01ffb0c42367feb7d6c5783e79"
     },
     {
       "path": "dist/ui.css",
-      "sha256": "6424d0d6ad258cfd468d33948b6cd003ad69d013d973f9a50e40738a8208ae18"
+      "sha256": "af70995dcb7c3b0dbcad7dcce1710557822f65e78504102f85b29598cc9b2aa7"
     }
   ],
   "build": {

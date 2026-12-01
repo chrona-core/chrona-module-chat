@@ -16,9 +16,13 @@ const run={runId:'sdk-run',contextId:'sdk-context',status:'running',active:true}
 const m=await startModule('index.ts',{self:{moduleId:'chat',name:'chat',hash:'fixture-hash'},stubs:{
   'modules.list':()=>({items:[{id:'chat',name:'chat',activeHash:'fixture-hash'}],nextCursor:null}),
   'modules.tools':(args: {target?: unknown})=>args.target ? {inputSchema:{properties:{}}} : ({items:[{target:{moduleId:'chat',tool:'list'},description:'self'}],nextCursor:null}),
-  'agent.providers':async()=>{await providersGate;return {items:[{id:'pi',available:true,hash:'p',revision:'v',moduleId:'pi',configuration:{tool:'configure'},inspections:[{query:'models',scope:'provider',version:1}],capabilities:{conversation:true,images:true}}],nextCursor:null};},
-  'agent.inspect':(args:unknown)=>{assert.deepEqual(args,{providerId:'pi',query:'models',version:1,args:{}});return {query:'models',version:1,data:{defaultModel:'pi/example',nextCursor:null,models:[{id:'pi/example',label:'Example',effort:{options:['low','high'],default:'low'}}]}};},
-  'agent.run':(a:{tools: unknown; prompt: string},o:{mode?: string; key?: string})=>{assert.notEqual(o.mode,'async');assert.ok(o.key);assert.deepEqual(a.tools,a.prompt==='QQ hello'?[]:[{moduleId:'chat',tool:'list'}]);return a.prompt==='QQ hello'?{...run,runId:'qq-run',contextId:'qq-context'}:run;},
+  'agent.providers':async()=>{await providersGate;return {items:[{id:'pi',available:true,hash:'p',revision:'v',moduleId:'pi',configuration:{tool:'configure'},inspections:['models','environment','directories'].map(query=>({query,scope:'provider',version:1})),capabilities:{conversation:true,images:true}}],nextCursor:null};},
+  'agent.inspect':({query,args}:{query:string;args?:{path?:string}})=>{
+    if(query==='environment')return {query,version:1,data:{locality:'local',hostId:'local',hostName:'Local',driver:'pi',driverLabel:'Pi'}};
+    if(query==='directories')return {query,version:1,data:{currentPath:args?.path??directory,parentPath:null,roots:[],entries:[],truncated:false}};
+    assert.equal(query,'models');return {query,version:1,data:{defaultModel:'pi/example',nextCursor:null,models:[{id:'pi/example',label:'Example',effort:{options:['low','high'],default:'low'}}]}};
+  },
+  'agent.run':(a:{tools: unknown; prompt: string; cwd?: string; providerOptions?: unknown},o:{mode?: string; key?: string})=>{assert.notEqual(o.mode,'async');assert.ok(o.key);assert.deepEqual(a.tools,a.prompt==='QQ hello'?[]:[{moduleId:'chat',tool:'list'}]);if(a.prompt==='Project hello'){assert.equal(a.cwd,directory);assert.deepEqual(a.providerOptions,{model:'pi/example',thinking:'high'});}return a.prompt==='QQ hello'?{...run,runId:'qq-run',contextId:'qq-context'}:run;},
   'agent.stop':(_a:unknown,o:{mode?: string})=>{assert.notEqual(o.mode,'async');stopped=true;return {...run,status:'finished',active:false,stopConfirmed:true};},
   'agent.read':({runId}:{runId:string})=>({run:{...run,runId,status:stopped?'finished':'running',active:!stopped},items:[],nextCursor:stopped?null:'cursor',ended:stopped,interactions:[],transcript:runId==='qq-run'?[{id:'qq-answer',kind:'text',text:'QQ answer'}]:[]}),
   'web.page-set':()=>({id:'main',revision:'fixture'})
@@ -60,6 +64,19 @@ try {
   assert.deepEqual(await send('channel-send',args,qq),sent);
   assert.equal(m.calls.filter((x:{params:{target: unknown}})=>x.params.target==='agent.run').length,2);
   assert.equal((await send('read',{id:q.id})).messages[0].text,'QQ hello');
+  const project=await send('project',{action:'create',providerId:'pi',path:directory,name:'Local example'});
+  await send('project',{action:'update',id:project.id,defaults:{providerId:'pi',model:'pi/example',thinking:'high',tools:['chat.list']}});
+  let projectChat=await send('create',{requestKey:'project-create',projectId:project.id});
+  assert.equal(projectChat.workspace.projectId,project.id);
+  assert.deepEqual(projectChat.settings,{providerId:'pi',model:'pi/example',thinking:'high',tools:[{moduleId:'chat',tool:'list'}]});
+  projectChat=await send('draft',{id:projectChat.id,revision:0,patch:JSON.stringify({draft:'Project hello'})});
+  await send('execute',{id:projectChat.id,key:'project-run',kind:'send',input:'{}'});
+  assert.equal(m.calls.filter((x:{params:{target: unknown}})=>x.params.target==='agent.run').length,3);
+  await send('project',{action:'remove',id:project.id,confirmed:true});
+  const retained=await send('read',{id:projectChat.id,cached:true});
+  assert.equal(retained.workspace.projectId,null);
+  assert.equal(retained.workspace.path,directory);
+  assert.equal(retained.messages[0].text,'Project hello');
   const result=await m.send({trigger:{kind:'activated',id:'activated',firedAt:now},now,params:{}});assert.equal(result.error,undefined);
   console.log(JSON.stringify({stateChecks:15,registration:'passed',sdk:'passed'}));
 }finally{

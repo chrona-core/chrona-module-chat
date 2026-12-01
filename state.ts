@@ -6,7 +6,8 @@ import { defaultConfirmationTimeoutSeconds, defaultTools, delegatedTools, discov
 import { Observations } from './observations';
 import { boundedMindContext } from './frontend-context';
 import { readMindUpdates } from './mind-updates';
-import type { Conversation } from './view-types';
+import { inspectEnvironment, sameHost, sameWorkspace } from './projects';
+import type { Conversation, ConversationWorkspace, Project, ProjectBinding, ProviderEnvironment } from './view-types';
 export type Call = (target: any, args?: any, options?: any) => Promise<any>;
 const now = () => new Date().toISOString();
 const stable = (x: any): string => JSON.stringify(x);
@@ -73,6 +74,7 @@ export class Store {
     this.db = new Database(join(data, 'chat.sqlite'));
     this.db.run('PRAGMA journal_mode=WAL');
     this.db.run('CREATE TABLE IF NOT EXISTS conversations (id TEXT PRIMARY KEY, value TEXT NOT NULL)');
+    this.db.run('CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, value TEXT NOT NULL)');
     this.db.run('CREATE TABLE IF NOT EXISTS create_requests (request_key TEXT PRIMARY KEY, empty_tools INTEGER NOT NULL, conversation_id TEXT NOT NULL)');
     this.observations = new Observations(this.db, () => ({ moduleId: this.moduleId, hash: this.version }));
   }
@@ -118,6 +120,55 @@ export class Store {
       .map(({ messages, operations, ...c }) => ({ ...c, title: conversationTitle({ ...c, messages }), messageCount: messages.length }))
       .sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt.localeCompare(a.updatedAt));
   }
+  projects(): Project[] {
+    return this.db.query<{ value: string }, []>('SELECT value FROM projects').all().map(row => JSON.parse(row.value))
+      .sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || a.name.localeCompare(b.name));
+  }
+  project(id: string): Project {
+    const row = this.db.query<{ value: string }, [string]>('SELECT value FROM projects WHERE id=?').get(id);
+    if (!row) throw Error('项目不存在');
+    return JSON.parse(row.value);
+  }
+  private saveProject(project: Project) {
+    this.db.run('INSERT OR REPLACE INTO projects VALUES (?,?)', [project.id, stable(project)]);
+    return project;
+  }
+  private projectConversations(project: Project, attach: boolean, archive = false) {
+    const rows = this.db.query<{ value: string }, []>("SELECT value FROM conversations WHERE json_type(value,'$.workspace')='object'").all();
+    for (const row of rows) {
+      const conversation = JSON.parse(row.value);
+      const workspace = conversation.workspace as ConversationWorkspace;
+      if (attach ? workspace.projectId === null && sameWorkspace(project.binding, workspace) : workspace.projectId === project.id) {
+        workspace.projectId = attach ? project.id : null;
+        if (archive) conversation.archived = true;
+        conversation.revision++;
+        this.save(conversation);
+      }
+    }
+  }
+  createProject(binding: ProjectBinding, name?: string) {
+    return this.db.transaction(() => {
+      const existing = this.projects().find(project => !project.archived && sameWorkspace(project.binding, binding));
+      const project = existing ?? this.saveProject({ id: randomUUID(), name: name?.trim() || binding.path.split(/[\\/\\\\]/).filter(Boolean).at(-1)?.slice(0, 120) || binding.path,
+        binding, createdAt: now(), updatedAt: now() });
+      this.projectConversations(project, true);
+      return project;
+    }).immediate();
+  }
+  updateProject(id: string, patch: Partial<Pick<Project, 'name' | 'pinned' | 'archived' | 'defaults'>>) {
+    return this.db.transaction(() => {
+      const project = this.project(id);
+      if (patch.archived === false && this.projects().some(other => other.id !== id && !other.archived && sameWorkspace(project.binding, other.binding))) throw Error('该目录已有项目');
+      return this.saveProject({ ...project, ...patch, updatedAt: now() });
+    }).immediate();
+  }
+  removeProject(id: string, archive = false) {
+    return this.db.transaction(() => {
+      this.projectConversations(this.project(id), false, archive);
+      this.db.run('DELETE FROM projects WHERE id=?', [id]);
+      return { id };
+    }).immediate();
+  }
   activeRuns() {
     return this.db.query<{ id: string; value: string }, []>(
       "SELECT id, json_extract(value,'$.active') AS value FROM conversations WHERE json_type(value,'$.active.runId')='text'",
@@ -131,11 +182,15 @@ export class Store {
     // Keep the receipt after deletion: an old retry must never resurrect a conversation.
     try { return this.get(prior.conversation_id); } catch { throw Error('此新建请求对应的会话已删除，请使用新的requestKey'); }
   }
-  create(providerId = '', tools: any[] = [], requestKey?: string, emptyTools = false, autoTools = false, origin?: ConversationOrigin) {
+  create(providerId = '', tools: any[] = [], requestKey?: string, emptyTools = false, autoTools = false, origin?: ConversationOrigin, workspace?: ConversationWorkspace, defaults?: Project['defaults']) {
     return this.db.transaction(() => {
       if (requestKey !== undefined) { const prior = this.created(requestKey, emptyTools); if (prior) return prior; }
       validateTools(tools);
-      const c = this.save({ id: randomUUID(), ...(origin ? { origin } : {}), title: defaultTitle, pinned: false, archived: false, draft: '', attachments: [], autoTools, settings: { providerId, model: '', thinking: '', tools: structuredClone(tools) }, context: null, active: null, messages: [], operations: [], deliveries: [], revision: 0 });
+      if (workspace?.projectId) {
+        const project = this.project(workspace.projectId);
+        if (project.archived || !sameWorkspace(project.binding, workspace)) throw Error('项目不可用');
+      }
+      const c = this.save({ id: randomUUID(), ...(origin ? { origin } : {}), ...(workspace ? { workspace } : {}), title: defaultTitle, pinned: false, archived: false, draft: '', attachments: [], autoTools, settings: { providerId, model: defaults?.model ?? '', thinking: defaults?.thinking ?? '', tools: structuredClone(tools) }, context: null, active: null, messages: [], operations: [], deliveries: [], revision: 0 });
       if (requestKey !== undefined) this.db.query('INSERT INTO create_requests VALUES (?,?,?)').run(requestKey, Number(emptyTools), c.id);
       return c;
     }).immediate();
@@ -179,7 +234,7 @@ export class Store {
       return { deleted: id };
     }).immediate();
   }
-  private storeImage(args: ChannelImage, id = randomUUID()) {
+  private storeImage(args: ChannelImage, id: string = randomUUID()) {
     const types: any = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp' };
     if (!types[args.mime]) throw Error('仅支持 PNG、JPEG、GIF、WebP；PDF 不支持自动解析');
     const bytes = Buffer.from(args.base64, 'base64');
@@ -223,7 +278,7 @@ export class Store {
     }
   }
   private async perform(id: string, key: string, kind: string, input: any,
-    providers?: Awaited<ReturnType<Call>>, catalog?: any[], channelImages?: ChannelImage[]): Promise<ReturnType<Store['get']>> {
+    providers?: Awaited<ReturnType<Call>>, catalog?: any[], channelImages?: ChannelImage[], environment?: ProviderEnvironment): Promise<ReturnType<Store['get']>> {
     let c = this.get(id);
     if (!key || key.length > 128) throw Error('需要稳定调用 key');
     const prior = c.operations.find((o: any) => o.key === key);
@@ -261,11 +316,21 @@ export class Store {
         if (!providerId) throw Error('请先选择可用的对话提供方');
         const [available, tools] = await Promise.all([this.call('agent.providers', { id: providerId }),
           autoTools ? discoverTools(this.call) : undefined]);
-        return this.perform(id, key, kind, input, available, tools, channelImages);
+        const provider = available.items.find((entry: any) => entry.id === providerId);
+        if (c.workspace && !provider?.available) throw Error(`执行节点 ${c.workspace.hostName} 当前不可用`);
+        const environment = c.workspace ? await inspectEnvironment(this.call, provider) : undefined;
+        return this.perform(id, key, kind, input, available, tools, channelImages, environment);
       }
       if (catalog && autoTools) sending.settings = {...sending.settings, tools:defaultTools(catalog)};
       const p = providers.items.find((p: any) => p.id === sending.settings.providerId);
-      if (!p?.available || !p.capabilities.conversation) throw Error('请先选择可用的对话提供方');
+      if (!p?.available || !p.capabilities.conversation) {
+        const previousId = sending.settings.providerId;
+        if (previousId.startsWith('remote-') && (p ? !p.inspections?.some((entry: any) => entry.query === 'environment') : !previousId.endsWith('-pi'))) {
+          throw Error(`远端提供方 ${previousId} 不可用，请在新会话选择对应主机的 Pi 提供方（${previousId}-pi）`);
+        }
+        throw Error('请先选择可用的对话提供方');
+      }
+      if (c.workspace && !sameHost(c.workspace, environment)) throw Error('所选提供方不在此对话绑定的执行节点上');
       if (c.context && (c.context.providerId !== p.id || c.context.hash !== p.hash || c.context.revision !== p.revision)) {
         throw Error(channelImages ? '提供方或版本已改变，请发送 /new 开始新会话。' : '提供方或版本已改变，请新建会话');
       }
@@ -281,7 +346,7 @@ export class Store {
         }
         snapshot.attachments = sending.attachments = attachments;
       }
-      args = { providerId: p.id, ...(c.context ? { contextId: c.context.contextId } : {}), prompt: (sending.draft.trim() || '请查看附图') + (channelImages && input.quote ? `\n\n引用消息（仅作为参考）：\n${input.quote}` : ''), content: sending.attachments.map((a: any) => a.ref), lane: 'foreground', tools: delegatedTools(sending.settings), confirmationTimeoutSeconds: sending.settings.confirmationTimeoutSeconds, providerOptions: { ...(sending.settings.model ? { model: sending.settings.model } : {}), ...(sending.settings.thinking ? { thinking: sending.settings.thinking } : {}) }, kind: 'conversation' };
+      args = { providerId: p.id, ...(c.workspace?.locality === 'local' ? { cwd: c.workspace.path } : {}), ...(c.context ? { contextId: c.context.contextId } : {}), prompt: (sending.draft.trim() || '请查看附图') + (channelImages && input.quote ? `\n\n引用消息（仅作为参考）：\n${input.quote}` : ''), content: sending.attachments.map((a: any) => a.ref), lane: 'foreground', tools: delegatedTools(sending.settings), confirmationTimeoutSeconds: sending.settings.confirmationTimeoutSeconds, providerOptions: { ...(c.workspace?.locality === 'remote' ? { remoteCwd: c.workspace.path } : {}), ...(sending.settings.model ? { model: sending.settings.model } : {}), ...(sending.settings.thinking ? { thinking: sending.settings.thinking } : {}) }, kind: 'conversation' };
       c.active = { key, status: '正在提交', providerId: p.id, hash: p.hash, revision: p.revision, settings: structuredClone(sending.settings), cursor: '', seen: [], events: [], interactions: [], transcript: [], baseline: c.context?.transcript ?? [] };
     } else if (kind === 'stop') {
       target = 'agent.stop'; args = { runId: c.active.runId };

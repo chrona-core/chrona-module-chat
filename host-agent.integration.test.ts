@@ -19,7 +19,7 @@ import { testDb } from "../Chrona/packages/kernel/src/__testing__/test-db";
 import type { StewardPorts } from "../Chrona/packages/kernel/src/ports";
 import "../Chrona/packages/kernel/src/modules/module-effects";
 import { registerSystemModules } from "../Chrona/packages/kernel/src/system/system-modules";
-import { installTestModuleVersion } from "../Chrona/packages/kernel/src/__testing__/module-release-test-fixture";
+import { installTestModuleVersion, testReleasePackages } from "../Chrona/packages/kernel/src/__testing__/module-release-test-fixture";
 
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => { for (const close of cleanups.splice(0).reverse()) await close(); }, 30000);
@@ -28,7 +28,8 @@ const string = { type: "string" };
 const declaration: AgentProviderRegistration = {
   id: "offline", name: "Offline backend", protocolVersion: 1,
   capabilities: { conversation: true, completion: true, native: true, images: false, interactions: false, resume: true },
-  endpoints: { health: "health", start: "start", status: "status", inject: "inject", abort: "abort", release: "release", native: "native", complete: "complete", transcript: "transcript" },
+  endpoints: { health: "health", start: "start", status: "status", inject: "inject", abort: "abort", release: "release", native: "native", complete: "complete", transcript: "transcript", inspect: "inspect" },
+  inspections: [{ query: 'environment', scope: 'provider', version: 1 }],
 };
 async function fixture(nativeAuthor = false) {
   registerSystemModules();
@@ -43,6 +44,9 @@ async function fixture(nativeAuthor = false) {
     const { id: name, args } = event.trigger;
     requests.push({ name, args });
     if (name === "health") return { result: { name: "offline", supportsRunModel: true, complete: true, available: true, sandboxed: false, error: null } };
+    if (name === 'inspect') return { result: { query: 'environment', version: 1, data: { locality: 'local', hostId: 'local', hostName: 'Fixture',
+      driver: 'pi', driverLabel: 'Pi', platform: process.platform, homeDir: dataDir, defaultCwd: dataDir,
+      directoryPolicy: { mode: 'unrestricted', allowedRoots: [] } } } };
     if (name === "native") {
       if (nativeFails) throw new CallError("unknown", "Backend operation response lost");
       return { result: { response: { operationId: args.operationId, request: args.request, apiKey: "hidden-value" } } };
@@ -54,14 +58,15 @@ async function fixture(nativeAuthor = false) {
     return { result: {} };
   });
   const native = nativeAuthor ? createScriptSandbox({ dataDir }) : undefined;
-  const ports: StewardPorts = { db, dataDir, publicUrl: null, now: () => new Date(), sandbox: { available: true, isolated: false,
+  const ports: StewardPorts = { db, dataDir, publicUrl: null, now: () => new Date(),
+    ...(nativeAuthor ? { packages: testReleasePackages(import.meta.dir, { author: join(dirname(import.meta.dir), 'chrona-module-author') }) } : {}), sandbox: { available: true, isolated: false,
     startModule: input => native && input.identity?.name === "author" ? native.startModule(input) : peer.startModule(input),
   } };
   cleanups.push(async () => { await moduleSupervisor(ports).stop(); await db.$disconnect(); await rm(dataDir, { recursive: true, force: true }); await rm(dirname(databases.find(row => row.name === "main")!.file), { recursive: true, force: true }); });
   const startProperties = Object.fromEntries(["operationId", "runId", "token", "lane", "cwd", "sessionDir", "prompt", "systemPrompt", "resources", "callbacks", "model", "configurationRevision"].map(key => [key, string]));
   Object.assign(startProperties, { sessionId: { type: ["string", "null"] }, deadline: { type: ["string", "null"] }, providerOptions: object, searchTools: { type: "boolean" }, execution: object, executionBudget: object, images: { type: "array", items: object }, extraTools: { type: "array", items: string }, hostPaths: { type: "array", items: string }, content: { type: "array", items: object } });
   const backend = await db.module.create({ data: { workspaceId, name: "test-backend", status: "active", activeHash: "backend-v1" } });
-  const manifest = moduleManifestSchema.parse({ name: backend.name, entry: "index.ts", tests: ["test.ts"], effects: [], keepAlive: true, uses: ["agent.register", "runtime-callback.event"], tools: Object.values(declaration.endpoints).map(name => ({ name, description: name, visibility: ["kernel"], parameters: { type: "object", properties: name === "health" ? {} : name === "start" ? startProperties : name === "native" ? { operationId: string, request: object } : name === "transcript" ? { sessionDir: string, limit: { type: "number" } } : name === "complete" ? { commandKey: string, prompt: string, system: string, model: string, thinking: string, configurationRevision: string, maxOutputTokens: { type: "number" }, timeoutMs: { type: "number" } } : { operationId: string, message: string } }, output: {} })).concat([{ name: "configure", description: "Provider configuration", visibility: ["owner"], parameters: { type: "object", properties: {} }, output: {} }]) });
+  const manifest = moduleManifestSchema.parse({ name: backend.name, entry: "index.ts", tests: ["test.ts"], effects: [], keepAlive: true, uses: ["agent.register", "runtime-callback.event"], tools: Object.values(declaration.endpoints).map(name => ({ name, description: name, visibility: ["kernel"], ...(name === 'inspect' ? { readOnly: true } : {}), parameters: { type: "object", properties: name === 'inspect' ? { query: string, version: { type: 'number' }, args: object, operationId: string, configurationRevision: string } : name === "health" ? {} : name === "start" ? startProperties : name === "native" ? { operationId: string, request: object } : name === "transcript" ? { sessionDir: string, limit: { type: "number" } } : name === "complete" ? { commandKey: string, prompt: string, system: string, model: string, thinking: string, configurationRevision: string, maxOutputTokens: { type: "number" }, timeoutMs: { type: "number" } } : { operationId: string, message: string } }, output: {} })).concat([{ name: "configure", description: "Provider configuration", visibility: ["owner"], parameters: { type: "object", properties: {} }, output: {} }]) });
   backend.activeHash = await installTestModuleVersion(ports, backend, manifest);
   const backendCaller = { kind: "module" as const, module: backend.name, moduleId: backend.id, hash: backend.activeHash! };
   async function installCaller(name: string, scopes: string[] = [], uses: string[] = []) {
@@ -85,6 +90,28 @@ async function fixture(nativeAuthor = false) {
 
 
 import { Store } from "./state";
+
+test('a Chat local project launch reaches kernel admission with its selected cwd and model', async () => {
+  const f = await fixture();
+  await registerAgentProvider(f.ports, f.workspaceId, f.backendCaller, declaration);
+  const caller = await f.installCaller('chat', [], ['agent.providers', 'agent.inspect']);
+  const origin = { ...kernelOrigin(f.workspaceId), caller };
+  const cwd = join(f.dataDir, 'local-project');
+  await mkdir(cwd);
+  const store = new Store(join(f.dataDir, 'project-chat'), join(f.dataDir, 'project-content'),
+    async (target, args, options) => (await callSync(f.ports, origin, target, args, options)).output);
+  try {
+    const project = store.createProject({ locality: 'local', hostId: 'local', hostName: 'Fixture', path: cwd });
+    const defaults = { providerId: 'offline', model: 'fixture/model' };
+    const conversation = store.create('offline', [], undefined, false, false, undefined, { ...project.binding, projectId: project.id }, defaults);
+    store.draft(conversation.id, { draft: 'Local project' }, conversation.revision);
+    const sent = await store.operate(conversation.id, 'local-project-run', 'send', {});
+    if (!sent.active?.runId) throw new Error(sent.operations.at(-1)?.error ?? 'Project run was not admitted');
+    const run = await f.db.run.findUniqueOrThrow({ where: { id: sent.active.runId }, include: { agentProvider: true } });
+    expect(run.cwd).toBe(cwd);
+    expect(run.agentProvider?.providerOptions).toEqual({ model: 'fixture/model' });
+  } finally { store.db.close(); }
+});
 test("real outbound tool declarations require confirmation in the Chat Run catalog", async () => {
   const f = await fixture();
   const caller = await f.installCaller("chat", ["owner:tools"]);

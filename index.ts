@@ -6,10 +6,13 @@ import { receiptWithMembers, submittedReceipts } from './delivery';
 import { readMindUpdates } from './mind-updates';
 import { mindTaskCall } from './mind-tasks';
 import { discoverTools, defaultTools } from './tool-selection';
-import type { Conversation, Delivery, ModuleDirectory, ProviderConfig, ProviderList } from './view-types';
+import { bindDirectory, browseDirectories, inspectEnvironment, offlineEnvironment, sameHost, supports } from './projects';
+import type { Conversation, Delivery, ModuleDirectory, Project, ProviderConfig, ProviderList } from './view-types';
 type InputSchema = { properties?: Record<string, InputSchema | undefined> };
 type ToolArgs = { id: string; requestKey: string; requestId: string; emptyTools?: boolean; observe?: boolean; cached?: boolean; patch: string;
  key: string; kind: string; input: string; confirmed: boolean; revision: number; attachmentId: string; ref: string; pursuitId?: string; type: string; receiptId?: string; runId: string; cursor?: string;
+ projectId?: string; conversationId?: string; providerId?: string; workspace?: { path: string }; path?: string; includeHidden?: boolean;
+ action?: string; name?: string; archiveConversations?: boolean; pinned?: boolean; archived?: boolean; defaults?: Project['defaults'];
  text: string; userReply?: boolean; quote?: string; images?: {name: string; mime: string; base64: string}[] };
 const store=new Store(chrona.paths.data,chrona.paths.content,chrona.call);
 store.version=chrona.self.hash;
@@ -49,6 +52,23 @@ function readModelsPage(value: unknown): {defaultModel:string|null;nextCursor:st
  });
  return {defaultModel,nextCursor,models:items};
 }
+async function providers(call: typeof chrona.call = chrona.call): Promise<ProviderList> {
+ const items: ProviderList['items'] = [];
+ let cursor: string | undefined;
+ do {
+  const page = await call('agent.providers', cursor ? { cursor } : {}) as ProviderList & { nextCursor?: string | null };
+  items.push(...page.items);
+  cursor = page.nextCursor ?? undefined;
+ } while (cursor);
+ return { items };
+}
+async function getProvider(id: string | undefined) {
+ if (!id) throw new ModelError('invalid', '请选择目录所在节点的提供方');
+ const result = await chrona.call('agent.providers', { id }) as ProviderList;
+ const provider = result.items.find(item => item.id === id);
+ if (!provider) throw new ModelError('not_found', '提供方不存在');
+ return provider;
+}
 async function catalog(callId?:string){
  const started=performance.now(),startedAt=new Date().toISOString();
  const spans:{target:string;startMs:number;durationMs:number}[]=[];
@@ -58,12 +78,19 @@ async function catalog(callId?:string){
   finally{spans.push({target:typeof target==='string'?target:`${target.moduleId}.${target.tool}`,startMs:start-started,durationMs:performance.now()-start});}
  };
  try{
- const [providers,tools]=await Promise.all([call('agent.providers',{}) as Promise<ProviderList>,discoverTools(call, true)]);
+ const [registered,tools]=await Promise.all([providers(call),discoverTools(call, true)]);
  const configs:Record<string,ProviderConfig>={};
- await Promise.all(providers.items.map(async p=>{
+ await Promise.all(registered.items.map(async p=>{
   const cfg:ProviderConfig={models:[],defaultModel:null,warning:''};configs[p.id]=cfg;
   const warnings:string[]=[];
   await Promise.all([(async()=>{
+  if (!supports(p, 'environment')) return;
+  cfg.environment = offlineEnvironment(p);
+  cfg.offline = !p.available;
+  if (!p.available) { cfg.offlineReason = '执行节点或驱动当前不可用'; return; }
+  try { cfg.environment = await inspectEnvironment(call, p); }
+  catch (error) { cfg.offlineReason = String((error as Error).message); cfg.offline = true; }
+  })(),(async()=>{
   if(p.configuration){
    try{const target={moduleId:p.moduleId,tool:p.configuration.tool};const contract=await call('modules.tools',{target});const schema=(contract as {inputSchema?:InputSchema}).inputSchema;
     // This is a read-only view of the discovered configuration contract.
@@ -100,7 +127,7 @@ async function catalog(callId?:string){
   }
   })()]);cfg.warning=warnings.filter(Boolean).join('；');
  }));
- return {providers:providers.items,tools,configs};
+ return {providers:registered.items,tools,configs,projects:store.projects()};
  }finally{console.error(JSON.stringify({component:'chat',event:'catalog_timing',callId,startedAt,durationMs:performance.now()-started,spans}));}
 }
 async function deliveries(c:Conversation){
@@ -140,12 +167,60 @@ on('tool',async event=>{
    case 'list':result={items:store.list()};break;
    case 'default-provider': return { result: { provider: await configuredProvider() ?? null } };
    case 'task-view':case 'task-control':result=await mindTaskCall((target,args)=>chrona.call(target,args),chrona.dependencies,event.caller,event.id,a);break;
+   case 'browse-directories':
+    if (event.call?.executionRunId) throw new ModelError('forbidden', '目录浏览需要用户操作');
+    result = await browseDirectories(chrona.call, await getProvider(a.providerId), a.path, a.includeHidden); break;
+   case 'project': {
+    if (event.call?.executionRunId) throw new ModelError('forbidden', '项目设置需要用户操作');
+    if (a.action === 'list') result = { items: store.projects() };
+    else if (a.action === 'create') {
+     const binding = a.conversationId ? store.get(a.conversationId).workspace : await bindDirectory(chrona.call, await getProvider(a.providerId), a.path!);
+     if (!binding || (a.name !== undefined && a.name.length > 120)) throw new ModelError('invalid', '项目目录或名称无效');
+     const { locality, hostId, hostName, path } = binding;
+     result = store.createProject({ locality, hostId, hostName, path }, a.name);
+    } else if (a.action === 'update') {
+     const project = store.project(a.id);
+     if (a.defaults?.providerId && a.defaults.providerId !== project.defaults?.providerId) {
+      const environment = await inspectEnvironment(chrona.call, await getProvider(a.defaults.providerId));
+      if (!sameHost(project.binding, environment)) throw new ModelError('invalid', '默认提供方必须属于项目节点');
+     }
+     if (a.defaults?.tools && (a.defaults.tools.length > 200 || new Set(a.defaults.tools).size !== a.defaults.tools.length || a.defaults.tools.some(tool => !/^[\w-]+\.[\w-]+$/.test(tool)))) {
+      throw new ModelError('invalid', '默认工具列表无效');
+     }
+     if (a.name !== undefined && (!a.name.trim() || a.name.length > 120)) throw new ModelError('invalid', '项目名称须为 1 至 120 字符');
+     result = store.updateProject(a.id, { ...(a.name !== undefined ? { name: a.name.trim() } : {}),
+      ...(a.pinned !== undefined ? { pinned: a.pinned } : {}), ...(a.archived !== undefined ? { archived: a.archived } : {}),
+      ...(a.defaults !== undefined ? { defaults: a.defaults } : {}) });
+    } else if (a.action === 'remove' && a.confirmed) result = store.removeProject(a.id, a.archiveConversations);
+    else throw new ModelError('invalid', '项目操作无效或尚未确认');
+    break;
+   }
    case 'create': {
     result = store.created(a.requestKey, a.emptyTools === true);
     if (result) break;
-    const provider = await newConversationProvider();
+    if ((a.projectId || a.workspace) && event.call?.executionRunId) throw new ModelError('forbidden', '工作目录需要用户选择');
+    if (a.projectId && a.workspace) throw new ModelError('invalid', '请选择项目或临时目录');
+    const project = a.projectId ? store.project(a.projectId) : undefined;
+    const selected = a.providerId || project?.defaults?.providerId;
+    const binding = project?.binding ?? (a.workspace ? await bindDirectory(chrona.call, await getProvider(selected), a.workspace.path) : undefined);
+    let provider = selected ?? '';
+    if (project && !provider) {
+     const { items } = await providers();
+     const matching = await Promise.all(items.filter(item => item.available && item.capabilities.conversation && supports(item, 'environment')).map(async item => {
+      try { return sameHost(project.binding, await inspectEnvironment(chrona.call, item)) ? item.id : ''; }
+      catch { return ''; }
+     }));
+     provider = matching.find(Boolean) ?? '';
+    } else if (!binding && !provider) provider = await newConversationProvider();
+    if (project && provider && provider !== project.defaults?.providerId && !sameHost(project.binding, await inspectEnvironment(chrona.call, await getProvider(provider)))) {
+     throw new ModelError('invalid', '提供方必须属于项目节点');
+    }
     const catalog = a.emptyTools ? [] : await discoverTools(chrona.call);
-    result = store.create(provider, defaultTools(catalog), a.requestKey, a.emptyTools === true, a.emptyTools !== true);
+    const preferred = project?.defaults?.tools;
+    const tools = preferred && !a.emptyTools ? defaultTools(catalog.filter(tool => preferred.includes(`${tool.module}.${tool.name}`))) : defaultTools(catalog);
+    const defaults = project?.defaults?.providerId && project.defaults.providerId !== provider ? undefined : project?.defaults;
+    result = store.create(provider, tools, a.requestKey, a.emptyTools === true, !a.emptyTools && !preferred, undefined,
+     binding ? { ...binding, projectId: project?.id ?? null } : undefined, defaults);
     break;
    }
    case 'channel-origin': {
@@ -224,7 +299,6 @@ on('tool',async event=>{
     if (!ref) throw new ModelError('invalid', '无效的对话附件引用');
     return { result: store.image(ref[1]!, ref[2]!) };
    }
-   case 'image':result=store.image(a.id,a.attachmentId);break;
    case 'execute': {
     if (['answer', 'revoke-tool-allowances', 'send'].includes(a.kind) && event.call?.executionRunId) {
      throw new ModelError('forbidden', '会话确认和撤销需要用户决定');
@@ -259,7 +333,7 @@ on('tool',async event=>{
 on('activated',async()=>{
  // The approved integration observes future sent facts by default; any explicit scope choice wins.
  const learning=store.observations.scopeTool();if(learning.revision===0&&!learning.enabled)store.observations.scopeTool({expectedRevision:0,enabled:true});
- await chrona.call(dep('web','page-set'),{id:'main',title:'Chat',layout:'workspace',icon:'message-square',description:'Start a conversation or continue ongoing work.',content:{tool:'attachment-content'},javascript:readFileSync(join(chrona.paths.module,'dist/ui.js'),'utf8'),css:readFileSync(join(chrona.paths.module,'dist/ui.css'),'utf8'),tools:['catalog','list','create','read','transcript-page','draft','edit','delete','upload','detach','execute','native','delivery','new-context','observation-scope','task-view','task-control']});
+ await chrona.call(dep('web','page-set'),{id:'main',title:'Chat',layout:'workspace',icon:'message-square',description:'Start a conversation or continue ongoing work.',content:{tool:'attachment-content'},javascript:readFileSync(join(chrona.paths.module,'dist/ui.js'),'utf8'),css:readFileSync(join(chrona.paths.module,'dist/ui.css'),'utf8'),tools:['catalog','list','project','browse-directories','create','read','transcript-page','draft','edit','delete','upload','detach','execute','native','delivery','new-context','observation-scope','task-view','task-control']});
 });
 
 // Observe existing runs independently of the browser and keep partial text in memory.

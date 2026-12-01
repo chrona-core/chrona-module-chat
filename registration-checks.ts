@@ -10,7 +10,8 @@ export async function runRegistrationChecks() {
     assert.equal(page.layout,'workspace');
     assert.equal(typeof page.javascript,'string');
     assert.ok('moduleId' in page && 'hash' in page && 'revision' in page);
-    assert.ok('tools' in page && Array.isArray(page.tools) && page.tools.includes('transcript-page'));
+    assert.ok('tools' in page && Array.isArray(page.tools));
+    for (const tool of ['transcript-page', 'browse-directories', 'project']) assert.ok(page.tools.includes(tool));
     return { page:'main', layout:'workspace' };
   } finally { await h.close(); }
 }

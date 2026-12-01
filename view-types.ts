@@ -1,3 +1,13 @@
+export type ProjectBinding = { hostName: string; path: string } & (
+  { locality: 'local'; hostId: 'local' } | { locality: 'remote'; hostId: string }
+);
+export type ConversationWorkspace = ProjectBinding & { projectId: string | null };
+export type Project = { id: string; name: string; binding: ProjectBinding; pinned?: boolean; archived?: boolean;
+  defaults?: { providerId?: string; model?: string; thinking?: string | null; tools?: string[] }; createdAt: string; updatedAt: string };
+export type ProviderEnvironment = { locality: 'local' | 'remote'; hostId: string; hostName: string; driver: string; driverLabel: string;
+  platform: string; homeDir: string | null; defaultCwd: string; directoryPolicy: { mode: 'unrestricted' | 'restricted'; allowedRoots: string[] } };
+export type DirectoryListing = { currentPath: string; parentPath: string | null; roots: { label: string; path: string }[];
+  entries: { name: string; path: string; isGitRepo?: boolean }[]; truncated: boolean };
 export type ToolTarget = string | { moduleId: string; tool: string };
 export type ProviderList = { items: {
   id: string; name: string; moduleId: string; configuration?: { tool: string };
@@ -7,6 +17,7 @@ export type ProviderList = { items: {
 export type ProviderConfig = {
   models: { value: string; label: string; effort: { options: string[]; default: string | null } | null }[];
   defaultModel: string | null; warning: string; view?: unknown;
+  environment?: ProviderEnvironment; offline?: boolean; offlineReason?: string;
 };
 export type Tool = {
   target: ToolTarget; module: string; name: string; label?: string; description: string;
@@ -14,7 +25,7 @@ export type Tool = {
   inputSchema?: { properties?: Record<string, unknown> };
 };
 export type Catalog = {
-  providers: ProviderList['items']; configs: Record<string, ProviderConfig>; tools: Tool[];
+  providers: ProviderList['items']; configs: Record<string, ProviderConfig>; tools: Tool[]; projects?: Project[];
 };
 export type Attachment = { id: string; name: string };
 export type Run = {
@@ -46,6 +57,7 @@ export type Delivery = {
 export type Conversation = {
   id: string; title: string; pinned: boolean; archived: boolean; draft: string; revision: number;
   origin?: { moduleId: string; name: string };
+  workspace?: ConversationWorkspace | null;
   autoTools?: boolean; updatedAt?: string; attachments: Attachment[]; active: Run | null; operations: Operation[];
   settings: { providerId: string; model: string; thinking: string; tools: ToolTarget[]; confirmTools?: Record<string, string[] | false>; confirmationTimeoutSeconds?: number };
   messages: { id: string; role: string; text: string; attachments?: Attachment[]; run?: Run }[];
@@ -53,7 +65,7 @@ export type Conversation = {
   deliveries: Delivery[]; mindContextStatus?: string;
   mindUpdates?: { status: string; goal: string; waitReason?: string; nextStep?: string }[];
 };
-export type ConversationSummary = Pick<Conversation, 'id' | 'title' | 'pinned' | 'archived' | 'origin'>;
+export type ConversationSummary = Pick<Conversation, 'id' | 'title' | 'pinned' | 'archived' | 'origin' | 'workspace'>;
 export type ObservationScope = {
   revision: number; enabled: boolean; conversation?: { id: string; excluded: boolean; private: boolean };
 };

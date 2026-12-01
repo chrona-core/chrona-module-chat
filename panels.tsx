@@ -83,8 +83,10 @@ export function ModelPicker({ catalog, providerId, model, busy, choose }: {
     const config = catalog.configs[provider.id];
     const models = config?.models.length ? config.models : [{ value: '', label: t('提供方默认'), effort: null }];
     const items = models.map(item => ({ providerId: provider.id, model: item.value, thinking: item.effort?.default ?? '',
-      available: provider.available, label: item.label, value: `${provider.id}/${item.value}` }));
-    return { id: provider.id, label: provider.name, warning: config?.warning, items };
+      available: provider.available && !config?.offline, label: item.label, value: `${provider.id}/${item.value}` }));
+    const environment = config?.environment;
+    return { id: provider.id, label: environment?.locality === 'local' ? `${t('本机')} · ${environment.driverLabel}` : provider.name,
+      warning: config?.offlineReason ?? config?.warning, items };
   });
   const selected = groups.flatMap(group => group.items).find(item => item.providerId === providerId && item.model === (model || catalog.configs[providerId]?.defaultModel || '')) ?? null;
   return <Combobox.Root<ModelOption> inline open items={groups} value={selected} inputValue={search} onInputValueChange={setSearch}
