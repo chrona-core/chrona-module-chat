@@ -1,0 +1,306 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import { useIdempotentMutation, useLocation, useModuleEvent, useModuleHost, useModuleQuery } from '@chrona/web-ui';
+import { useTranslation } from '../locale';
+import { parseChatFileLink } from '../file-links';
+import { sameHost } from '../projects';
+import type { Attachment, Catalog, Conversation, ConversationSummary, Project, ProjectBinding } from '../view-types';
+import { providerTelemetry } from './provider-telemetry';
+import { useDraftStorage } from './use-draft-storage';
+
+type Api = <T = Conversation>(tool: string, args?: Record<string, unknown>) => Promise<T>;
+type Settings = Conversation['settings'];
+type Command = { id: string; key: string; kind: string; input: Record<string, unknown> };
+type Preview = Conversation['messages'][number] & { conversationId?: string };
+const settled = (status?: string) => status === 'succeeded' || status === 'rejected' || status === 'failed';
+const emptyArgs = {};
+
+export function useChatSession({ onSelect, closePanel, chooseModel }: {
+  onSelect(target: string): void; closePanel(): void; chooseModel(): void;
+}) {
+  const t = useTranslation();
+  const host = useModuleHost();
+  const query = useQueryClient();
+  const base = ['chrona-module', host.moduleId, host.hash];
+  const id = new URL(useLocation(), location.origin).searchParams.get('conversation') ?? '';
+  const [newModel, setNewModel] = useState<Pick<Settings, 'providerId' | 'model' | 'thinking'>>();
+  const [newWorkspace, setNewWorkspace] = useState<{ projectId?: string; binding: ProjectBinding; providerId?: string }>();
+  const [previews, setPreviews] = useState<Preview[]>([]);
+  const [pending, setPending] = useState<Record<string, boolean>>({});
+  const [error, setError] = useState('');
+  const locks = useRef(new Set<string>());
+  const creating = useRef<Promise<Conversation> | undefined>(undefined);
+  const selection = useRef(id);
+  const makeRead = (target: string) => ({ id: target, cached: true });
+  const list = useModuleQuery<{ items: ConversationSummary[] }>('list', emptyArgs, { refetchOnWindowFocus: false, refetchOnReconnect: false });
+  const catalog = useModuleQuery<Catalog>('catalog', emptyArgs, { staleTime: 60_000 });
+  const read = useModuleQuery<Conversation>('read', makeRead(id), { enabled: !!id, placeholderData: undefined, refetchOnWindowFocus: false, refetchOnReconnect: false });
+  const conversation = read.data;
+  const active = conversation?.active;
+  const { draft, editDraft, deleteDraft, storedDraft } = useDraftStorage(id, conversation?.draft);
+  const sendScope = `send:${id}`;
+  const workspace = conversation?.workspace ?? (!id ? newWorkspace?.binding : undefined);
+  const projects = catalog.data?.projects ?? [];
+  const eligible = catalog.data?.providers.filter(provider => !workspace || sameHost(workspace, catalog.data?.configs[provider.id]?.environment)) ?? [];
+  const available = eligible.filter(provider => provider.available && provider.capabilities.conversation && !catalog.data?.configs[provider.id]?.offline);
+  const activeProvider = newModel?.providerId ?? newWorkspace?.providerId ?? (available.length === 1 ? available[0]?.id : undefined);
+  const providerId = conversation?.settings.providerId ?? activeProvider ?? '';
+  const model = conversation?.settings.model ?? newModel?.model ?? '';
+  const providerConfig = catalog.data?.configs[providerId];
+  const openFileLink = (href: string, runProviderId?: string) => {
+    const boundProvider = runProviderId || (workspace && eligible.length === 1 ? eligible[0]?.id : undefined);
+    const baseDir = workspace?.path ?? (boundProvider ? catalog.data?.configs[boundProvider]?.environment?.defaultCwd : undefined);
+    const file = parseChatFileLink(href, baseDir);
+    if (!file || !host.openModal) return false;
+    host.openModal({ module: 'file-viewer', id: 'preview', title: file.name, fallbackCopyText: file.path,
+      props: { ...file, providerId: boundProvider, baseDir } });
+    return true;
+  };
+  const remoteOffline = workspace?.locality === 'remote' && (catalog.isError || !!catalog.data && (providerId ? !available.some(provider => provider.id === providerId) : !available.length));
+  const modelLabel = providerConfig?.models.find(item => item.value === (model || providerConfig.defaultModel))?.label;
+  const api = useCallback<Api>(async <T,>(tool: string, args?: Record<string, unknown>) => host.call<T>(tool, args), [host]);
+  const invalidate = (target: string) => {
+    void query.invalidateQueries({ queryKey: [...base, 'list'] });
+    void query.invalidateQueries({ queryKey: [...base, 'read', makeRead(target)] });
+  };
+  useModuleEvent('conversation.updated', event => {
+    const payload = event.payload as { id?: string } | undefined;
+    const target = payload?.id;
+    if (typeof target !== 'string') return;
+    const filter = { queryKey: [...base, 'read', makeRead(target)], exact: true };
+    void query.cancelQueries(filter).then(() => invalidate(target));
+  });
+  function cache(row: Conversation) {
+    query.setQueryData<Conversation>([...base, 'read', makeRead(row.id)], previous => {
+      if (previous && (previous.revision > row.revision || previous.revision === row.revision && (previous.updatedAt ?? '') > (row.updatedAt ?? ''))) return previous;
+      return row;
+    });
+    invalidate(row.id);
+  }
+  const execute = useIdempotentMutation<Conversation>('execute', {
+    requestKeyField: 'key', retry: false,
+    isSettled(value, args) { return settled(value.operations.find(op => op.key === args.key)?.status); },
+    onSuccess(value) { cache(value); },
+  });
+  const create = useIdempotentMutation<Conversation>('create', { requestKeyField: 'requestKey', retry: false });
+  const unresolvedCreation = create.pendingReceipts[0]?.args;
+  function select(target = '') {
+    selection.current = target;
+    if (!target) { setNewWorkspace(undefined); setNewModel(undefined); }
+    const url = new URL(location.href);
+    if (target) url.searchParams.set('conversation', target);
+    else url.searchParams.delete('conversation');
+    url.searchParams.delete('new');
+    host.navigate(url.pathname + url.search, target === id || !id && !!target);
+    onSelect(target);
+    setError('');
+  }
+  async function action(scope: string, fn: () => Promise<void>) {
+    if (locks.current.has(scope)) return;
+    locks.current.add(scope);
+    setPending(prev => ({ ...prev, [scope]: true }));
+    setError('');
+    try { await fn(); }
+    catch (failure) {
+      console.error(JSON.stringify({ component: 'chat', event: 'page_action_failed', scope, error: String(failure) }));
+      setError(failure instanceof Error ? failure.message : String(failure));
+    } finally {
+      locks.current.delete(scope);
+      setPending(prev => ({ ...prev, [scope]: false }));
+    }
+  }
+  async function ensureConversation() {
+    if (conversation) return conversation;
+    if (id) throw new Error(t('正在读取对话…'));
+    if (!creating.current) {
+      const original = unresolvedCreation ?? { ...(activeProvider ? { providerId: activeProvider } : {}),
+        ...(newWorkspace?.projectId ? { projectId: newWorkspace.projectId } : newWorkspace ? { workspace: { path: newWorkspace.binding.path } } : {}) };
+      creating.current = create.mutateAsync(original).then(row => {
+        cache(row);
+        if (!selection.current) select(row.id);
+        return row;
+      }).finally(() => { creating.current = undefined; });
+    }
+    return creating.current;
+  }
+  async function saveSettings(target: Conversation, settings: Settings, manualTools = false) {
+    const updated = await api('draft', { id: target.id, revision: target.revision, patch: JSON.stringify({ settings, ...(manualTools ? { autoTools: false } : {}) }) });
+    cache(updated);
+    return updated;
+  }
+  function chosenModel(choice: Pick<Settings, 'providerId' | 'model' | 'thinking'>) {
+    if (!conversation && !id) { setNewModel(choice); closePanel(); return; }
+    if (!conversation) return;
+    void action(`settings:${id}`, async () => {
+      await saveSettings(conversation, { ...conversation.settings, ...choice });
+      closePanel();
+    });
+  }
+  function receiptStatus(row: Conversation, key: string) {
+    const operation = row.operations.find(item => item.key === key);
+    if (operation?.status === 'failed' || operation?.status === 'rejected') throw new Error(operation.recoveryNotice ?? operation.error ?? t('失败'));
+    return operation?.status;
+  }
+  const settleDraft = useCallback((command: Command) => {
+    if (command.kind !== 'send' && command.kind !== 'message') return;
+    const text = command.kind === 'send' ? (command.input.snapshot as { draft: string }).draft : command.input.text;
+    if (storedDraft(command.id) === text) editDraft(command.id, '');
+  }, [editDraft]);
+  async function executeCommand(command: Command) {
+    const result = await execute.mutateAsync(command);
+    if (receiptStatus(result, command.key) === 'succeeded') settleDraft(command);
+  }
+  const { pendingReceipts, forget } = execute;
+  useEffect(() => {
+    if (!conversation) return;
+    for (const receipt of pendingReceipts) {
+      if (receipt.args.id !== conversation.id) continue;
+      const op = conversation.operations.find(operation => operation.key === receipt.requestKey);
+      if (!settled(op?.status)) continue;
+      if (op?.status === 'succeeded') settleDraft(receipt.args as Command);
+      forget(receipt.requestKey);
+    }
+  }, [conversation, pendingReceipts, forget, settleDraft]);
+  function control(kind: string, input: Record<string, unknown>, scope: string) {
+    if (!id) return;
+    void action(scope, () => executeCommand({ id, key: crypto.randomUUID(), kind, input }));
+  }
+  const unknown = pendingReceipts.filter(receipt => receipt.args.id === id && !settled(conversation?.operations.find(op => op.key === receipt.requestKey)?.status));
+  for (const operation of conversation?.operations ?? []) {
+    if (!operation.input || operation.key.startsWith('channel:') || !['prepared', 'unknown', 'unconfirmed'].includes(operation.status)) continue;
+    if (unknown.some(receipt => receipt.requestKey === operation.key)) continue;
+    const scope = operation.kind === 'send' || operation.kind === 'message' ? sendScope : operation.kind === 'answer' ? `answer:${operation.input.questionId}` : `${operation.kind === 'revoke-tool-allowances' ? 'revoke' : operation.kind}:${id}`;
+    if (pending[scope] || (scope === sendScope && pending['send:'])) continue;
+    unknown.push({ requestKey: operation.key, tool: 'execute', args: { id, key: operation.key, kind: operation.kind, input: operation.input } });
+  }
+  useEffect(() => {
+    if (selection.current === id) return;
+    selection.current = id;
+    closePanel();
+    setError('');
+  }, [id]);
+  const sendUnknown = unknown.some(receipt => receipt.args.kind === 'send' || receipt.args.kind === 'message');
+  const sendDisabled = remoteOffline || (workspace?.locality === 'remote' && !catalog.data) || (!id && !!unresolvedCreation) || !!pending[sendScope] || !!pending['send:'] || !!pending[`upload:${id}`] || !!pending['upload:'] || sendUnknown || !!(id && !conversation) || (!draft.trim() && (!conversation?.attachments.length || !!active)) || !!(active && (!active.runId || active.ended));
+  function send() {
+    if (sendDisabled) return;
+    if (id && !providerId && !active) { chooseModel(); return; }
+    void action(sendScope, async () => {
+      const key = crypto.randomUUID();
+      setPreviews(prev => [...prev, { id: key, role: 'user', text: draft, attachments: conversation?.attachments, conversationId: id }]);
+      try {
+        let target = await ensureConversation();
+        setPreviews(prev => prev.map(item => item.id === key ? { ...item, conversationId: target.id } : item));
+        if (!id) {
+          editDraft(target.id, draft);
+          if (storedDraft('') === draft) editDraft('', '');
+          if (newModel) target = await saveSettings(target, { ...target.settings, ...newModel });
+        }
+        if (!target.settings.providerId && !target.active) {
+          if (selection.current === target.id) chooseModel();
+          return;
+        }
+        const command = target.active ? { id: target.id, key, kind: 'message', input: { text: draft, runId: target.active.runId } } : {
+          id: target.id, key, kind: 'send', input: { snapshot: { draft, revision: target.revision, attachmentIds: target.attachments.map(file => file.id), settings: target.settings } },
+        };
+        await executeCommand(command);
+      } finally { setPreviews(prev => prev.filter(item => item.id !== key)); }
+    });
+  }
+  function checkCreation() {
+    void action('create', async () => {
+      const row = await ensureConversation();
+      if (draft && !storedDraft(row.id)) editDraft(row.id, draft);
+      if (storedDraft('') === draft) editDraft('', '');
+    });
+  }
+  function upload(files: File[]) {
+    if (!files.length || active || locks.current.has(sendScope) || locks.current.has('send:') || pending[`upload:${id}`] || pending['upload:']) return;
+    void action(`upload:${id}`, async () => {
+      const oversized = files.find(file => file.size > 2 * 1024 * 1024);
+      if (oversized) throw new Error(t('{0} 超过 2 MiB', oversized.name));
+      const target = await ensureConversation();
+      if (!id && draft) {
+        editDraft(target.id, draft);
+        if (storedDraft('') === draft) editDraft('', '');
+      }
+      if (!id && newModel) await saveSettings(target, { ...target.settings, ...newModel });
+      for (const file of files) {
+        const base64 = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result).split(',')[1] ?? '');
+          reader.onerror = () => reject(reader.error);
+          reader.readAsDataURL(file);
+        });
+        cache(await api('upload', { id: target.id, name: file.name, mime: file.type, base64 }));
+      }
+    });
+  }
+  function detach(file: Attachment) {
+    void action(`detach:${file.id}`, async () => cache(await api('detach', { id, attachmentId: file.id })));
+  }
+  function deleteConversation(target: string) {
+    return action('confirmation', async () => {
+      await api('delete', { id: target, confirmed: true });
+      deleteDraft(target);
+      if (selection.current === target) select();
+      invalidate(target);
+      closePanel();
+    });
+  }
+  function resetContext() {
+    return action('confirmation', async () => {
+      cache(await api('edit', { id, patch: JSON.stringify({ newContext: true, confirmed: true }) }));
+      closePanel();
+    });
+  }
+  function edit(row: ConversationSummary, patch: Partial<ConversationSummary>) {
+    return action(`edit:${row.id}`, async () => {
+      const key = [...base, 'list', emptyArgs];
+      await query.cancelQueries({ queryKey: key });
+      const replace = (changes: Partial<ConversationSummary>) => query.setQueryData<{ items: ConversationSummary[] }>(key, previous => previous && ({
+        items: previous.items.map(item => item.id === row.id ? { ...item, ...changes } : item),
+      }));
+      replace(patch);
+      try { cache(await api('edit', { id: row.id, patch: JSON.stringify(patch) })); closePanel(); }
+      catch (failure) { replace(row); throw failure; }
+    });
+  }
+
+  const rows = list.data?.items ?? [];
+  async function changeProject(args: Record<string, unknown>) {
+    const project = await api<Project>('project', args);
+    await catalog.refetch();
+    void query.invalidateQueries({ queryKey: [...base, 'list'] });
+    void query.invalidateQueries({ queryKey: [...base, 'read'] });
+    return project;
+  }
+  function selectProject(project: Project) {
+    select();
+    setNewWorkspace({ projectId: project.id, binding: project.binding, providerId: project.defaults?.providerId });
+    setNewModel(project.defaults?.providerId ? { providerId: project.defaults.providerId, model: project.defaults.model ?? '', thinking: project.defaults.thinking ?? '' } : undefined);
+  }
+  const contentUrl = (file: Attachment, target = id) => host.contentUrl(`chat/${target}/${file.id}`);
+  function editProjectArchive(project: Project) {
+    return action('project', async () => { await changeProject({ action: 'update', id: project.id, archived: !project.archived }); });
+  }
+
+  function checkReceipt(key: string) {
+    const receipt = unknown.find(item => item.requestKey === key);
+    if (!receipt) return;
+    void action(`receipt:${key}`, () => executeCommand(receipt.args as Command));
+  }
+  const localPreviews: Preview[] = [...previews.filter(item => item.conversationId === id)];
+  for (const item of unknown) {
+    const command = item.args as Command;
+    if (localPreviews.some(preview => preview.id === command.key)) continue;
+    if (command.kind === 'send' || command.kind === 'message') {
+      const snapshot = command.input.snapshot as { draft: string; attachmentIds: string[] } | undefined;
+      localPreviews.push({ id: command.key, role: 'user', text: snapshot?.draft ?? String(command.input.text), attachments: conversation?.attachments.filter(file => snapshot?.attachmentIds.includes(file.id)) });
+    }
+  }
+  return { id, list, read, catalog, conversation, active, draft, workspace, projects, eligible, providerId, model,
+    providerConfig, remoteOffline, modelLabel, telemetry: providerTelemetry(conversation), api, action, pending, error, setError,
+    unresolvedCreation, unknown, sendScope, sendDisabled, send, select, edit, editDraft, deleteConversation, resetContext,
+    saveSettings, chosenModel, control, checkReceipt, checkCreation, upload, detach, changeProject, selectProject,
+    setNewWorkspace, setNewModel, contentUrl, openFileLink, editProjectArchive, rows, localPreviews };
+}

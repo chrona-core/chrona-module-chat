@@ -18,16 +18,13 @@
     "agent.recover",
     "agent.write",
     "agent.stop",
-    "agent.native",
     "modules.tools",
     "modules.list",
     "modules.receipt",
     "web.page-set",
     "web.publish",
     "mind.context",
-    "mind.updates",
-    "mind.task-view",
-    "mind.task-control"
+    "mind.updates"
   ],
   "tests": [
     "test.ts"
@@ -75,19 +72,6 @@
       "idempotent": true,
       "parameters": {"type": "object", "properties": {"id": {"type": "string"}, "requestId": {"type": "string"}}, "required": ["id", "requestId"]},
       "output": {"type": "object", "properties": {"json": {"type": "string"}}, "required": ["json"], "additionalProperties": false}
-    },
-    {
-      "name": "default-provider",
-      "description": "读取新对话的默认 Provider",
-      "visibility": ["owner"],
-      "readOnly": true,
-      "parameters": { "type": "object", "properties": {}, "required": [] },
-      "output": {
-        "type": "object",
-        "properties": { "provider": { "anyOf": [{ "type": "string" }, { "type": "null" }] } },
-        "required": ["provider"],
-        "additionalProperties": false
-      }
     },
     {
       "name": "catalog",
@@ -497,49 +481,6 @@
       }
     },
     {
-      "name": "native",
-      "description": "通过已有 Run 只读查询真实 Provider 状态或可用模型",
-      "visibility": [
-        "owner"
-      ],
-      "idempotent": true,
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "key": {
-            "type": "string"
-          },
-          "type": {
-            "type": "string",
-            "enum": [
-              "get_state",
-              "get_available_models"
-            ]
-          }
-        },
-        "required": [
-          "id",
-          "key",
-          "type"
-        ]
-      },
-      "output": {
-        "type": "object",
-        "properties": {
-          "json": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "json"
-        ],
-        "additionalProperties": false
-      }
-    },
-    {
       "name": "delivery",
       "description": "按精确 receiptId 核对交付；模型文本不代表安装激活或验收",
       "visibility": [
@@ -808,70 +749,6 @@
           "json"
         ],
         "additionalProperties": false
-      }
-    },
-    {
-      "name": "task-view",
-      "readOnly": true,
-      "description": "Read the owner’s persistent tasks, or one task and its actual progress/artifacts. User interface only; no Agent execution.",
-      "visibility": [
-        "owner",
-        "modules"
-      ],
-      "idempotent": true,
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "artifactRef": {
-            "type": "string"
-          }
-        },
-        "required": []
-      },
-      "output": {
-        "type": "object",
-        "properties": {
-          "json": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "json"
-        ]
-      }
-    },
-    {
-      "name": "task-control",
-      "description": "Supplement, pause or resume the same persistent task through existing Mind feedback/control. Requires authenticated owner interface and original action key/revisions.",
-      "visibility": [
-        "owner",
-        "modules"
-      ],
-      "idempotent": false,
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "input": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "input"
-        ]
-      },
-      "output": {
-        "type": "object",
-        "properties": {
-          "json": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "json"
-        ]
       }
     }
   ]

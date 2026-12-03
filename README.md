@@ -32,12 +32,13 @@ bun run test
 | 文件 | 职责 |
 | --- | --- |
 | `index.ts`、`module.json` | 应用入口、工具合同与 Web 注册 |
-| `state.ts` | 私有会话存储、操作快照与执行恢复 |
-| `observations.ts`、`mind-updates.ts`、`mind-tasks.ts` | 持久观察事件与学习范围、Mind 更新读取与任务代理 |
+| `engine/` | 私有会话存储、操作快照、执行恢复及渠道回执 |
+| `observations.ts`、`mind-updates.ts` | 持久观察事件与学习范围、Mind 更新读取 |
 | `tool-selection.ts`、`delivery.ts` | 工具发现与选择、交付回执识别 |
-| `chat.tsx` | Web 页面组件、会话导航、输入与命令恢复 |
-| `thread.tsx` | 共享消息组件、工具轨迹、图片与 Agent 提问 |
-| `panels.tsx` | 工具设置、Mind 学习范围、交付回执 |
+| `controller/` | 会话查询、导航、草稿及回执装配 |
+| `ui/workbench.tsx`、`ui/sidebar.tsx`、`ui/composer/` | 工作台、侧栏、输入区及 Provider 状态 |
+| `ui/thread/` | 消息、工具轨迹、图片、Agent 提问及用量 |
+| `ui/dialogs/`、`panels.tsx` | 模型、工具设置、执行记录、Mind 学习范围及交付回执 |
 | `ui.css` | 由宿主按页面版本作用域化的样式 |
 | `test-support/` | 离线注册测试工具与宿主样式夹具 |
 
@@ -49,11 +50,11 @@ bun run test
 
 | 验证 | 入口 | 依赖 |
 | --- | --- | --- |
-| 离线套件 | `bun run test` | 本仓库依赖和 `bun run build` 产出的 Web 制品。覆盖会话状态、Agent 准入、回执恢复、Web 注册、Mind 观察和任务代理。 |
+| 离线套件 | `bun run test` | 本仓库依赖和 `bun run build` 产出的 Web 制品。覆盖会话状态、Agent 准入、回执恢复、Web 注册、Mind 观察、文件链接和 Provider 用量。 |
 | Chrona 应用检查 | `module.json` 声明的 `test.ts` | 由 Chrona 应用检查流程提供 `chrona/testing` SDK 进程测试工具。 |
 | Chrona 内核集成 | `host-agent.integration.test.ts`，运行命令见下方 | 同级 `../Chrona` checkout、已安装的内核依赖、已生成的 Prisma 客户端和临时 SQLite 数据库。使用离线 Provider 替身。 |
 | Chat 与 Mind 组合测试 | `bun test ./integration/chat-mind-updates.bun.test.ts` | 同级 `../chrona-module-mind` checkout 及其依赖。 |
-| 浏览器检查 | `../chrona-web-review/web-v2-redesign/browser-slice-2.ts` | Web 与 Chat 构建产物和 `CHRONA_TEST_CHROME` 指向的 Chromium。 |
+| 浏览器检查 | 在 `../chrona-module-web` 执行 `bun run ./chat-viewport.browser-test.ts` | Web、Chat 和 File Viewer 构建产物，以及 `CHRONA_TEST_CHROME` 指向的 Chromium。 |
 
 内核集成测试会在导入数据库模块时初始化数据库。从本目录运行时指定同级 Chrona checkout 的迁移目录，并隔离数据库和配置。
 
@@ -70,4 +71,4 @@ bun run test
 )
 ```
 
-浏览器检查使用真实 Web 宿主加载已登记的 Chat 页面产物，复用宿主鉴权、SSE 和附件路由。Provider 和外部应用使用离线夹具。旧的 `browser-fixture.ts` 和 `browser-check.js` 面向独立挂载入口，留作旧版验证记录。
+浏览器检查使用真实 Web 宿主加载已登记的 Chat 页面产物，复用宿主鉴权、SSE 和附件路由。Provider 和外部应用使用离线夹具。

@@ -264,5 +264,18 @@
   "通用对话（不绑定目录）": "General chat (no directory)",
   "没有匹配的目录": "No matching folders",
   "执行节点或驱动当前不可用": "The host or driver is currently unavailable",
-  "在此项目新建对话": "Start a chat in this project"
+  "在此项目新建对话": "Start a chat in this project",
+  "渠道": "Channels",
+  "收起会话列表": "Hide conversations",
+  "展开会话列表": "Show conversations",
+  "Enter 发送 · Shift+Enter 换行": "Enter to send · Shift+Enter for newline",
+  "保存设置": "Save settings",
+  "选择「{0}」": "Select “{0}”",
+  "上下文占用": "Context usage",
+  "会话估算": "Conversation estimate",
+  "已知费用": "Known cost",
+  "{0} Token": "{0} tokens",
+  "缓存读取 {0}": "Cache read {0}",
+  "缓存写入 {0}": "Cache write {0}",
+  "本轮估算": "Run estimate"
 }

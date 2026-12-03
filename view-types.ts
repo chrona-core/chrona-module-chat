@@ -28,13 +28,18 @@ export type Catalog = {
   providers: ProviderList['items']; configs: Record<string, ProviderConfig>; tools: Tool[]; projects?: Project[];
 };
 export type Attachment = { id: string; name: string };
+export type ProviderUsage = {
+  scope: 'run' | 'session'; input: number; output: number; cacheRead: number; cacheWrite: number;
+  total: number; cost: number; contextTokens: number | null; contextWindow: number | null;
+};
 export type Run = {
-  runId?: string; ended?: boolean; stopRequested?: boolean; stopConfirmed?: boolean;
+  providerId?: string;
+  contextId?: string; runId?: string; ended?: boolean; stopRequested?: boolean; stopConfirmed?: boolean;
   liveReply?: string | null;
   observedStatus?: string; executionError?: string | null; error?: string; gaps?: { reason?: string; message: string }[];
   transcript?: ({ kind: 'text'; text: string } |
     { kind: 'tool' | 'result'; text?: string; tool?: string; error?: boolean; args?: string; callId?: string })[];
-  events?: { kind: string; payload?: { text?: string } }[];
+  events?: { kind: string; sequence?: number; payload?: { value?: ProviderUsage; text?: string } }[];
   interactions?: { id: string; status: string; source?: 'tool-confirmation'; expiresAt?: string; question: {
     title: string; message: string; method: string; options: string[]; prefill?: string;
   } }[];
@@ -60,12 +65,15 @@ export type Conversation = {
   workspace?: ConversationWorkspace | null;
   autoTools?: boolean; updatedAt?: string; attachments: Attachment[]; active: Run | null; operations: Operation[];
   settings: { providerId: string; model: string; thinking: string; tools: ToolTarget[]; confirmTools?: Record<string, string[] | false>; confirmationTimeoutSeconds?: number };
-  messages: { id: string; role: string; text: string; attachments?: Attachment[]; run?: Run }[];
+  messages: { id: string; role: string; text: string; at?: string; attachments?: Attachment[]; run?: Run }[];
   context?: { providerId: string; contextId?: string } | null;
   deliveries: Delivery[]; mindContextStatus?: string;
   mindUpdates?: { status: string; goal: string; waitReason?: string; nextStep?: string }[];
 };
-export type ConversationSummary = Pick<Conversation, 'id' | 'title' | 'pinned' | 'archived' | 'origin' | 'workspace'>;
+export type ConversationRunState = 'running' | 'waiting' | 'error';
+export type ConversationSummary = Pick<Conversation, 'id' | 'title' | 'pinned' | 'archived' | 'origin' | 'workspace' | 'updatedAt'> & {
+  messageCount?: number; runState?: ConversationRunState;
+};
 export type ObservationScope = {
   revision: number; enabled: boolean; conversation?: { id: string; excluded: boolean; private: boolean };
 };

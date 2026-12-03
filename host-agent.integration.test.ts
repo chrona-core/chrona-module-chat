@@ -89,7 +89,7 @@ async function fixture(nativeAuthor = false) {
 }
 
 
-import { Store } from "./state";
+import { Store } from "./engine/channels";
 
 test('a Chat local project launch reaches kernel admission with its selected cwd and model', async () => {
   const f = await fixture();

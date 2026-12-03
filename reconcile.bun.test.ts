@@ -3,7 +3,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { defaultTools } from './tool-selection';
-import { Store, mergeTranscript } from './state';
+import { Store } from './engine/channels';
+import { mergeTranscript } from './engine/reconciler';
 
 function deferred<T>() {
   let resolve!: (value: T) => void, reject!: (error: Error) => void;

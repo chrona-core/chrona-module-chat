@@ -2,7 +2,8 @@ import { strict as assert } from 'node:assert';
 import { mkdtempSync, rmSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { Store, mergeTranscript } from './state';
+import { Store } from './engine/channels';
+import { mergeTranscript } from './engine/reconciler';
 export async function runStateChecks() {
   let count = 0;
   async function check(name: string, fn: (f: any) => Promise<void>) {
@@ -114,6 +115,17 @@ export async function runStateChecks() {
     assert.deepEqual(run.transcript,[first,second]);
     const longer={...second,text:second.text+' again'};mergeTranscript(run,[first,longer]);
     assert.deepEqual(run.transcript,[first,longer]);assert.equal(run.gaps?.length??0,0);
+  });
+  await check('Store.list derives lightweight runState and omits bulky fields', async f => {
+    await f.store.operate(f.id, 's', 'send', {});
+    let rows = f.store.list();
+    assert.equal(rows[0].runState, 'running');
+    assert.equal('active' in rows[0], false);
+    assert.equal('deliveries' in rows[0], false);
+    const waiting = f.store.get(f.id);
+    waiting.active.interactions = [{ id: 'q1', status: 'pending' }];
+    f.store.save(waiting);
+    assert.equal(f.store.list()[0].runState, 'waiting');
   });
   return count;
 }

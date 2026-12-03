@@ -119,7 +119,7 @@ export function DirectoryPicker({ api, catalog, projectOnly, choose }: {
         setError('');
         const binding = { locality: node.locality, hostId: node.hostId, hostName: node.name, path: listing.currentPath } as ProjectBinding;
         void choose(node.id, binding, save, name.trim()).catch(failure => setError(String(failure instanceof Error ? failure.message : failure))).finally(() => setSaving(false));
-      }}>{t('选择此目录')}</Button>
+      }}>{breadcrumbs.at(-1)?.label ? t('选择「{0}」', breadcrumbs.at(-1)!.label) : t('选择此目录')}</Button>
     </>} />;
 }
 
@@ -128,14 +128,17 @@ export function ProjectSettings({ project, catalog, busy, save }: {
   save(name: string, defaults: NonNullable<Project['defaults']>): void;
 }) {
   const t = useTranslation();
+  const checkboxId = useId();
   const [providerId, setProvider] = useState(project.defaults?.providerId ?? '');
   const [model, setModel] = useState(project.defaults?.model ?? '');
   const [thinking, setThinking] = useState(project.defaults?.thinking ?? '');
   const [tools, setTools] = useState(project.defaults?.tools ?? []);
   const [inherit, setInherit] = useState(project.defaults?.tools === undefined);
+  const [toolSearch, setToolSearch] = useState('');
   const providers = catalog.providers.filter(provider => provider.capabilities.conversation && sameHost(project.binding, catalog.configs[provider.id]?.environment));
   const models = catalog.configs[providerId]?.models ?? [];
   const levels = models.find(item => item.value === model)?.effort?.options ?? [];
+  const filteredTools = catalog.tools.filter(tool => tool.available !== false && `${tool.module} ${tool.name} ${tool.label ?? ''}`.toLowerCase().includes(toolSearch.trim().toLowerCase()));
   return <form className="chat-stack" onSubmit={event => {
     event.preventDefault();
     const name = String(new FormData(event.currentTarget).get('name')).trim();
@@ -146,13 +149,23 @@ export function ProjectSettings({ project, catalog, busy, save }: {
       onChange={value => { setProvider(value); setModel(''); setThinking(''); }} />
     <Select label={t('默认模型')} value={model} options={[{ value: '', label: t('提供方默认') }, ...models]} onChange={value => { setModel(value); setThinking(''); }} />
     <Select label={t('思考强度')} value={thinking} options={[{ value: '', label: t('提供方默认') }, ...levels.map(value => ({ value, label: value }))]} onChange={setThinking} />
-    <label><input type="checkbox" checked={inherit} onChange={event => setInherit(event.target.checked)} /> {t('继承默认工具')}</label>
-    {!inherit && <div className="chat-model-options" role="group" aria-label={t('默认工具')}>
-      {catalog.tools.filter(tool => tool.available !== false).map(tool => {
-        const key = `${tool.module}.${tool.name}`;
-        return <label key={key}><input type="checkbox" checked={tools.includes(key)} onChange={event => setTools(previous => event.target.checked ? [...previous, key] : previous.filter(item => item !== key))} /> {tool.label ?? key}</label>;
-      })}
+    <div className="chat-check">
+      <Checkbox.Root id={`${checkboxId}-inherit`} checked={inherit} onCheckedChange={setInherit}><Checkbox.Indicator><Check size={14} /></Checkbox.Indicator></Checkbox.Root>
+      <label htmlFor={`${checkboxId}-inherit`}>{t('继承默认工具')}</label>
+    </div>
+    {!inherit && <div className="chat-stack">
+      <Input label={t('搜索工具')} placeholder={t('搜索应用或工具')} value={toolSearch} onChange={event => setToolSearch(event.target.value)} />
+      <div className="chat-model-options" role="group" aria-label={t('默认工具')}>
+        {filteredTools.map(tool => {
+          const key = `${tool.module}.${tool.name}`;
+          const itemId = `${checkboxId}-${encodeURIComponent(key)}`;
+          return <div key={key} className="chat-check">
+            <Checkbox.Root id={itemId} checked={tools.includes(key)} onCheckedChange={checked => setTools(previous => checked ? [...previous, key] : previous.filter(item => item !== key))}><Checkbox.Indicator><Check size={14} /></Checkbox.Indicator></Checkbox.Root>
+            <label htmlFor={itemId}>{tool.label ? `${tool.module} · ${tool.label}` : key}</label>
+          </div>;
+        })}
+      </div>
     </div>}
-    <Button type="submit" loading={busy}>{t('保存')}</Button>
+    <Button type="submit" variant="primary" loading={busy}>{t('保存')}</Button>
   </form>;
 }

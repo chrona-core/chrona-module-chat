@@ -2,7 +2,8 @@ import { afterEach, expect, setSystemTime, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Store, type Call } from './state';
+import { Store } from './engine/channels';
+import type { Call } from './engine/store';
 
 const identity = { moduleId: 'chat-observations-fixture', hash: 'chat-fixture-hash-v1' };
 const mindTarget = { moduleId: 'mind-fixture', tool: 'context' };
