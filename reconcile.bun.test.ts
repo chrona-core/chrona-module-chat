@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test';
+import fc from 'fast-check';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -303,6 +304,60 @@ for (const status of ['pending', 'missing', 'unavailable']) {
     });
   });
 }
+
+test('channel status settles the original reply once even when notices arrive out of order', async () => {
+  await fixture(async ({ store, calls, reads }) => {
+    const origin = { moduleId: 'fixture-channel', name: 'qq' };
+    const { id } = store.create('pi', [], undefined, false, false, origin);
+    const requestId = 'channel-request';
+    const text = 'Original channel message';
+    expect(await store.channelStatus(id, origin.moduleId, requestId)).toEqual({ found: false });
+    const accepted = await store.channelMessage(id, origin, requestId, text, []);
+    expect(accepted).toMatchObject({ found: true, commandState: 'succeeded', reply: null,
+      execution: { runId: 'r2', terminalConfirmed: false, streamPending: true } });
+    const secondNotice = store.recordChannelNotice(id, origin.moduleId, 'notice-2', 'Second notice');
+    const firstNotice = store.recordChannelNotice(id, origin.moduleId, 'notice-1', 'First notice');
+    expect(store.recordChannelNotice(id, origin.moduleId, 'notice-2', 'Second notice')).toEqual(secondNotice);
+    expect(() => store.recordChannelNotice(id, origin.moduleId, 'notice-2', 'Changed notice')).toThrow('投递回执对应的通知内容已不同');
+
+    reads.push(async () => readResult('r2', true));
+    const settled = await store.channelStatus(id, origin.moduleId, requestId);
+    expect(settled).toMatchObject({ commandState: 'succeeded', replyGenerated: true, reply: { id: 'reply:r2', text: 'output' },
+      execution: { runId: 'r2', terminalConfirmed: true, streamPending: false } });
+    expect(await store.channelStatus(id, 'another-channel', requestId)).toBeNull();
+    expect(await store.channelMessage(id, origin, requestId, text, [])).toEqual(settled);
+    expect(store.get(id).messages.map((message: { id: string }) => message.id).slice(1)).toEqual([secondNotice!.id, firstNotice!.id, 'r2']);
+    expect(calls.filter((call: { target: string; args: { prompt?: string } }) => call.target === 'agent.run' && call.args.prompt === text)).toHaveLength(1);
+  });
+});
+
+test('overlapping Run receipts merge once and repeated terminal reads preserve history', async () => {
+  const sequences = fc.uniqueArray(fc.integer({ min: 2, max: 200 }), { minLength: 2, maxLength: 10 });
+  await fc.assert(fc.asyncProperty(sequences, fc.string({ minLength: 1, maxLength: 40 }), async (sequenceNumbers, text) => {
+    await fixture(async ({ store, id, calls, reads }) => {
+      const items = sequenceNumbers.map(sequence => ({ sequence, kind: 'text', payload: { text: `event ${sequence}` } }));
+      const transcript = sequenceNumbers.map(sequence => ({ id: `record-${sequence}`, at: '2', kind: 'text', text: `receipt ${text} ${sequence}` }));
+      const early = { ...readResult(), items: items.slice(0, 1), transcript: transcript.slice(0, 1) };
+      const overlap = { ...readResult(), items: [...items.slice(1), items[0]!], transcript: [...transcript.slice(1), transcript[0]!] };
+      reads.push(async () => early, async () => overlap, async () => overlap);
+      await store.reconcile(id);
+      const merged = await store.reconcile(id);
+      expect(merged.active.events.slice(1)).toEqual(items);
+      expect(merged.active.transcript.slice(1)).toEqual(transcript);
+      expect((await store.reconcile(id)).active).toEqual(merged.active);
+
+      reads.push(async () => ({ ...readResult('r1', true), items, transcript }));
+      const settled = await store.reconcile(id);
+      expect(settled.active).toBeNull();
+      expect(settled.messages.map((message: { id: string }) => message.id)).toEqual(['send1', 'r1']);
+      expect(settled.messages[1].run).toMatchObject({ events: merged.active.events, transcript: merged.active.transcript });
+      expect(store.requestStatus('send1', false)).toMatchObject({ commandState: 'succeeded', replyGenerated: true,
+        execution: { runId: 'r1', state: 'finished', terminalConfirmed: true } });
+      expect(await store.reconcile(id)).toEqual(settled);
+      expect(calls.filter((call: { target: string }) => call.target === 'agent.run')).toHaveLength(1);
+    });
+  }), { numRuns: 30 });
+});
 
 test('draft saves the complete user text', async () => {
   await fixture(async ({ store, id }: any) => {
