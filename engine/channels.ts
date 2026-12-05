@@ -2,6 +2,18 @@ import { RunReconciler } from './reconciler';
 import { digest, now, pending, stable, type ChannelImage, type ConversationOrigin } from './store';
 
 export class Store extends RunReconciler {
+  hookScope(turn: { conversationId: string; messageId: string; channelModuleId?: string; admission?: string }, mindModuleId?: string) {
+    const conversation = this.get(turn.conversationId);
+    const operation = conversation.operations.find((op: any) => op.key === turn.messageId && op.kind === 'send');
+    const source = operation?.args?.turnSource;
+    if (!source || source.channelModuleId !== turn.channelModuleId || source.admission !== turn.admission) return {};
+    const channelModuleId = turn.channelModuleId === conversation.origin?.moduleId ? turn.channelModuleId : undefined;
+    const contextModuleId = turn.admission && turn.admission === this.observations.admission(turn.conversationId) ? mindModuleId : undefined;
+    const scope = this.observations.scopeTool();
+    const quote = channelModuleId ? operation.input.quote : undefined;
+    return { ...(channelModuleId ? { channelModuleId, ...(quote ? { quote } : {}) } : {}),
+      ...(contextModuleId ? { contextModuleId, epoch: scope.epoch, scopeRevision: scope.revision } : {}) };
+  }
   channelConversation(id: string, moduleId: string) {
     const row = this.db.query<{value: string}, [string]>('SELECT value FROM conversations WHERE id=?').get(id);
     const c = row && JSON.parse(row.value);
@@ -48,7 +60,7 @@ export class Store extends RunReconciler {
     const message = op.kind === 'send' ? settled : null;
     const run = settled?.run ?? (runId && c.active?.runId === runId ? c.active : null);
     const answer = message && (message.text || message.run.transcript?.filter((part: TranscriptRecord) => part.kind === 'text').map((part: TranscriptRecord) => part.text).join('\n'));
-    const error = op.recoveryNotice || op.error || run?.executionError;
+    const error = op.recoveryNotice || (op.status === 'rejected' ? op.error : undefined) || run?.executionError;
     return { found: true, commandState: op.status, execution: runId ? { runId, state: run?.observedStatus ?? run?.status ?? null,
       active: run?.runActive ?? null, terminalConfirmed: !!settled, streamPending: !settled } : null,
       supplemental: op.kind === 'message', replyGenerated: !!answer && !error,

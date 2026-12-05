@@ -93,7 +93,8 @@ function Workbench() {
   </form>;
   if (panel?.kind === 'scope' && id) dialog = <Scope api={api} id={id} busy={!!pending[`scope:${id}`]} run={fn => action(`scope:${id}`, fn)} />;
   if (panel?.kind === 'delivery' && conversation) dialog = <Delivery conversation={delivery?.id === id ? delivery : conversation} busy={!!pending[`delivery:${id}`]} refresh={() => action(`delivery:${id}`, async () => setDelivery(await api('delivery', { id })))} />;
-  if (panel?.kind === 'history' && conversation) dialog = panel.target ? <TranscriptHistory key={panel.target} api={api} id={id} runId={panel.target} /> : <div className="chat-stack">
+  if (panel?.kind === 'history' && conversation) dialog = panel.target ? <TranscriptHistory key={panel.target} api={api} id={id} runId={panel.target} baseDir={workspace?.path} onFileLink={openFileLink}
+    providerId={(active?.runId === panel.target ? active : conversation.messages.find(message => message.run?.runId === panel.target)?.run)?.providerId} /> : <div className="chat-stack">
     {[active, ...conversation.messages.map(message => message.run)].filter(run => run?.runId).map(run => <Button key={run!.runId} variant="outline" onClick={() => setPanel({ kind: 'history', target: run!.runId })}>{run!.observedStatus ?? t('查看执行记录')} · {run!.runId}</Button>)}
     {[...conversation.operations].reverse().map(op => <p key={op.key}>{op.kind} · {op.status}{(op.error ?? op.recoveryNotice) && <> · {op.error ?? op.recoveryNotice}</>}</p>)}
   </div>;

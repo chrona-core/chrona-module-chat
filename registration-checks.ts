@@ -8,10 +8,16 @@ export async function runRegistrationChecks() {
     const page: unknown = await h.pages.get('chat','main');
     assert.ok(page && typeof page === 'object' && 'layout' in page && 'javascript' in page);
     assert.equal(page.layout,'workspace');
+    assert.ok('title' in page && 'content' in page);
+    assert.equal(page.title, 'Chat');
+    assert.deepEqual(page.content, { tool: 'attachment-content' });
     assert.equal(typeof page.javascript,'string');
     assert.ok('moduleId' in page && 'hash' in page && 'revision' in page);
     assert.ok('tools' in page && Array.isArray(page.tools));
-    for (const tool of ['transcript-page', 'browse-directories', 'project']) assert.ok(page.tools.includes(tool));
+    assert.deepEqual([...page.tools].sort(), [
+      'browse-directories', 'catalog', 'create', 'delete', 'delivery', 'detach', 'draft', 'edit',
+      'execute', 'list', 'observation-scope', 'project', 'read', 'transcript-page', 'upload',
+    ]);
     return { page:'main', layout:'workspace' };
   } finally { await h.close(); }
 }

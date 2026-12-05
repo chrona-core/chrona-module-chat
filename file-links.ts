@@ -3,6 +3,14 @@ const fileName = /(?:\.[\w-]+|(?:^|[/\\])(?:Makefile|Dockerfile|README|LICENSE))
 const hostPath = /^\/(?:home|Users|tmp|var|opt|etc|srv|root|mnt|workspace|nix|private\/tmp)\//;
 const windows = /^[A-Za-z]:[/\\]/;
 
+export function readImagePath(tool?: string, args?: string) {
+  if (tool !== 'read' || !args) return;
+  try {
+    const path: unknown = JSON.parse(args)?.path;
+    if (typeof path === 'string' && path.length <= 4096 && /\.(?:png|jpe?g|gif|webp|avif|bmp|ico|svg)$/i.test(path) && !/[\p{Cc}\p{Cf}]/u.test(path)) return path;
+  } catch { /* Older tool calls may omit structured arguments. */ }
+}
+
 export function parseChatFileLink(href: string, baseDir?: string) {
   if (!href || /^[#?\s]|^\/[/\\]/.test(href) || href === '/' || routes.test(href) || /^(?:https?:|mailto:|tel:|javascript:|data:|vbscript:)/i.test(href)) return;
   const explicit = /^file:\/\//i.test(href);
@@ -29,7 +37,7 @@ export function parseChatFileLink(href: string, baseDir?: string) {
     if (/^[a-z][a-z\d+.-]*:/i.test(path)) return;
     if (path.startsWith('/')) {
       if (!hostPath.test(path) && !(baseDir && path.startsWith(`${baseDir.replace(/\/$/, '')}/`)) && !fileName.test(path)) return;
-    } else if (!baseDir || (!/^\.\.?\//.test(path) && (/[\s:]/.test(path) || !fileName.test(path)))) return;
+    } else if (!baseDir || (!/^\.\.?\//.test(path) && (/[\s:]/.test(path) || (!fileName.test(path) && !path.endsWith('/'))))) return;
   }
   const start = Number(anchor?.[1] ?? (suffix || undefined)?.[1]);
   const end = Number(anchor?.[2] ?? (suffix || undefined)?.[2]);

@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
+import { readImagePath } from './file-links';
 import { useTranslation } from './locale';
+import { ToolImage, type FileLinkClick } from './ui/thread/tool-trace';
 import { Alert, Badge, Button, Card, Checkbox, Collapsible, EmptyState } from '@chrona/web-ui';
 import type { Conversation, ObservationScope } from './view-types';
 
@@ -13,7 +15,9 @@ type HistoryItem = { id?: string; at: string } & (
 type HistoryPage = { status: 'available'; items: HistoryItem[]; nextCursor: string | null; gaps: string[] }
   | { status: 'expired' | 'unsupported' };
 
-export function TranscriptHistory({ api, id, runId }: {api: Api; id: string; runId: string}) {
+export function TranscriptHistory({ api, id, runId, providerId, baseDir, onFileLink }: {
+  api: Api; id: string; runId: string; providerId?: string; baseDir?: string; onFileLink?: FileLinkClick;
+}) {
   const t = useTranslation();
   const [request, setRequest] = useState<{ cursor?: string }>({});
   const [items, setItems] = useState<HistoryItem[]>([]);
@@ -54,6 +58,13 @@ export function TranscriptHistory({ api, id, runId }: {api: Api; id: string; run
       {items.map((item, index) => <li key={item.id ?? index} className="chat-history-item">
         {item.tool && <strong className="chat-user-text">{item.tool}</strong>}
         <p className="chat-user-text">{item.kind === 'tool' ? item.args : item.text}</p>
+        {item.kind === 'tool' && providerId && (() => {
+          const path = readImagePath(item.tool, item.args);
+          return path && <Collapsible.Root>
+            <Collapsible.Trigger render={<Button variant="outline" size="sm" />}>{t('查看图片')}</Collapsible.Trigger>
+            <Collapsible.Panel><ToolImage path={path} providerId={providerId} baseDir={baseDir} onFileLink={onFileLink} /></Collapsible.Panel>
+          </Collapsible.Root>;
+        })()}
       </li>)}
     </ol>}
     <p role="status" className="chat-muted">

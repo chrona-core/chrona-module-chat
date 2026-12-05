@@ -21,7 +21,6 @@
     "engine/store.ts",
     "file-links.bun.test.ts",
     "file-links.ts",
-    "frontend-context.ts",
     "host-agent.integration.test.ts",
     "index.ts",
     "locale-en.json",
@@ -63,11 +62,11 @@
   "artifacts": [
     {
       "path": "dist/ui.js",
-      "sha256": "9b49df9a0353de4dd9bae63aebafe8b8ec89665eda86cc9ad108d1076b6140e4"
+      "sha256": "865e8d8fb57373440dc71bb4d3a8259f310182384a187ce12ec44758d32ad0a2"
     },
     {
       "path": "dist/ui.css",
-      "sha256": "c6641040488933e2c83a6766e639264b70b8e78a93df9fedd911108979cf0336"
+      "sha256": "4c20993ba11494d7d70fe01e3dbbf774dd9dcc2d0bcb205a2c099d997cb437a1"
     }
   ],
   "build": {

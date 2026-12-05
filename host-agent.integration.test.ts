@@ -1,11 +1,11 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { moduleManifestSchema, type AgentProviderRegistration, type ProviderRunInput, type ProviderTranscriptItem } from "../Chrona/packages/contracts/src/steward";
 import { agent } from "../Chrona/packages/kernel/src/system/agent";
 import { registerAgentProvider } from "../Chrona/packages/kernel/src/agent/agent-provider";
-import { createRuns } from "../Chrona/packages/kernel/src/execution/runs";
+import { createRuns, liveRuns } from "../Chrona/packages/kernel/src/execution/runs";
 import { selectContextTools } from "../Chrona/packages/kernel/src/agent/agent-context-tools";
 import { createTools } from "../Chrona/packages/kernel/src/tools";
 import { createScriptSandbox } from "../Chrona/packages/host/src/runtime/script-sandbox";
@@ -20,6 +20,8 @@ import type { StewardPorts } from "../Chrona/packages/kernel/src/ports";
 import "../Chrona/packages/kernel/src/modules/module-effects";
 import { registerSystemModules } from "../Chrona/packages/kernel/src/system/system-modules";
 import { installTestModuleVersion, testReleasePackages } from "../Chrona/packages/kernel/src/__testing__/module-release-test-fixture";
+import { bindDirectory, browseDirectories } from "./projects";
+import type { ProviderList } from "./view-types";
 
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => { for (const close of cleanups.splice(0).reverse()) await close(); }, 30000);
@@ -29,7 +31,7 @@ const declaration: AgentProviderRegistration = {
   id: "offline", name: "Offline backend", protocolVersion: 1,
   capabilities: { conversation: true, completion: true, native: true, images: false, interactions: false, resume: true },
   endpoints: { health: "health", start: "start", status: "status", inject: "inject", abort: "abort", release: "release", native: "native", complete: "complete", transcript: "transcript", inspect: "inspect" },
-  inspections: [{ query: 'environment', scope: 'provider', version: 1 }],
+  inspections: [{ query: 'environment', scope: 'provider', version: 1 }, { query: 'directories', scope: 'provider', version: 1 }],
 };
 async function fixture(nativeAuthor = false) {
   registerSystemModules();
@@ -37,23 +39,36 @@ async function fixture(nativeAuthor = false) {
   const databases = await db.$queryRawUnsafe<{ name: string; file: string }[]>("PRAGMA database_list");
   const workspaceId = (await db.workspace.create({ data: { name: "kernel launch tests" } })).id;
   const requests: { name: string; args: Record<string, unknown> }[] = [];
-  let nativeFails = false, stopped = false, confirmStop = true;
+  let nativeFails = false, stopped = false, confirmStop = true, online = true;
+  let remoteHostId: string | undefined;
   let transcript: ProviderTranscriptItem[] = [];
   const peer = testModuleProcess(async event => {
     if (event.trigger.kind !== "tool") return {};
     const { id: name, args } = event.trigger;
     requests.push({ name, args });
-    if (name === "health") return { result: { name: "offline", supportsRunModel: true, complete: true, available: true, sandboxed: false, error: null } };
-    if (name === 'inspect') return { result: { query: 'environment', version: 1, data: { locality: 'local', hostId: 'local', hostName: 'Fixture',
-      driver: 'pi', driverLabel: 'Pi', platform: process.platform, homeDir: dataDir, defaultCwd: dataDir,
-      directoryPolicy: { mode: 'unrestricted', allowedRoots: [] } } } };
+    if (name === "health") return { result: { name: "offline", supportsRunModel: true, complete: true, available: online, sandboxed: false, error: online ? null : 'Fixture disconnected' } };
+    if (name === 'inspect' && args.query === 'directories') {
+      const { path, includeHidden } = (args.args ?? {}) as { path?: string; includeHidden?: boolean };
+      const currentPath = await realpath(path ?? dataDir);
+      const entries = (await readdir(currentPath, { withFileTypes: true }))
+        .filter(entry => entry.isDirectory() && (includeHidden || !entry.name.startsWith('.')))
+        .map(entry => ({ name: entry.name, path: join(currentPath, entry.name) }));
+      return { result: { query: 'directories', version: 1, data: { currentPath, parentPath: dirname(currentPath), entries,
+        roots: [{ label: 'Fixture', path: dataDir }], truncated: false } } };
+    }
+    if (name === 'inspect') return { result: { query: 'environment', version: 1, data: { locality: remoteHostId ? 'remote' : 'local',
+      hostId: remoteHostId ?? 'local', hostName: remoteHostId ?? 'Fixture', driver: 'pi', driverLabel: 'Pi', platform: process.platform,
+      homeDir: dataDir, defaultCwd: dataDir, directoryPolicy: { mode: 'unrestricted', allowedRoots: [] } } } };
     if (name === "native") {
       if (nativeFails) throw new CallError("unknown", "Backend operation response lost");
       return { result: { response: { operationId: args.operationId, request: args.request, apiKey: "hidden-value" } } };
     }
     if (name === "abort" && confirmStop) stopped = true;
     if (name === "status") return { result: { operationId: args.operationId, outcome: stopped ? { outcome: "finished", sessionId: null, error: null } : null, failure: false } };
-    if (name === "transcript") return { result: transcript };
+    if (name === "transcript") {
+      if (!online) throw new CallError('unavailable', 'Fixture disconnected');
+      return { result: transcript };
+    }
     if (name === "complete") return { result: { text: "bounded completion", inputTokens: 2, outputTokens: 3 } };
     return { result: {} };
   });
@@ -85,7 +100,9 @@ async function fixture(nativeAuthor = false) {
     const input: ProviderRunInput = { runId, token: claimed!.token, lane: row.lane as "background", cwd: row.cwd, sessionDir: join(dataDir, "sessions", row.sessionId!, ".chrona", "sessions"), sessionId: null, prompt: row.prompt, systemPrompt: "system", resources: "configured", deadline: row.deadlineAt };
     return input;
   }
-  return { db, dataDir, ports, workspaceId, backendCaller, caller, installCaller, invoke, run, claim, requests, setTranscript: (value: ProviderTranscriptItem[]) => { transcript = value; }, failNative: () => { nativeFails = true; }, unconfirmedStop: () => { confirmStop = false; } };
+  return { db, dataDir, ports, workspaceId, backendCaller, caller, installCaller, invoke, run, claim, requests,
+    setOnline(value: boolean) { online = value; }, setRemoteHost(id: string) { remoteHostId = id; },
+    setTranscript: (value: ProviderTranscriptItem[]) => { transcript = value; }, failNative: () => { nativeFails = true; }, unconfirmedStop: () => { confirmStop = false; } };
 }
 
 
@@ -97,21 +114,135 @@ test('a Chat local project launch reaches kernel admission with its selected cwd
   const caller = await f.installCaller('chat', [], ['agent.providers', 'agent.inspect']);
   const origin = { ...kernelOrigin(f.workspaceId), caller };
   const cwd = join(f.dataDir, 'local-project');
-  await mkdir(cwd);
-  const store = new Store(join(f.dataDir, 'project-chat'), join(f.dataDir, 'project-content'),
-    async (target, args, options) => (await callSync(f.ports, origin, target, args, options)).output);
+  await mkdir(join(cwd, '.hidden'), { recursive: true });
+  const call: Store['call'] = async (target, args, options) => (await callSync(f.ports, origin, target, args, options)).output;
+  const { items: [provider] } = await call('agent.providers', { id: declaration.id }) as ProviderList;
+  expect(provider?.id).toBe(declaration.id);
+  const selectedPath = `${cwd}/.`;
+  const canonical = await realpath(cwd);
+  expect(await browseDirectories(call, provider!, selectedPath, false)).toMatchObject({ currentPath: canonical, entries: [] });
+  expect(await browseDirectories(call, provider!, selectedPath, true)).toMatchObject({ currentPath: canonical,
+    entries: [{ name: '.hidden', path: join(canonical, '.hidden') }] });
+  const store = new Store(join(f.dataDir, 'project-chat'), join(f.dataDir, 'project-content'), call);
   try {
-    const project = store.createProject({ locality: 'local', hostId: 'local', hostName: 'Fixture', path: cwd });
+    const binding = await bindDirectory(call, provider!, selectedPath);
+    expect(binding).toEqual({ locality: 'local', hostId: 'local', hostName: 'Fixture', path: canonical });
+    const project = store.createProject(binding);
     const defaults = { providerId: 'offline', model: 'fixture/model' };
     const conversation = store.create('offline', [], undefined, false, false, undefined, { ...project.binding, projectId: project.id }, defaults);
     store.draft(conversation.id, { draft: 'Local project' }, conversation.revision);
     const sent = await store.operate(conversation.id, 'local-project-run', 'send', {});
     if (!sent.active?.runId) throw new Error(sent.operations.at(-1)?.error ?? 'Project run was not admitted');
     const run = await f.db.run.findUniqueOrThrow({ where: { id: sent.active.runId }, include: { agentProvider: true } });
-    expect(run.cwd).toBe(cwd);
-    expect(run.agentProvider?.providerOptions).toEqual({ model: 'fixture/model' });
+    expect(run.cwd).toBe(canonical);
+    expect(run.agentProvider?.providerOptions).toEqual({ model: 'fixture/model',
+      __chronaTurnSource: { conversationId: conversation.id, messageId: 'local-project-run' } });
   } finally { store.db.close(); }
 });
+
+test('a remote project keeps its node, draft and exact Run receipts through reconnect and reopen', async () => {
+  const f = await fixture();
+  const providerId = 'remote-node-a-pi';
+  f.setRemoteHost('node-a');
+  await registerAgentProvider(f.ports, f.workspaceId, f.backendCaller, { ...declaration, id: providerId });
+  const caller = await f.installCaller('chat', [], ['agent.providers', 'agent.inspect']);
+  const origin = { ...kernelOrigin(f.workspaceId), caller };
+  const calls: string[] = [];
+  const call: Store['call'] = async (target, args, options) => {
+    calls.push(target);
+    return (await callSync(f.ports, origin, target, args, options)).output;
+  };
+  const { items: [provider] } = await call('agent.providers', { id: providerId }) as ProviderList;
+  expect(provider?.id).toBe(providerId);
+  const binding = await bindDirectory(call, provider!, f.dataDir);
+  const openStore = () => new Store(join(f.dataDir, 'remote-chat'), join(f.dataDir, 'remote-content'), call);
+  let store = openStore();
+  let liveRunId: string | undefined;
+  try {
+    const project = store.createProject(binding);
+    const workspace = { ...binding, projectId: project.id };
+    const initial = store.create(providerId, [], undefined, false, false, undefined, workspace);
+    const { id } = initial;
+    const draft = 'Run on the selected node';
+    store.draft(id, { draft }, initial.revision);
+
+    f.setRemoteHost('node-b');
+    const otherProject = store.createProject(await bindDirectory(call, provider!, f.dataDir));
+    expect(otherProject.id).not.toBe(project.id);
+    expect(otherProject.binding).toMatchObject({ path: binding.path, hostId: 'node-b' });
+    const moved = await store.operate(id, 'wrong-node', 'send', {});
+    expect(moved).toMatchObject({ workspace, draft, messages: [], active: null,
+      operations: [{ key: 'wrong-node', status: 'rejected', notAccepted: true, error: '所选提供方不在此对话绑定的执行节点上' }],
+    });
+    f.setRemoteHost('node-a');
+    f.setOnline(false);
+    const offline = await store.operate(id, 'offline-send', 'send', {});
+    expect(offline).toMatchObject({ workspace, draft, messages: [], active: null });
+    expect(offline.operations.at(-1)).toMatchObject({ key: 'offline-send', status: 'rejected', notAccepted: true, error: '执行节点 node-a 当前不可用' });
+    expect(calls.filter(target => target === 'agent.run')).toEqual([]);
+    expect(await f.db.run.count()).toBe(0);
+
+    f.setOnline(true);
+    const sent = await store.operate(id, 'remote-send', 'send', {});
+    expect(sent.active?.runId, JSON.stringify(sent.operations)).toEqual(expect.any(String));
+    const runs = createRuns(f.ports, f.workspaceId);
+    const run = await runs.claimNext('foreground');
+    if (!run) throw new Error('The remote Run was not queued');
+    expect(run.id).toBe(sent.active.runId);
+    const admitted = await f.db.run.findUniqueOrThrow({ where: { id: run.id }, include: { agentProvider: true } });
+    expect(admitted.agentProvider?.providerOptions).toMatchObject({ remoteCwd: binding.path,
+      __chronaTurnSource: { conversationId: id, messageId: 'remote-send' } });
+    const transcript = [{ id: 'reply-on-node-a', at: '2025-01-01T00:00:00.000Z', kind: 'text' as const, text: 'Recovered remote reply' }];
+    f.setTranscript(transcript);
+    const running = await store.reconcile(id);
+    expect(running.active).toMatchObject({ runId: run.id, runActive: true, transcript });
+
+    f.setOnline(false);
+    const interrupted = await store.reconcile(id);
+    expect(interrupted.active).toMatchObject({ runId: run.id, runActive: true, transcript, transcriptState: { status: 'pending' } });
+    const nextDraft = 'Edited while disconnected';
+    store.draft(id, { draft: nextDraft }, interrupted.revision);
+    store.close();
+    store = openStore();
+    expect(store.list()).toMatchObject([{ id, workspace, messageCount: 1 }]);
+    expect((await store.reconcile(id)).messages).toEqual(running.messages);
+    expect(store.get(id).draft).toBe(nextDraft);
+
+    f.setOnline(true);
+    const injected: string[] = [];
+    const outcome = { outcome: 'finished' as const, sessionId: 'fixture-session', error: null };
+    liveRunId = run.id;
+    liveRuns.set(run.id, { done: Promise.resolve(outcome), async abort() {}, async inject(text) { injected.push(text); } });
+    const input = { runId: run.id, text: 'Follow up on the same Run' };
+    await store.operate(id, 'follow-up', 'message', input);
+    await store.operate(id, 'follow-up', 'message', input);
+    expect(injected).toEqual([input.text]);
+
+    f.setOnline(false);
+    await runs.finish(run.id, outcome, { stopEvidence: 'provider_exited' });
+    expect((await store.reconcile(id)).active).toMatchObject({ runId: run.id, ended: true, transcriptState: { status: 'pending' } });
+    f.setOnline(true);
+    const settled = await store.reconcile(id);
+    expect(settled).toMatchObject({ draft: nextDraft, workspace, active: null, messages: [
+      { id: 'remote-send', role: 'user', text: draft },
+      { id: 'follow-up', role: 'user', text: input.text, runId: run.id },
+      { id: run.id, role: 'assistant', run: { runId: run.id, transcript } },
+    ] });
+    expect(store.requestStatus('remote-send', false)).toMatchObject({ commandState: 'succeeded', replyGenerated: true,
+      execution: { runId: run.id, state: 'finished', terminalConfirmed: true } });
+    expect(store.requestStatus('follow-up', false)).toMatchObject({ commandState: 'succeeded', requestRecorded: true,
+      execution: { runId: run.id, terminalConfirmed: true } });
+    store.close();
+    store = openStore();
+    expect(await store.operate(id, 'follow-up', 'message', input)).toEqual(settled);
+    expect(calls.filter(target => target === 'agent.run' || target === 'agent.write')).toEqual(['agent.run', 'agent.write']);
+    expect(await f.db.run.count()).toBe(1);
+  } finally {
+    if (liveRunId) liveRuns.delete(liveRunId);
+    store.close();
+  }
+});
+
 test("real outbound tool declarations require confirmation in the Chat Run catalog", async () => {
   const f = await fixture();
   const caller = await f.installCaller("chat", ["owner:tools"]);

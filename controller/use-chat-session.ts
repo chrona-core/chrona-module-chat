@@ -52,7 +52,7 @@ export function useChatSession({ onSelect, closePanel, chooseModel }: {
     const baseDir = workspace?.path ?? (boundProvider ? catalog.data?.configs[boundProvider]?.environment?.defaultCwd : undefined);
     const file = parseChatFileLink(href, baseDir);
     if (!file || !host.openModal) return false;
-    host.openModal({ module: 'file-viewer', id: 'preview', title: file.name, fallbackCopyText: file.path,
+    host.openModal({ module: 'file-viewer', id: 'preview', size: 'xl', title: file.name, fallbackCopyText: file.path,
       props: { ...file, providerId: boundProvider, baseDir } });
     return true;
   };

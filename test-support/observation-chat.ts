@@ -4,13 +4,14 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { ModelError } from '../../Chrona/packages/app-sdk/helpers';
 import { Store } from '../engine/channels';
-import type { Conversation } from '../view-types';
+import type { Conversation, ProviderList } from '../view-types';
 
 type Args = Record<string, unknown>;
 type Target = string | { moduleId: string; tool: string };
 type Caller = { kind: 'owner' | 'kernel' } | { kind: 'module'; module: string; moduleId: string; hash: string };
-type ToolHandler = (event: { id: string; args: Args; caller: Caller }) => Promise<{ result: unknown }>;
+type ToolHandler = (event: { id: string; args: Args; caller: Caller; call?: { executionRunId: string } }) => Promise<{ result: unknown }>;
 type Call = { target: Target; args: Args; options?: { key?: string } };
 
 export function runRead(runId: string, status = 'running', text?: string) {
@@ -20,23 +21,30 @@ export function runRead(runId: string, status = 'running', text?: string) {
   };
 }
 
-export async function observationChat(moduleId: string) {
-  const directory = mkdtempSync(join(tmpdir(), 'chat-observation-scope-'));
+export async function observationChat(moduleId: string, directory = mkdtempSync(join(tmpdir(), 'chat-observation-scope-'))) {
   const moduleDir = join(import.meta.dir, '..');
   const self = { moduleId, name: 'chat', hash: 'fixture-chat-hash' };
   const mind = { kind: 'module', module: 'mind', moduleId: 'fixture-mind', hash: 'fixture-mind-hash' } as const;
   const mindTarget = { moduleId: mind.moduleId, tool: 'updates' };
   const calls: Call[] = [];
   const runReads = new Map<string, ReturnType<typeof runRead>>();
+  const providers: (ProviderList['items'][number] & { hash: string; revision: string; capabilities: { images: boolean } })[] = [
+    { id: 'pi', name: 'Pi', moduleId: 'fixture-pi', hash: 'provider-hash', revision: 'v1', available: true, capabilities: { conversation: true, images: true } },
+  ];
+  const inspections = new Map<string, (args: Args) => unknown>();
+  const directoryPages = new Map<string, (args: Args) => unknown>();
   const disconnect: (() => void)[] = [];
   const handlers: { tool?: ToolHandler; activated?: () => Promise<void> } = {};
   const held = new Map<string, (call: Call) => Promise<unknown>>();
   let store: Store | undefined;
+  const stop = () => {
+    for (const handler of disconnect.splice(0)) handler();
+    store?.close();
+    store = undefined;
+  };
   const close = () => {
-    try {
-      for (const handler of disconnect.splice(0)) handler();
-      store?.close();
-    } finally { rmSync(directory, { recursive: true, force: true }); }
+    try { stop(); }
+    finally { rmSync(directory, { recursive: true, force: true }); }
   };
   const sdk = {
     // Retain the real SQLite connection for teardown after testing the entry handler.
@@ -46,9 +54,7 @@ export async function observationChat(moduleId: string) {
         store = this;
       }
     },
-    ModelError: class extends Error {
-      constructor(public code: string, message: string) { super(message); }
-    },
+    ModelError,
     on(kind: 'tool' | 'activated', handler: ToolHandler & (() => Promise<void>)) { handlers[kind] = handler; },
     onDisconnect(handler: () => void) { disconnect.push(handler); },
     chrona: {
@@ -61,7 +67,10 @@ export async function observationChat(moduleId: string) {
         const paused = held.get(address);
         if (paused) { held.delete(address); return paused(call); }
         switch (address) {
-          case 'agent.providers': return { items: [{ id: 'pi', hash: 'provider-hash', revision: 'v1', available: true, capabilities: { conversation: true } }] };
+          case 'agent.providers': return directoryPages.get(address)?.(args) ?? { items: providers.filter(provider => !args.id || provider.id === args.id) };
+          case 'agent.inspect': return { data: inspections.get(`${args.providerId}:${args.query}`)?.(args.args as Args ?? {}) };
+          case 'modules.list':
+          case 'modules.tools': return directoryPages.get(address)?.(args) ?? { items: [], nextCursor: null };
           case 'agent.run': return { runId: `${moduleId}:run:${options?.key}`, contextId: args.contextId ?? `${moduleId}:context:${options?.key}`, status: 'running', active: true };
           case 'agent.read': return runReads.get(String(args.runId)) ?? runRead(String(args.runId));
           case 'fixture-web.page-set': return { id: 'main', revision: 'fixture-page' };
@@ -84,7 +93,7 @@ export async function observationChat(moduleId: string) {
       },
     }] });
     if (!build.success) throw new AggregateError(build.logs, 'Could not build Chat test entry');
-    const entry = join(directory, 'entry.mjs');
+    const entry = join(directory, `${binding}.mjs`);
     writeFileSync(entry, await build.outputs[0]!.text());
     await import(pathToFileURL(entry).href);
     // Drive reconciliation through tools so race tests control every Agent read.
@@ -92,8 +101,8 @@ export async function observationChat(moduleId: string) {
   } catch (error) { close(); throw error; }
   finally { Reflect.deleteProperty(globalThis, binding); }
 
-  async function tool(id: string, args: Args = {}, caller: Caller = { kind: 'owner' }) {
-    return (await handlers.tool!({ id, args, caller })).result;
+  async function tool(id: string, args: Args = {}, caller: Caller = { kind: 'owner' }, call?: { executionRunId: string }) {
+    return (await handlers.tool!({ id, args, caller, call })).result;
   }
   async function json<T>(id: string, args?: Args, caller?: Caller): Promise<T> {
     const envelope = await tool(id, args, caller) as { json: string };
@@ -101,7 +110,7 @@ export async function observationChat(moduleId: string) {
     return JSON.parse(envelope.json);
   }
   return {
-    self, mind, mindTarget, calls, runReads, close, tool, json,
+    self, mind, mindTarget, calls, runReads, providers, inspections, directoryPages, close, stop, tool, json, directory, contentDir: sdk.chrona.paths.content,
     activate: () => handlers.activated!(),
     create: (key: string) => json<Conversation>('create', { requestKey: key, providerId: 'pi', emptyTools: true }),
     async send(conversation: Conversation, key: string, text: string) {

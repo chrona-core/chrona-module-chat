@@ -11,7 +11,7 @@ import { catalog, chatSettings, getProvider, newConversationProvider, providers 
 import { observeConversations } from './conversation-observer';
 type ToolArgs = { id: string; requestKey: string; requestId: string; emptyTools?: boolean; observe?: boolean; cached?: boolean; patch: string;
  key: string; kind: string; input: string; confirmed: boolean; revision: number; attachmentId: string; ref: string; pursuitId?: string; type: string; receiptId?: string; runId: string; cursor?: string;
- projectId?: string; conversationId?: string; providerId?: string; workspace?: { path: string }; path?: string; includeHidden?: boolean;
+ projectId?: string; conversationId?: string; messageId?: string; channelModuleId?: string; admission?: string; providerId?: string; workspace?: { path: string }; path?: string; includeHidden?: boolean;
  action?: string; values?: Record<string, unknown>; name?: string; archiveConversations?: boolean; pinned?: boolean; archived?: boolean; defaults?: Project['defaults'];
  text: string; userReply?: boolean; quote?: string; images?: {name: string; mime: string; base64: string}[] };
 const store=new Store(chrona.paths.data,chrona.paths.content,chrona.call);
@@ -22,7 +22,7 @@ async function deliveries(c:Conversation){
  for(const d of receipts){try{
   d.receipt=receiptWithMembers(await chrona.call<NonNullable<Delivery['receipt']>>('modules.receipt',{receiptId:d.receiptId}));const r=d.receipt;
   d.requestKey=r.requestKey;d.approvalId=r.approvalId;d.state=({submitted:'候选已提交',pending_approval:'待批准',approved:'候选已批准',rejected:'候选已拒绝'} as Record<string,string>)[r.state]??'未知';
-  const installed=await chrona.call('modules.list',{limit:100}) as ModuleDirectory;
+  const installed=await chrona.call('modules.list',{detail:true,limit:100}) as ModuleDirectory;
   d.members=[];for(const member of r.members){const m=installed.items.find(m=>m.id===member.moduleId);const activated=m?.activeHash===member.hash&&m.health?.activation?.hash===member.hash&&m.health.activation.status==='verified';d.members.push({...member,implementationCheck:member.status,activation:activated?'已安装激活':'未知或尚未激活',health:m?.health??null,pageIdentity:'未知：公开 web.pages 只返回调用应用自己的页面，未提供其他应用的版本绑定页面查询',browserAcceptance:'未知，需要独立浏览器证据'});
   }
  }catch(e){d.error=(e as Error).message;d.state='回执核对未知';}}
@@ -100,6 +100,10 @@ on('tool',async event=>{
      binding ? { ...binding, projectId: project?.id ?? null } : undefined, defaults);
     break;
    }
+   case 'agent-hook-scope': {
+    if (event.caller?.kind !== 'kernel' || !a.conversationId || !a.messageId) throw new ModelError('forbidden', 'Only the kernel may resolve a submitted turn');
+    return { result: store.hookScope({ conversationId: a.conversationId, messageId: a.messageId, channelModuleId: a.channelModuleId, admission: a.admission }, chrona.dependencies.mind) };
+   }
    case 'channel-origin': {
     if (event.caller?.kind !== 'module' || event.caller.moduleId !== chrona.dependencies.mind) throw new ModelError('forbidden', 'Only the configured Mind may check an observed conversation route');
     const conversation = store.get(a.id);
@@ -125,7 +129,6 @@ on('tool',async event=>{
      result = { id: store.create(provider, [], key, false, false, origin).id };
      break;
     }
-    store.mindTarget = chrona.dependencies.mind ? {moduleId:chrona.dependencies.mind,tool:'context'} : null;
     if (event.id === 'channel-send') {
      const delivery = await store.channelMessage(a.id, origin, a.requestId, a.text, a.images ?? [], a.quote);
      result = delivery ? { accepted: true } : null;
@@ -178,7 +181,7 @@ on('tool',async event=>{
    case 'upload':result=store.upload(a.id,a);break;
    case 'detach':result=store.detach(a.id,a.attachmentId);break;
    case 'attachment-content': {
-    const ref = /^chat\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/.exec(a.ref);
+    const ref = /^chat\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|[0-9a-f]{64})$/.exec(a.ref);
     if (!ref) throw new ModelError('invalid', '无效的对话附件引用');
     return { result: store.image(ref[1]!, ref[2]!) };
    }
@@ -186,7 +189,6 @@ on('tool',async event=>{
     if (['answer', 'revoke-tool-allowances', 'send'].includes(a.kind) && event.call?.executionRunId) {
      throw new ModelError('forbidden', '会话确认和撤销需要用户决定');
     }
-    store.mindTarget=chrona.dependencies.mind?{moduleId:chrona.dependencies.mind,tool:'context'}:null;
     result=await store.operate(a.id,a.key,a.kind,typeof a.input === 'string' ? JSON.parse(a.input) : a.input);
     break;
    }

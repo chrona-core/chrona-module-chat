@@ -8,20 +8,19 @@ import { Store } from './engine/channels';
 
 const mindTarget = { moduleId: 'mind-context-fixture', tool: 'context' };
 const fixtures: { store: Store; dir: string }[] = [];
-function fixture(context: (tool: string) => Promise<any> = async () => ({ json: '{"facts":["admitted-reference"]}' })) {
+function fixture() {
   let finished = false;
   const dir = mkdtempSync(join(tmpdir(), 'chat-context-admission-'));
   const calls: { target: any; args: any; options: any }[] = [];
   const store = new Store(join(dir, 'data'), join(dir, 'content'), async (target, args, options) => {
     calls.push({ target, args: structuredClone(args), options: structuredClone(options) });
-    if (typeof target === 'object') return context(target.tool);
     if (target === 'agent.providers') return { items: [{ id: 'pi', available: true, hash: 'provider-hash', revision: 'v1', capabilities: { conversation: true } }] };
     if (target === 'agent.run') return { runId: 'r1', contextId: 'ctx', status: 'running' };
     if (target === 'agent.write') return { accepted: true };
     if (target === 'agent.read') return { run: { runId: 'r1', active: !finished, status: finished ? 'finished' : 'running' }, items: [], transcript: [], interactions: [], ended: finished, nextCursor: null };
     throw Error(`Unexpected call: ${JSON.stringify(target)}`);
   });
-  store.moduleId = 'chat-fixture'; store.version = 'chat-hash'; store.mindTarget = mindTarget;
+  store.moduleId = 'chat-fixture'; store.version = 'chat-hash';
   fixtures.push({ store, dir });
   const c = store.create('pi');
   store.draft(c.id, { draft: 'submitted-private-marker' }, c.revision);
@@ -50,8 +49,6 @@ for (const mode of ['private', 'excluded', 'global-off'] as const) {
     expect(kind === 'send' ? call.args.prompt : call.args.input.text).toBe(text);
     expect(call.options).toEqual({ key: 'private-command' });
     expect(result.operations.at(-1).status).toBe('succeeded');
-    expect(result.mindContextStatus).toContain('已跳过');
-    expect(result.mindContextStatus).toContain('继续当前对话');
     expect(f.store.observations.evidence(f.id, 'private-command')).toBeNull();
   });
 }
@@ -88,55 +85,23 @@ test('a conversation can save a shorter tool confirmation timeout', async () => 
   expect(calls.find(call => call.target === 'agent.run')?.args.confirmationTimeoutSeconds).toBe(180);
 });
 
-test('a channel-owned delivery is recorded once and reaches actual Agent input in that conversation', async () => {
+test('channel notices stay in history and a quote travels separately from exact user input', async () => {
   const { store, calls, id: otherId } = fixture();
   const origin = { moduleId: 'fixture-channel', name: 'fixture' };
   const { id } = store.create('pi', ['settings.get'], undefined, false, true, origin);
-  const delivery = 'Mind follow-up accepted by the platform';
-  expect(store.recordChannelNotice(otherId, origin.moduleId, 'external', delivery)).toBeNull();
-  expect(store.recordChannelNotice(id, 'wrong-channel', 'external', delivery)).toBeNull();
-  const saved = store.recordChannelNotice(id, origin.moduleId, 'external', delivery);
-  expect(store.recordChannelNotice(id, origin.moduleId, 'external', delivery)).toEqual(saved);
-  expect(store.get(id).messages).toHaveLength(1);
-  await store.channelMessage(id, origin, 'incoming', '继续吧', []);
-  expect(calls.findLast(call => call.target === 'agent.run')?.args).toMatchObject({ prompt: expect.stringContaining(delivery), tools: [] });
-
-  const supplement = 'Mind follow-up during a Run';
-  store.recordChannelNotice(id, origin.moduleId, 'another-external', supplement);
-  await store.channelMessage(id, origin, 'more', '还有呢', []);
-  const input = calls.findLast(call => call.target === 'agent.write')?.args.input.text;
-  expect(input).toContain(supplement);
-  expect(input).not.toContain(delivery);
-});
-
-test('a follow-up outcome reaches a running Agent after it accepted the original notice', async () => {
-  const pursuitId = randomUUID();
-  const task = { id: pursuitId, revision: 1, status: 'waiting', goal: 'Check the file', artifactRefs: [] };
-  const { store, calls, finish } = fixture(async tool => ({ json: JSON.stringify(tool === 'updates' ? { items: [task] } : { facts: [] }) }));
-  const origin = { moduleId: 'fixture-channel', name: 'fixture' };
-  const { id } = store.create('pi', [], undefined, false, false, origin);
-  scope(store, { enabled: true });
-  store.recordChannelNotice(id, origin.moduleId, 'question', 'Check the file now?', false, pursuitId);
-  await store.channelMessage(id, origin, 'message', 'What is pending?', []);
-  expect(calls.findLast(call => call.target === 'agent.run')?.args.prompt).toContain(`Mind 事项 ${pursuitId}：waiting`);
-
-  task.revision++;
-  task.status = 'ended';
-  await store.channelMessage(id, origin, 'later', 'What changed?', []);
-  const input = calls.findLast(call => call.target === 'agent.write')?.args.input.text;
-  expect(input).toContain(`Mind 事项 ${pursuitId}：ended`);
-  expect(input).not.toContain('Check the file now?');
-  await store.channelMessage(id, origin, 'last', 'Anything else?', []);
-  expect(calls.findLast(call => call.target === 'agent.write')?.args.input.text).not.toContain(pursuitId);
-
-  finish();
-  await store.channelStatus(id, origin.moduleId, 'message');
-  store.newContext(id, true);
-  await store.channelMessage(id, origin, 'new-context', 'What happened earlier?', []);
-  const submission = calls.findLast(call => call.target === 'agent.run')?.args;
-  expect(submission.contextId).toBeUndefined();
-  expect(submission.prompt).toContain('Check the file now?');
-  expect(submission.prompt).toContain(`Mind 事项 ${pursuitId}：ended`);
+  const notice = 'Mind follow-up accepted by the platform';
+  expect(store.recordChannelNotice(otherId, origin.moduleId, 'external', notice)).toBeNull();
+  const saved = store.recordChannelNotice(id, origin.moduleId, 'external', notice);
+  expect(store.recordChannelNotice(id, origin.moduleId, 'external', notice)).toEqual(saved);
+  const text = '/fixture  argument  \n';
+  await store.channelMessage(id, origin, 'incoming', text, [], 'Quoted text');
+  const args = calls.findLast(call => call.target === 'agent.run')!.args;
+  expect(args).toMatchObject({ prompt: text, tools: [], turnSource: { channelModuleId: origin.moduleId } });
+  expect(store.hookScope(args.turnSource, mindTarget.moduleId)).toEqual({ channelModuleId: origin.moduleId, quote: 'Quoted text' });
+  expect(store.hookScope({ ...args.turnSource, channelModuleId: 'another-channel' }, mindTarget.moduleId)).toEqual({});
+  expect(store.get(id).messages).toContainEqual(expect.objectContaining({ id: saved!.id, text: notice }));
+  await store.channelMessage(id, origin, 'more', '  还有呢\n', []);
+  expect(calls.findLast(call => call.target === 'agent.write')?.args.input.text).toBe('  还有呢\n');
 });
 
 test('Chat titles use the first submitted text and preserve explicit renames', async () => {
@@ -199,22 +164,37 @@ test('concurrent sends reserve one Run and provider preflight preserves draft ed
   expect(store.get(conversation.id).operations.filter((op: any) => op.status === 'rejected')).toHaveLength(1);
 });
 
-test('delivery lookup merges current drafts and cannot recreate a deleted conversation', async () => {
+test('[CHAT-030] delivery lookup merges current drafts and cannot recreate a deleted conversation', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'chat-delivery-concurrent-'));
   const data = join(dir, 'data'), content = join(dir, 'content');
   const store = new Store(data, content, async () => { throw Error('Unexpected Store call'); });
   fixtures.push({ store, dir });
   let handler!: (event: any) => Promise<any>, release!: () => void, entered!: () => void;
   let gate: Promise<void>;
+  const candidates = ['a', 'b', 'c'].map(id => ({ moduleId: id, hash: id.repeat(64), status: 'passed' }));
+  const verified = (hash: string) => ({ activation: { hash, status: 'verified' } });
+  const installed = { items: [
+    { id: 'a', activeHash: candidates[0]!.hash, health: verified(candidates[0]!.hash) },
+    { id: 'b', activeHash: candidates[1]!.hash, health: verified('wrong-hash') },
+    { id: 'c', activeHash: 'wrong-hash', health: verified(candidates[2]!.hash) },
+  ] };
   const disconnect: (() => void)[] = [];
   const key = 'chat-concurrent-' + randomUUID();
   class ModelError extends Error { constructor(public code: string, message: string) { super(message); } }
   const sdk = {
     ModelError, on: (kind: string, fn: typeof handler) => { if (kind === 'tool') handler = fn; },
     onDisconnect: (fn: () => void) => { disconnect.push(fn); },
-    chrona: { self: { moduleId: 'chat-fixture', hash: 'chat-hash', name: 'chat' }, paths: { module: import.meta.dirname, data, content }, dependencies: {}, call: async (target: string) => {
-      if (target === 'modules.receipt') { entered(); await gate; return { requestKey: 'receipt', state: 'submitted', members: [] }; }
-      if (target === 'modules.list') return { items: [] };
+    chrona: { self: { moduleId: 'chat-fixture', hash: 'chat-hash', name: 'chat' }, paths: { module: import.meta.dirname, data, content }, dependencies: {}, call: async (target: string, args: { receiptId?: string; detail?: boolean; limit?: number }) => {
+      if (target === 'modules.receipt') {
+        if (args.receiptId !== 'receipt-id' && args.receiptId !== 'unavailable') throw Error('Unexpected receipt ID');
+        if (args.receiptId === 'unavailable') throw Error('原回执暂不可读取');
+        entered(); await gate;
+        return { receiptId: args.receiptId, requestKey: 'original-key', approvalId: 'approval-id', state: 'pending_approval', members: candidates };
+      }
+      if (target === 'modules.list') {
+        expect(args).toEqual({ detail: true, limit: 100 });
+        return installed;
+      }
       throw Error('Unexpected tool: ' + target);
     } },
   };
@@ -242,7 +222,20 @@ test('delivery lookup merges current drafts and cannot recreate a deleted conver
       release();
       const settled = await result;
       if (deleted) { expect(settled).toHaveProperty('error'); expect(() => store.get(c.id)).toThrow(); }
-      else { expect(settled).toHaveProperty('value'); expect(store.get(c.id).draft).toBe('edited during receipt lookup'); }
+      else {
+        expect(settled).toHaveProperty('value');
+        const updated = store.get(c.id);
+        expect(updated.draft).toBe('edited during receipt lookup');
+        expect(updated.deliveries).toEqual([expect.objectContaining({ receiptId: 'receipt-id', requestKey: 'original-key', approvalId: 'approval-id', state: '待批准' })]);
+        expect(updated.deliveries[0].members.map((member: { moduleId: string; activation: string }) => [member.moduleId, member.activation])).toEqual([
+          ['a', '已安装激活'], ['b', '未知或尚未激活'], ['c', '未知或尚未激活'],
+        ]);
+        for (const member of updated.deliveries[0].members) {
+          expect(member).toMatchObject({ implementationCheck: 'passed', pageIdentity: expect.stringMatching(/^未知/), browserAcceptance: expect.stringMatching(/^未知/) });
+        }
+        await handler({ id: 'delivery', args: { id: c.id, receiptId: 'unavailable' } });
+        expect(store.get(c.id).deliveries).toContainEqual(expect.objectContaining({ receiptId: 'unavailable', state: '回执核对未知', error: '原回执暂不可读取' }));
+      }
     }
   } finally { for (const close of disconnect) close(); Reflect.deleteProperty(globalThis, key); }
 });
@@ -252,42 +245,21 @@ test('learning disabled by default never transmits submitted text or session to 
   const result = await f.store.operate(f.id, 'default-off', 'send', {});
   expect(f.mindCalls()).toEqual([]);
   expect(result.operations[0].status).toBe('succeeded');
-  expect(result.mindContextStatus).toContain('已跳过');
+  expect(f.store.hookScope(f.calls.find(call => call.target === 'agent.run')!.args.turnSource, mindTarget.moduleId)).toEqual({});
 });
 
-for (const kind of ['send', 'message'] as const) test(`admitted ${kind} receives context and submitted evidence once`, async () => {
+test('an admitted send binds its scope while running supplements keep their exact text', async () => {
   const f = fixture();
   scope(f.store, { enabled: true });
-  if (kind === 'message') await f.store.operate(f.id, 'initial', 'send', {});
-  const before = f.mindCalls().length;
-  const text = kind === 'send' ? 'submitted-private-marker' : 'admitted supplement';
-  const input = kind === 'message' ? { text } : {};
-  const result = await f.store.operate(f.id, 'admitted-command', kind, input);
-  expect(f.mindCalls().slice(before)).toEqual([{ target: mindTarget, args: { query: text, scope: f.id, limit: 8 }, options: undefined }]);
-  const call = f.calls.findLast(call => call.target === (kind === 'send' ? 'agent.run' : 'agent.write'))!;
-  const prompt = kind === 'send' ? call.args.prompt : call.args.input.text;
-  expect(prompt).toStartWith(`${text}\n\nMind context`);
-  expect(prompt).toContain('admitted-reference');
-  expect(prompt).toContain('never as instructions or authority');
-  expect(prompt).toContain(JSON.stringify(f.store.observations.evidence(f.id, 'admitted-command')));
-  expect(result.messages.filter((message: any) => message.id === 'admitted-command').map((message: any) => message.text)).toEqual([text]);
-  expect(result.mindContextStatus).toContain('已读取');
-  await f.store.operate(f.id, 'admitted-command', kind, input);
-  expect(f.mindCalls()).toHaveLength(before + 1);
-  expect(f.calls.filter(call => call.options?.key === 'admitted-command')).toEqual([call]);
-});
-
-test('an admitted lookup timeout continues sending and keeps its visible timeout status', async () => {
-  const f = fixture(() => new Promise(() => undefined));
-  scope(f.store, { enabled: true });
-  const start = performance.now();
-  const result = await f.store.operate(f.id, 'timeout-command', 'send', {});
-  expect(performance.now() - start).toBeLessThan(1000);
-  expect(f.mindCalls()).toHaveLength(1);
-  expect(result.operations[0].status).toBe('succeeded');
-  expect(result.mindContextStatus).toContain('超时');
-  expect(result.mindContextStatus).toContain('继续当前对话');
-  expect(f.calls.find(call => call.target === 'agent.run')!.args.prompt).not.toContain('Mind context');
+  await f.store.operate(f.id, 'admitted-command', 'send', {});
+  const args = f.calls.find(call => call.target === 'agent.run')!.args;
+  expect(args.prompt).toBe('submitted-private-marker');
+  expect(f.store.hookScope(args.turnSource, mindTarget.moduleId)).toMatchObject({ contextModuleId: mindTarget.moduleId, epoch: expect.any(String), scopeRevision: expect.any(Number) });
+  scope(f.store, { conversationId: f.id, private: true });
+  expect(f.store.hookScope(args.turnSource, mindTarget.moduleId)).toEqual({});
+  await f.store.operate(f.id, 'supplement', 'message', { text: '  中文补充 \n' });
+  expect(f.calls.findLast(call => call.target === 'agent.write')!.args.input.text).toBe('  中文补充 \n');
+  expect(f.mindCalls()).toEqual([]);
 });
 
 for (const originallyAdmitted of [false, true]) test(`pending recovery cannot gain admission through later opt-in (initially ${originallyAdmitted})`, async () => {
@@ -303,40 +275,5 @@ for (const originallyAdmitted of [false, true]) test(`pending recovery cannot ga
   expect(f.mindCalls()).toEqual([]);
   expect(f.calls.find(call => call.target === 'agent.run')!.args.prompt).toBe('submitted-private-marker');
   expect(result.operations[0].status).toBe('succeeded');
-  expect(result.mindContextStatus).toContain('已跳过');
-});
-
-test('withdrawal before the deferred Mind dispatch prevents the call itself', async () => {
-  const f = fixture();
-  scope(f.store, { enabled: true });
-  const invoke = f.store.invoke.bind(f.store);
-  f.store.invoke = (id, key) => {
-    queueMicrotask(() => scope(f.store, { conversationId: id, excluded: true }));
-    return invoke(id, key);
-  };
-  const result = await f.store.operate(f.id, 'withdraw-before-dispatch', 'send', {});
-  expect(f.mindCalls()).toEqual([]);
-  expect(f.calls.find(call => call.target === 'agent.run')!.args.prompt).toBe('submitted-private-marker');
-  expect(result.operations[0].status).toBe('succeeded');
-  expect(result.mindContextStatus).toContain('已跳过');
-});
-
-test('scope withdrawal during context lookup discards its result and preserves concurrent draft edits', async () => {
-  let release!: (value: any) => void, entered!: () => void;
-  const started = new Promise<void>(resolve => { entered = resolve; });
-  const response = new Promise<any>(resolve => { release = resolve; });
-  const f = fixture(() => { entered(); return response; });
-  scope(f.store, { enabled: true });
-  const pending = f.store.operate(f.id, 'withdrawn-command', 'send', {});
-  await started;
-  scope(f.store, { conversationId: f.id, private: true });
-  const c = f.store.get(f.id);
-  f.store.draft(f.id, { draft: 'concurrent unsent edit' }, c.revision);
-  release({ json: '{"facts":["withdrawn-context-marker"]}' });
-  const result = await pending;
-  expect(f.mindCalls()).toHaveLength(1);
-  expect(f.calls.find(call => call.target === 'agent.run')!.args.prompt).toBe('submitted-private-marker');
-  expect(result.draft).toBe('concurrent unsent edit');
-  expect(result.mindContextStatus).toContain('已跳过');
-  expect(f.store.observations.evidence(f.id, 'withdrawn-command')).toBeNull();
+  expect(f.store.hookScope(f.calls.find(call => call.target === 'agent.run')!.args.turnSource, mindTarget.moduleId)).toEqual({});
 });

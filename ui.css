@@ -58,3 +58,5 @@
 
 .chat-trace > div + div { border-block-start: 1px solid var(--line); }
 .chat-trace-trigger[data-panel-open] > svg { transform: rotate(90deg); }
+.chat-tool-image-button { block-size: auto; max-inline-size: 100%; padding: 0; }
+.chat-tool-image { display: block; max-inline-size: min(100%, 320px); max-block-size: 220px; object-fit: contain; }

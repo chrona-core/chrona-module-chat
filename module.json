@@ -23,13 +23,22 @@
     "modules.receipt",
     "web.page-set",
     "web.publish",
-    "mind.context",
-    "mind.updates"
+    "mind.updates",
+    "mind.before-agent-start"
   ],
   "tests": [
     "test.ts"
   ],
   "tools": [
+    {
+      "name": "agent-hook-scope",
+      "description": "Resolve the current scope of a submitted turn for the kernel's Provider callback.",
+      "visibility": ["kernel"],
+      "readOnly": true,
+      "retainInput": false,
+      "parameters": {"type": "object", "properties": {"conversationId": {"type": "string"}, "messageId": {"type": "string"}, "channelModuleId": {"type": "string"}, "admission": {"type": "string"}}, "required": ["conversationId", "messageId"]},
+      "output": {"type": "object", "properties": {"channelModuleId": {"type": "string"}, "contextModuleId": {"type": "string"}, "quote": {"type": "string"}, "epoch": {"type": "string"}, "scopeRevision": {"type": "integer"}}, "additionalProperties": false}
+    },
     {
       "name": "channel-open",
       "description": "Open a conversation owned by the calling application.",

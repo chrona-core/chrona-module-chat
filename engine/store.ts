@@ -26,7 +26,6 @@ export class ConversationStore {
   db: Database;
   version = '';
   moduleId = '';
-  mindTarget: { moduleId: string; tool: string } | null = null;
   observations: Observations;
   constructor(public data: string, public content: string, public call: Call) {
     mkdirSync(data, { recursive: true }); mkdirSync(content, { recursive: true });
@@ -50,7 +49,7 @@ export class ConversationStore {
   }
   get(id: string) {
     const row = this.db.query('SELECT value FROM conversations WHERE id=?').get(id) as any;
-    if (!row) throw Error('会话不存在');
+    if (!row) throw Object.assign(new Error('会话不存在'), { code: 'not_found' });
     const c = JSON.parse(row.value);
     c.title = conversationTitle(c);
     return c;
@@ -228,7 +227,7 @@ export class ConversationStore {
   }
   image(id: string, attachmentId: string) {
     const c = this.get(id), a = [...c.attachments, ...c.messages.flatMap((m: any) => m.attachments ?? [])].find((a: any) => a.id === attachmentId);
-    if (!a) throw Error('附件不属于此会话');
+    if (!a) throw Object.assign(new Error('附件不属于此会话'), { code: 'not_found' });
     return { mime: a.mime, base64: readFileSync(join(this.content, a.file)).toString('base64') };
   }
   newContext(id: string, confirmed: boolean) {

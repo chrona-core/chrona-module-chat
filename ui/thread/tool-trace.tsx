@@ -1,6 +1,7 @@
-import type { ComponentProps } from 'react';
-import { Button, CodeBlock, Collapsible, Markdown } from '@chrona/web-ui';
+import { useEffect, useState, type ComponentProps, type ReactNode } from 'react';
+import { Button, CodeBlock, Collapsible, InlineRenderer, Markdown } from '@chrona/web-ui';
 import { ChevronRight, Terminal } from 'lucide-react';
+import { readImagePath } from '../../file-links';
 import { useTranslation } from '../../locale';
 import type { Run } from '../../view-types';
 
@@ -43,8 +44,45 @@ function summarizeToolArgs(raw?: string) {
   ).slice(0, 3).join(' · ');
 }
 
+export function renderInlineCode(language: string, source: string, fallback: ReactNode) {
+  return <InlineRenderer input={{ slot: 'chat.markdown-code', language, source }} fallback={fallback} />;
+}
+
 export type FileLinkClick = (href: string, providerId?: string) => boolean;
-export function RunContent({ run, fallback, openHistory, onFileLink }: {run: Run; fallback?: string; openHistory(runId: string): void; onFileLink?: FileLinkClick}) {
+export function ToolImage({ path, providerId, baseDir, onFileLink }: {
+  path: string; providerId: string; baseDir?: string; onFileLink?: FileLinkClick;
+}) {
+  const t = useTranslation();
+  const [image, setImage] = useState<{ path: string; name: string; url: string }>();
+  const [error, setError] = useState<'missing' | 'unavailable'>();
+  useEffect(() => {
+    const controller = new AbortController();
+    setImage(undefined);
+    setError(undefined);
+    void (async () => {
+      const response = await fetch('/api/web/file-preview', {
+        method: 'POST', signal: controller.signal, headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ action: 'stat', providerId, path, baseDir }),
+      });
+      const entry = await response.json();
+      if (controller.signal.aborted) return;
+      if (response.ok && entry.kind === 'image' && typeof entry.url === 'string' &&
+        /^\/api\/web\/file-preview\/[0-9a-f-]{36}$/.test(entry.url)) setImage(entry);
+      else setError(entry.code === 'not_found' ? 'missing' : 'unavailable');
+    })().catch(() => { if (!controller.signal.aborted) setError('unavailable'); });
+    return () => controller.abort();
+  }, [path, providerId, baseDir]);
+  if (error) return <p role="status" className="chat-muted">{t(error === 'missing' ? '原图已不存在。' : '无法加载图片预览。')}</p>;
+  if (!image) return <p role="status" className="chat-muted">{t('正在加载图片…')}</p>;
+  const thumbnail = <img className="chat-tool-image" src={image.url} alt={image.name} loading="lazy" fetchPriority="low" onError={() => setError('unavailable')} />;
+  if (!onFileLink) return thumbnail;
+  const absolute = image.path.replace(/\\/g, '/');
+  const href = absolute.split('/').map(encodeURIComponent).join('/').replace(/^([A-Za-z])%3A\//, '$1:/');
+  return <Button variant="ghost" className="chat-tool-image-button" aria-label={`${t('查看图片')} ${image.name}`}
+    onClick={() => onFileLink(`file://${href.startsWith('/') ? '' : '/'}${href}`, providerId)}>{thumbnail}</Button>;
+}
+
+export function RunContent({ run, fallback, openHistory, onFileLink, baseDir }: {run: Run; fallback?: string; openHistory(runId: string): void; onFileLink?: FileLinkClick; baseDir?: string}) {
   const t = useTranslation();
   const transcript = run.transcript ?? [];
   type ToolPart = Exclude<(typeof transcript)[number], {kind: 'text'}>;
@@ -80,22 +118,29 @@ export function RunContent({ run, fallback, openHistory, onFileLink }: {run: Run
     steps.push(step);
   }
   return <>
-    {blocks.map((block, index) => block.kind === 'text' ? <Markdown key={index} content={block.text} onLinkClick={onFileLink ? href => onFileLink(href, run.providerId) : undefined} /> : <Trace key={index}>
+    {blocks.map((block, index) => block.kind === 'text' ? <Markdown key={index} content={block.text} renderCode={run.ended ? renderInlineCode : undefined} onLinkClick={onFileLink ? href => onFileLink(href, run.providerId) : undefined} /> : <Trace key={index}>
       {block.steps.map(({call, result}, i) => {
         const key = call?.callId ?? result?.callId ?? i;
         const toolName = call?.tool || result?.tool || t('工具执行');
         const summary = summarizeToolArgs(call?.args).replace(/\r\n?|\n/g, ' ↵ ').trim();
         const hasError = result?.error || (!result && run.ended);
-        const output = result?.text || (hasError ? t('未收到工具结果') : result ? t('无输出') : undefined);
+        const imagePath = run.providerId && (result || run.ended) && !result?.error ? readImagePath(call?.tool, call?.args) : undefined;
+        const output = result?.text || (imagePath ? undefined : hasError ? t('未收到工具结果') : result ? t('无输出') : undefined);
         const line = <TraceLine status={hasError ? 'error' : !result ? 'running' : undefined}><Terminal aria-hidden="true" /><strong>{toolName}</strong>{summary && <code title={summary}>{summary}</code>}{(hasError || !result) && <span className={hasError ? 'chat-run-error' : undefined}>{hasError ? t('失败') : t('执行中')}</span>}</TraceLine>;
-        return <div key={key}>{output === undefined ? line : <TraceCollapsible>
+        return <div key={key}>{output === undefined && !imagePath ? line : <TraceCollapsible>
           <TraceCollapsibleTrigger>{line}</TraceCollapsibleTrigger>
-          <TraceCollapsibleContent><CodeBlock code={output} /></TraceCollapsibleContent>
+          <TraceCollapsibleContent>
+            {output !== undefined && (result?.tool && typeof result.text === 'string'
+              ? <InlineRenderer input={{ slot: 'chat.tool-result', tool: result.tool, callId: result.callId ?? call?.callId,
+                text: result.text, error: result.error === true }} fallback={<CodeBlock code={output} />} />
+              : <CodeBlock code={output} />)}
+            {imagePath && run.providerId && <ToolImage path={imagePath} providerId={run.providerId} baseDir={baseDir} onFileLink={onFileLink} />}
+          </TraceCollapsibleContent>
         </TraceCollapsible>}</div>;
       })}
     </Trace>)}
     {run.liveReply && <Markdown content={run.liveReply} onLinkClick={onFileLink ? href => onFileLink(href, run.providerId) : undefined} />}
-    {!blocks.some(b => b.kind === 'text') && fallback && <Markdown content={fallback} onLinkClick={onFileLink ? href => onFileLink(href, run.providerId) : undefined} />}
+    {!blocks.some(b => b.kind === 'text') && fallback && <Markdown content={fallback} renderCode={run.ended ? renderInlineCode : undefined} onLinkClick={onFileLink ? href => onFileLink(href, run.providerId) : undefined} />}
     {run.executionError && <p className="chat-run-error">{run.executionError === '执行已中断' ? t('执行已中断') :
       run.executionError === '执行未完成' ? t('执行未完成') : run.executionError}</p>}
     {run.error && <p className="chat-run-error">{run.error}</p>}

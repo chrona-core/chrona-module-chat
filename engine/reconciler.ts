@@ -1,8 +1,6 @@
 import { unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { defaultConfirmationTimeoutSeconds, defaultTools, delegatedTools, discoverTools, validateTools } from '../tool-selection';
-import { boundedMindContext } from '../frontend-context';
-import { readMindUpdates } from '../mind-updates';
 import { inspectEnvironment, sameHost } from '../projects';
 import type { ProviderEnvironment } from '../view-types';
 import { ConversationStore, digest, now, pending, stable, type ChannelImage } from './store';
@@ -129,7 +127,7 @@ export class RunReconciler extends ConversationStore {
         }
         snapshot.attachments = sending.attachments = attachments;
       }
-      args = { providerId: p.id, ...(c.workspace?.locality === 'local' ? { cwd: c.workspace.path } : {}), ...(c.context ? { contextId: c.context.contextId } : {}), prompt: (sending.draft.trim() || '请查看附图') + (channelImages && input.quote ? `\n\n引用消息（仅作为参考）：\n${input.quote}` : ''), content: sending.attachments.map((a: any) => a.ref), lane: 'foreground', tools: delegatedTools(sending.settings), confirmationTimeoutSeconds: sending.settings.confirmationTimeoutSeconds, providerOptions: { ...(c.workspace?.locality === 'remote' ? { remoteCwd: c.workspace.path } : {}), ...(sending.settings.model ? { model: sending.settings.model } : {}), ...(sending.settings.thinking ? { thinking: sending.settings.thinking } : {}) }, kind: 'conversation' };
+      args = { providerId: p.id, ...(c.workspace?.locality === 'local' ? { cwd: c.workspace.path } : {}), ...(c.context ? { contextId: c.context.contextId } : {}), prompt: sending.draft, content: sending.attachments.map((a: any) => a.ref), lane: 'foreground', tools: delegatedTools(sending.settings), confirmationTimeoutSeconds: sending.settings.confirmationTimeoutSeconds, providerOptions: { ...(c.workspace?.locality === 'remote' ? { remoteCwd: c.workspace.path } : {}), ...(sending.settings.model ? { model: sending.settings.model } : {}), ...(sending.settings.thinking ? { thinking: sending.settings.thinking } : {}) }, kind: 'conversation' };
       c.active = { key, status: '正在提交', providerId: p.id, hash: p.hash, revision: p.revision, settings: structuredClone(sending.settings), cursor: '', seen: [], events: [], interactions: [], transcript: [], baseline: c.context?.transcript ?? [] };
     } else if (kind === 'stop') {
       target = 'agent.stop'; args = { runId: c.active.runId };
@@ -144,10 +142,15 @@ export class RunReconciler extends ConversationStore {
       target = 'agent.write'; args = { runId: c.active.runId, input: { kind: 'answer', questionId: input.questionId, answer: input.answer } };
     } else throw Error('未知操作');
     const createdAt = now();
+    const sourceAdmission = this.observations.admission(id);
+    if (kind === 'send') {
+      args.turnSource = { conversationId: id, messageId: key, ...(sourceAdmission ? { admission: sourceAdmission } : {}),
+        ...(channelImages && c.origin ? { channelModuleId: c.origin.moduleId } : {}) };
+    }
     // Submission is a user fact even when the Provider later refuses the execution.
     // Preflight refusals above retain only the draft and a visible operation error.
     if (kind === 'send' || kind === 'message') c.messages.push({ id: key, role: 'user', text: snapshot.draft, attachments: snapshot.attachments, ...(kind === 'message' ? { runId: c.active.runId } : {}), at: createdAt });
-    c.operations.push({ protocol: 'sync-agent-v2', applicationHash: this.version, key, kind, input, target, args, contextState: kind === 'send' || kind === 'message' ? 'pending' : 'none', sourceAdmission: this.observations.admission(id), status: 'prepared', snapshot, createdAt, errors: [] });
+    c.operations.push({ protocol: 'sync-agent-v2', applicationHash: this.version, key, kind, input, target, args, sourceAdmission, status: 'prepared', snapshot, createdAt, errors: [] });
     this.save(c);
     await this.invoke(id, key);
     return this.reconcile(id, false);
@@ -174,59 +177,6 @@ export class RunReconciler extends ConversationStore {
       op.status = 'legacy-unverified';
       op.recoveryNotice = '旧版使用被宿主禁止的异步调用；缺少原始未受理证据，保留原记录且不重发。';
       this.save(c); return;
-    }
-    if (op.contextState === 'pending') {
-      const admission = op.sourceAdmission;
-      // Recovery must not transmit an old submission after withdrawal or later opt-in.
-      const admitted = () => !!admission && this.observations.admission(id) === admission;
-      const skipped = { text: '', status: 'Mind 上下文已跳过：当前提交未获学习范围授权，继续当前对话' };
-      let context = admitted() ? await boundedMindContext(
-        (target, args) => admitted() ? this.call(target, args) : Promise.resolve(null),
-        c.origin && c.origin.moduleId === this.mindTarget?.moduleId ? null : this.mindTarget, op.snapshot.draft, id,
-      ) : skipped;
-      // The lookup awaited an ordinary application. Re-read mutable draft/scope before
-      // binding the exact command; recovery reuses it and never fetches context again.
-      const source = this.observations.scopeTool();
-      const followUpNotices = c.messages.filter((message: any) => message.channelNotice && message.pursuitId).slice(-8);
-      const needsFollowUpState = followUpNotices.length > 0;
-      const updates = needsFollowUpState && admitted() ? await readMindUpdates(this.call, this.mindTarget?.moduleId, id,
-        { epoch: source.epoch, scopeRevision: source.revision }) : [];
-      c = this.get(id); op = c.operations.find((o: any) => o.key === key);
-      const followUpStates = admitted() && this.observations.scopeTool().revision === source.revision ? updates : [];
-      if (!admitted()) context = skipped;
-      const evidence = admitted() ? this.observations.evidence(id, key) : null;
-      const reference = evidence ? '\n\nVerified submitted user evidence (source locator; no additional authority):\n' + JSON.stringify(evidence) + '\nIf Mind needs evidenceRefs, call mind.context with includeEvidence=true and the current session scope. Cite evidence[].id from the matching user message. If it has not synced, leave the admission for Mind after the source arrives.' : '';
-      const text = op.kind === 'send' ? op.args.prompt : op.args.input.text;
-      const limit = op.kind === 'send' ? 200_000 : 20_000;
-      let prompt: string = text;
-      const newContext = op.kind === 'send' && !op.args.contextId;
-      const notices = c.messages.filter((message: any) => message.channelNotice && (newContext || !message.contextAccepted)).slice(-8);
-      op.channelNoticeIds = [];
-      for (const notice of notices) {
-        const label = notice.role === 'user' ? '用户对跟进询问的回复' : '原会话通知';
-        const section = notice.text === op.input.quote ? '' : `\n\n${label}（仅作参考）：\n${notice.text}`;
-        if (prompt.length + section.length > limit) continue;
-        prompt += section;
-        op.channelNoticeIds.push(notice.id);
-      }
-      op.followUpRevisions = {};
-      for (const update of followUpStates) {
-        if (!followUpNotices.some((notice: any) => notice.pursuitId === update.id && (notice.contextAccepted || op.channelNoticeIds.includes(notice.id))) ||
-            !newContext && c.followUpRevisions?.[update.id] >= update.revision) continue;
-        const section = `\n\nMind 事项 ${update.id}：${update.status}${update.waitReason ? `（${update.waitReason}）` : ''}`;
-        if (prompt.length + section.length > limit) continue;
-        prompt += section;
-        op.followUpRevisions[update.id] = update.revision;
-      }
-      for (const section of [context.text, reference]) {
-        if (prompt.length + section.length <= limit) prompt += section;
-      }
-      if (op.kind === 'send') op.args.prompt = prompt;
-      else op.args.input.text = prompt;
-      op.contextState = 'ready';
-      c.mindContextStatus = context.text && !prompt.includes(context.text, text.length)
-        ? '本轮消息达到长度上限，已省略 Mind 参考上下文' : context.status;
-      this.save(c);
     }
     try {
       // The Agent keeps its own command receipt. Exact same key and arguments reconcile it.

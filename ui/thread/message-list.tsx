@@ -6,7 +6,7 @@ import type { Attachment, Conversation, Run } from '../../view-types';
 
 import { latestUsage } from '../../controller/provider-telemetry';
 import { MessageFooter } from './message-footer';
-import { RunContent, type FileLinkClick } from './tool-trace';
+import { renderInlineCode, RunContent, type FileLinkClick } from './tool-trace';
 
 const { MessageScroller, MessageItem, UserBubble } = ConversationKit;
 function runPlainText(run?: Run, fallback?: string) {
@@ -71,14 +71,14 @@ export function Thread({ conversation, previews, contentUrl, showImage, answer, 
       const Body = message.role === 'user' ? UserBubble : MessageItem;
       const copyable = message.role !== 'user' ? runPlainText(message.run, message.text) : '';
       return <Body key={message.id} author={t(message.role === 'user' ? '你' : '助手')} time={message.at} actions={copyable ? <CopyReplyButton text={copyable} /> : undefined}>
-        {message.role === 'user' ? <p className="chat-user-text">{message.text}</p> : message.run ? <RunContent run={message.run} fallback={message.text} openHistory={openHistory} onFileLink={onFileLink} /> : <Markdown content={message.text} onLinkClick={onFileLink ? href => onFileLink(href) : undefined} />}
+        {message.role === 'user' ? <p className="chat-user-text">{message.text}</p> : message.run ? <RunContent run={message.run} fallback={message.text} openHistory={openHistory} onFileLink={onFileLink} baseDir={conversation?.workspace?.path} /> : <Markdown content={message.text} renderCode={renderInlineCode} onLinkClick={onFileLink ? href => onFileLink(href) : undefined} />}
         {message.run?.interactions?.filter(item => item.source === 'tool-confirmation' && item.status !== 'pending').map(item => <Question key={item.id} item={item} disabled answer={answer.bind(null, item.id)} />)}
         {message.attachments?.map(file => <Button key={file.id} variant="outline" size="sm" className="chat-thumbnail" onClick={() => showImage(file)}><img src={contentUrl(file)} alt="" />{file.name}</Button>)}
         <MessageFooter usage={latestUsage(message.run)} />
         {receipt(message.id)}
       </Body>;
     })}
-    {active && <MessageItem author={t('助手')} actions={<CopyReplyButton text={runPlainText(active)} />}><RunContent run={active} openHistory={openHistory} onFileLink={onFileLink} />
+    {active && <MessageItem author={t('助手')} actions={<CopyReplyButton text={runPlainText(active)} />}><RunContent run={active} openHistory={openHistory} onFileLink={onFileLink} baseDir={conversation?.workspace?.path} />
       {!active.transcript?.length && !active.liveReply && !active.error && <p role="status">{t('正在准备回复…')}</p>}
       {active.interactions?.filter(item => item.status === 'pending' || item.source === 'tool-confirmation').map(item => <Question key={item.id} item={item} disabled={answering(item.id)} answer={value => answer(item.id, value)} />)}
     </MessageItem>}

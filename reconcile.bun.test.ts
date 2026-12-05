@@ -49,7 +49,7 @@ async function fixture(fn: (f: any) => Promise<void>) {
   } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
 }
 
-test('a recovered admitted send preserves its historical image and a later draft', async()=>{
+test('[CHAT-019] a recovered admitted send preserves its historical image and a later draft', async()=>{
  const dir=mkdtempSync(join(tmpdir(),'chat-recovered-image-'));
  const store=new Store(join(dir,'data'),join(dir,'content'),async(target)=>{
   if(target==='agent.providers')return {items:[{id:'pi',available:true,hash:'h',revision:'v',capabilities:{conversation:true,images:true}}]};
@@ -59,8 +59,12 @@ test('a recovered admitted send preserves its historical image and a later draft
  try{
   store.version='old';let c=store.create('pi');c=store.upload(c.id,{base64:'iVBORw0KGgo=',name:'old.png',mime:'image/png'});
   const attachment=c.attachments[0].id;c=store.draft(c.id,{draft:'original'},c.revision);c=await store.operate(c.id,'send','send',{});
+  expect(c.operations).toEqual([expect.objectContaining({ key: 'send', status: 'unknown' })]);
+  expect(() => store.detach(c.id, attachment)).toThrow('待确认的发送仍引用此图片');
+  expect(store.get(c.id).attachments.map((item: { id: string }) => item.id)).toEqual([attachment]);
   store.draft(c.id,{draft:'next message'},c.revision);store.version='new';c=await store.reconcile(c.id);
   expect(c.attachments).toEqual([]);expect(c.draft).toBe('next message');store.detach(c.id,attachment);
+  expect(c.messages).toEqual(expect.arrayContaining([expect.objectContaining({ text: 'original', attachments: [expect.objectContaining({ id: attachment })] })]));
   expect(store.image(c.id,attachment).base64).toBe('iVBORw0KGgo=');
  }finally{store.close();rmSync(dir,{recursive:true,force:true});}
 });
@@ -155,7 +159,7 @@ for (const outcome of ['unknown', 'unconfirmed', 'confirmed']) {
 }
 
 for (const failure of [false, true]) {
-  test(`late read ${failure ? 'error' : 'completion'} cannot change a newer active run`, async () => {
+  test(`[JOURNEY-004] late read ${failure ? 'error' : 'completion'} cannot change a newer active run`, async () => {
     await fixture(async ({ store, id, reads, hold }: any) => {
       const read = hold(), poll = store.reconcile(id, false);
       await read.started;
@@ -175,7 +179,7 @@ for (const failure of [false, true]) {
   });
 }
 
-test('late same-run response cannot rewind a cursor advanced by another reader', async () => {
+test('[JOURNEY-004] late same-run response cannot rewind a cursor advanced by another reader', async () => {
   await fixture(async ({ store, id, reads, hold }: any) => {
     const read = hold(), poll = store.reconcile(id, false);
     await read.started;
@@ -208,7 +212,7 @@ test('each bounded page is merged and saved before the next await', async () => 
   });
 });
 
-test('read failure preserves concurrent draft and stop state', async () => {
+test('[JOURNEY-004] read failure preserves concurrent draft and stop state', async () => {
   await fixture(async ({ store, id, hold, commandError }: any) => {
     const read = hold(), poll = store.reconcile(id, false);
     await read.started;
@@ -228,7 +232,7 @@ test('read failure preserves concurrent draft and stop state', async () => {
   });
 });
 
-test('recover=false never replays an unknown command; recover=true reuses its exact intent', async () => {
+test('[JOURNEY-004] recover=false never replays an unknown command; recover=true reuses its exact intent', async () => {
   await fixture(async ({ store, id, calls, reads, commandError }: any) => {
     commandError('unknown');
     await store.operate(id, 'more', 'message', { text: 'original instruction' });
@@ -267,7 +271,7 @@ test('recover=false leaves an unknown send without a run ID untouched', async ()
 });
 
 for (const failure of [false, true]) {
-  test(`overlapping terminal reads archive once when the delayed read ${failure ? 'fails' : 'succeeds'}`, async () => {
+  test(`[JOURNEY-004] overlapping terminal reads archive once when the delayed read ${failure ? 'fails' : 'succeeds'}`, async () => {
     await fixture(async ({ store, id, reads, hold }: any) => {
       const read = hold(), poll = store.reconcile(id, false);
       await read.started;

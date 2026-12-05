@@ -6,7 +6,6 @@ import { Store } from './engine/channels';
 import type { Call } from './engine/store';
 
 const identity = { moduleId: 'chat-observations-fixture', hash: 'chat-fixture-hash-v1' };
-const mindTarget = { moduleId: 'mind-fixture', tool: 'context' };
 const stores = new Set<Store>();
 const directories = new Set<string>();
 const byteLength = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
@@ -19,7 +18,6 @@ function fixture(call: Call = async target => { throw Error(`Unexpected external
     const store = new Store(join(dir, 'data'), join(dir, 'content'), call);
     store.moduleId = identity.moduleId;
     store.version = identity.hash;
-    store.mindTarget = mindTarget;
     stores.add(store);
     return store;
   };
@@ -78,18 +76,11 @@ function feed(store: Store, after = '0') {
   throw Error('Observation feed did not terminate');
 }
 
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>(done => { resolve = done; });
-  return { promise, resolve };
-}
-
-function agentFixture(context: () => Promise<any> = async () => ({ json: JSON.stringify({ facts: ['mind-reference'] }) })) {
+function agentFixture() {
   const calls: { target: any; args: any; options: any }[] = [];
   const state = { failNextRun: false, terminal: false, transcript: [] as any[], items: [] as any[] };
   const call: Call = async (target, args, options) => {
     calls.push({ target, args: structuredClone(args), options: structuredClone(options) });
-    if (typeof target === 'object' && target.moduleId === mindTarget.moduleId && target.tool === 'context') return context();
     if (target === 'agent.providers') return { items: [{ id: 'pi', available: true, hash: 'provider-hash', revision: 'provider-v1', capabilities: { conversation: true, images: true } }] };
     if (target === 'agent.run') {
       if (state.failNextRun) {
@@ -189,37 +180,27 @@ test('save rolls back the main record and observation writes when the observatio
   expect(correction).toMatchObject({ kind: 'correction', object: { ...ref, revision: 2 }, retracts: [beforeFeed.find(event => event.object.kind === ref.kind && event.object.id === ref.id).id], content: { text: 'committed correction' } });
 });
 
-test('a sent user fact is persisted and snapshot-verifiable before Mind context resolves or Agent runs', async () => {
-  const entered = deferred<void>();
-  const context = deferred<any>();
-  const agent = agentFixture(() => { entered.resolve(); return context.promise; });
-  const { store } = fixture(agent.call);
-  const enabled = scope(store);
+test('the submitted fact is persisted and verifiable when Agent receives the exact input', async () => {
+  const { store } = fixture(async (target, args) => {
+    if (target === 'agent.providers') return { items: [{ id: 'pi', available: true, hash: 'provider-hash', revision: 'v1', capabilities: { conversation: true } }] };
+    if (target === 'agent.run') {
+      expect(args.prompt).toBe('  submitted text\n');
+      const evidence = store.observations.evidence(args.turnSource.conversationId, args.turnSource.messageId)!;
+      const snapshot = store.observations.snapshot({ objectRef: evidence.objectRef, expectedRevision: evidence.objectRef.revision });
+      expect(snapshot.items).toEqual([expect.objectContaining({ actor: 'user', content: expect.objectContaining({ text: '  submitted text\n' }) })]);
+      return { runId: 'run', contextId: 'context', status: 'running' };
+    }
+    if (target === 'agent.read') return { run: { runId: 'run', active: true }, items: [], interactions: [] };
+    throw Error(`Unexpected call ${JSON.stringify(target)}`);
+  });
+  scope(store);
   const c = store.create('pi');
-  store.draft(c.id, { draft: 'submitted before lookup' }, c.revision);
-  const pending = store.operate(c.id, 'held-context-send', 'send', {});
-  let evidence: any;
-  try {
-    await entered.promise;
-    expect(agent.calls.filter(call => call.target === 'agent.run')).toEqual([]);
-    expect(store.get(c.id).messages).toEqual([expect.objectContaining({ id: 'held-context-send', role: 'user', text: 'submitted before lookup' })]);
-    evidence = store.observations.evidence(c.id, 'held-context-send');
-    expect(evidence).toEqual({ source: { ...identity, epoch: enabled.epoch }, objectRef: { ...messageRef(c.id, 'held-context-send'), revision: 1 }, actor: 'user', scopeRevision: enabled.revision });
-    const snapshot = store.observations.snapshot({ objectRef: evidence.objectRef, expectedRevision: evidence.objectRef.revision });
-    expect(snapshot.source).toEqual(evidence.source);
-    expect(snapshot.items).toEqual([expect.objectContaining({ actor: 'user', content: expect.objectContaining({ text: 'submitted before lookup' }) })]);
-    expect(agent.calls.filter(call => typeof call.target === 'object')).toEqual([{ target: mindTarget, args: { query: 'submitted before lookup', scope: c.id, limit: 8 }, options: undefined }]);
-  } finally {
-    context.resolve({ json: JSON.stringify({ facts: ['held-context-reference'] }) });
-    await pending;
-  }
-  const runs = agent.calls.filter(call => call.target === 'agent.run');
-  expect(runs).toHaveLength(1);
-  expect(runs[0]!.args.prompt).toContain('held-context-reference');
-  expect(runs[0]!.args.prompt).toContain(JSON.stringify(evidence));
+  store.draft(c.id, { draft: '  submitted text\n' }, c.revision);
+  const result = await store.operate(c.id, 'bound-send', 'send', {});
+  expect(result.operations[0].status).toBe('succeeded');
 });
 
-test('retry after an uncertain dispatch reuses exact arguments and key, fetching Mind context once', async () => {
+test('retry after an uncertain dispatch reuses exact arguments and key, without querying Mind', async () => {
   const agent = agentFixture();
   agent.state.failNextRun = true;
   const { store, reopen } = fixture(agent.call);
@@ -227,7 +208,7 @@ test('retry after an uncertain dispatch reuses exact arguments and key, fetching
   const c = store.create('pi');
   store.draft(c.id, { draft: 'original submitted text' }, c.revision);
   const first = await store.operate(c.id, 'stable-send', 'send', {});
-  expect(first.operations[0]).toMatchObject({ status: 'unknown', contextState: 'ready' });
+  expect(first.operations[0]).toMatchObject({ status: 'unknown' });
   expect(agent.calls.filter(call => call.target === 'agent.run')).toHaveLength(1);
   const recovered = reopen(store);
   recovered.draft(c.id, { draft: 'later draft must not replace arguments' }, recovered.get(c.id).revision);
@@ -239,10 +220,8 @@ test('retry after an uncertain dispatch reuses exact arguments and key, fetching
   expect(runs).toHaveLength(2);
   expect(runs[1]).toEqual(runs[0]);
   expect(runs[0]!.options).toEqual({ key: 'stable-send' });
-  expect(runs[0]!.args.prompt).toContain('mind-reference');
-  expect(runs[0]!.args.prompt).toContain('original submitted text');
-  expect(runs[0]!.args.prompt).not.toContain('later draft');
-  expect(agent.calls.filter(call => typeof call.target === 'object')).toHaveLength(1);
+  expect(runs[0]!.args.prompt).toBe('original submitted text');
+  expect(agent.calls.filter(call => typeof call.target === 'object')).toHaveLength(0);
   await expect(recovered.operate(c.id, 'stable-send', 'send', { changed: true })).rejects.toThrow(/不能改变/);
   expect(agent.calls.filter(call => call.target === 'agent.run')).toHaveLength(2);
 });

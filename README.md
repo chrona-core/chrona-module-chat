@@ -54,7 +54,7 @@ bun run test
 | Chrona 应用检查 | `module.json` 声明的 `test.ts` | 由 Chrona 应用检查流程提供 `chrona/testing` SDK 进程测试工具。 |
 | Chrona 内核集成 | `host-agent.integration.test.ts`，运行命令见下方 | 同级 `../Chrona` checkout、已安装的内核依赖、已生成的 Prisma 客户端和临时 SQLite 数据库。使用离线 Provider 替身。 |
 | Chat 与 Mind 组合测试 | `bun test ./integration/chat-mind-updates.bun.test.ts` | 同级 `../chrona-module-mind` checkout 及其依赖。 |
-| 浏览器检查 | 在 `../chrona-module-web` 执行 `bun run ./chat-viewport.browser-test.ts` | Web、Chat 和 File Viewer 构建产物，以及 `CHRONA_TEST_CHROME` 指向的 Chromium。 |
+| 浏览器检查 | 在 `../chrona-module-web` 执行 `bun run test:browser chat-viewport.browser-test.ts` | Web、Chat、File Viewer 和 Mermaid 构建产物，以及 Web 仓库的 Playwright 依赖和 Chromium。 |
 
 内核集成测试会在导入数据库模块时初始化数据库。从本目录运行时指定同级 Chrona checkout 的迁移目录，并隔离数据库和配置。
 
@@ -70,5 +70,9 @@ bun run test
   bun test ./host-agent.integration.test.ts
 )
 ```
+
+在 `../chrona-module-web` 执行 `bun run test:browser` 会运行 Web 的全部浏览器用例。默认使用 Playwright 配套的 Chromium，缺少配套浏览器时可在 Web 仓库运行 `bun --bun playwright install chromium`。需要使用外部 Chromium 时，运行 `CHRONA_TEST_CHROME=/path/to/chromium bun run test:browser chat-viewport.browser-test.ts`，其中 `CHRONA_TEST_CHROME` 指向 Chromium 可执行文件。
+
+Remote Chat 的浏览器检查在 `../chrona-module-remote` 执行 `bun run test:browser`。Remote 有自己的 Playwright 依赖，同样默认使用 Playwright 配套的 Chromium，也支持用 `CHRONA_TEST_CHROME` 指定 Chromium 可执行文件。
 
 浏览器检查使用真实 Web 宿主加载已登记的 Chat 页面产物，复用宿主鉴权、SSE 和附件路由。Provider 和外部应用使用离线夹具。
