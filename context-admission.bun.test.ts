@@ -68,7 +68,7 @@ test('existing conversations default to a day and forward saved per-tool prefere
 test('Author preparation skips confirmation while submit and other applications keep their policy', async () => {
   const { store, id, calls } = fixture();
   const conversation = store.get(id);
-  const tools = [{ moduleId: 'author-id', tool: 'prepare-submission' }, { moduleId: 'author-id', tool: 'checkout' },
+  const tools = [{ moduleId: 'author-id', tool: 'template' }, { moduleId: 'author-id', tool: 'checkout' },
     { moduleId: 'author-id', tool: 'submit' }, { moduleId: 'another-id', tool: 'validate' }];
   store.draft(id, { settings: { ...conversation.settings, tools } }, conversation.revision);
   await store.operate(id, 'author-preparation', 'send', {});

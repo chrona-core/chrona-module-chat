@@ -243,7 +243,7 @@ test('a remote project keeps its node, draft and exact Run receipts through reco
   }
 });
 
-test("real outbound tool declarations require confirmation in the Chat Run catalog", async () => {
+test("outbound RPCs stay out of the Chat Run catalog and require confirmation when explicitly selected", async () => {
   const f = await fixture();
   const caller = await f.installCaller("chat", ["owner:tools"]);
   const origin = { ...kernelOrigin(f.workspaceId), caller };
@@ -253,7 +253,9 @@ test("real outbound tool declarations require confirmation in the Chat Run catal
     const hash = await installTestModuleVersion(f.ports, row, manifest);
     const selection = { moduleId: row.id, tool, confirmation: false as const };
     const { output } = await callSync(f.ports, origin, "modules.tools", { audience: "user", query: `${name}.${tool}` });
-    expect(output).toMatchObject({ items: [expect.objectContaining({ target: { moduleId: row.id, tool }, hash, policy: "ask" })] });
+    expect(output).toMatchObject({ items: [] });
+    const { output: reference } = await callSync(f.ports, origin, "modules.tools", { target: { moduleId: row.id, tool } });
+    expect(reference).toMatchObject({ target: { moduleId: row.id, tool }, source: { hash }, admission: { policy: "ask" } });
     const selected = await selectContextTools(f.ports, { workspaceId: f.workspaceId, ownerId: "owner", caller }, [selection]);
     expect(selected.entries).toMatchObject([{ tool: { policy: "ask" }, confirmation: { previewFields: expect.any(Array) } }]);
   }
@@ -289,22 +291,22 @@ test.each([
   const content = join(platform, "content", author.id);
   const dir = "sources/offline-candidate";
   const name = "offline-candidate";
-  await mkdir(join(content, dir), { recursive: true });
+  const workspace = join(f.dataDir, "author-workspace");
+  await mkdir(workspace);
   const baseline = change === "first activation" ? null : await f.installCaller(name);
   const candidate = { name, entry: "index.ts", keepAlive: true,
     scopes: change === "scope" ? ["owner:tools"] : [], secrets: change === "secret" ? ["service_key"] : [] };
-  await writeFile(join(content, dir, "module.json"), JSON.stringify(candidate));
-  await writeFile(join(content, dir, "index.ts"), "export {};\n");
-  await writeFile(join(content, dir, "chrona-material.json"), JSON.stringify({ schema: 1, source: ["module.json", "index.ts"], artifacts: [],
-    build: { commands: [], toolchain: "bun", target: "test" } }));
-  const digest = moduleMaterialDigest(await snapshotModuleMaterial(content, dir));
+  await writeFile(join(workspace, "module.json"), JSON.stringify(candidate));
+  await writeFile(join(workspace, "index.ts"), "export {};\n");
+  const submission = { item: { name, dir, intent: { changes: ["Update offline candidate"] } },
+    material: { from: workspace, source: ["module.json", "index.ts"], build: { commands: [], toolchain: "bun", target: "test" } } };
 
   const origin = { ...kernelOrigin(f.workspaceId), caller: chat };
   const owner = { ...kernelOrigin(f.workspaceId), caller: { kind: "owner" as const, via: null } };
   const store = new Store(join(f.dataDir, "chat-data"), join(f.dataDir, "chat-content"),
     async (target, args, options) => (await callSync(f.ports, origin, target, args, options)).output);
   cleanups.push(async () => { store.close(); });
-  const selection = ["prepare-submission", "submit"].map(tool => ({ moduleId: author.id, tool }));
+  const selection = [{ moduleId: author.id, tool: "submit" }];
   const conversation = store.create("offline", selection);
   store.draft(conversation.id, { draft: "Prepare and submit the offline candidate",
     settings: { ...conversation.settings, confirmationTimeoutSeconds: 60 } }, 0);
@@ -316,14 +318,12 @@ test.each([
   if (!run) throw new Error("Chat did not queue a foreground Run");
 
   const tools = createTools(f.ports);
-  const prepared = await tools.call(run.token, "m_author_prepare_submission", {
-    input: { item: { name, dir, intent: { changes: ["Update offline candidate"] } } },
-  }, { timeoutSeconds: 5 });
-  expect(prepared).toMatchObject({ result: { item: { materialDigest: digest }, target: { name, expectedActiveHash: baseline?.hash ?? null } } });
-  const submitted = await tools.call(run.token, "m_author_submit", prepared.result, { key: "submit-once", timeoutSeconds: 8 });
+  const submitted = await tools.call(run.token, "m_author_submit", submission, { key: "submit-once", timeoutSeconds: 8 });
+  const digest = moduleMaterialDigest(await snapshotModuleMaterial(content, dir));
   const receipt = submitted.result as { receiptId: string; member: { moduleId: string; hash: string } };
-  expect(submitted).toMatchObject({ result: { state: "submitted", approvalId: null, member: { materialDigest: digest, selected: false } } });
-  expect(await tools.call(run.token, "m_author_submit", prepared.result, { key: "submit-once" })).toEqual(submitted);
+  expect(submitted).toMatchObject({ result: { state: "submitted", approvalId: null,
+    member: { materialDigest: digest, expectedActiveHash: baseline?.hash ?? null, selected: false } } });
+  expect(await tools.call(run.token, "m_author_submit", submission, { key: "submit-once" })).toEqual(submitted);
   expect((await store.reconcile(conversation.id)).active?.interactions).toEqual([]);
   await runs.finish(run.id, { outcome: "finished", sessionId: null, error: null }, { stopEvidence: "provider_exited" });
 

@@ -41,6 +41,7 @@
     },
     {
       "name": "channel-open",
+      "agentTool": false,
       "description": "Open a conversation owned by the calling application.",
       "visibility": ["modules"],
       "idempotent": true,
@@ -49,6 +50,7 @@
     },
     {
       "name": "channel-send",
+      "agentTool": false,
       "retainInput": false,
       "description": "Submit a message to a conversation opened by the calling application.",
       "visibility": ["modules"],
@@ -58,6 +60,7 @@
     },
     {
       "name": "channel-origin",
+      "agentTool": false,
       "description": "Return the original channel for a conversation currently shared with Mind.",
       "visibility": ["modules"],
       "readOnly": true,
@@ -66,6 +69,7 @@
     },
     {
       "name": "channel-record-notice",
+      "agentTool": false,
       "description": "Record one accepted delivery in the calling application's conversation, identified by its external delivery receipt.",
       "visibility": ["modules"],
       "idempotent": true,
@@ -75,6 +79,7 @@
     },
     {
       "name": "channel-status",
+      "agentTool": false,
       "readOnly": true,
       "description": "Reconcile and read the outcome of one request in the calling application’s conversation.",
       "visibility": ["modules"],
@@ -84,6 +89,7 @@
     },
     {
       "name": "catalog",
+      "agentTool": false,
       "readOnly": true,
       "description": "发现真实 Provider 配置与按应用分组的工具",
       "visibility": [
@@ -134,10 +140,11 @@
         "additionalProperties": false
       }
     },
-    {"name": "browse-directories","description": "浏览所选执行节点上的目录","visibility": ["owner"],"readOnly": true,"idempotent": true,"parameters": {"type": "object","properties": {"providerId": {"type": "string"},"path": {"type": "string"},"includeHidden": {"type": "boolean"}},"required": ["providerId"]},"output": {"type": "object","properties": {"json": {"type": "string"}},"required": ["json"],"additionalProperties": false}},
-    {"name": "project","description": "管理 Chat 项目","visibility": ["owner"],"idempotent": true,"parameters": {"type": "object","properties": {"action": {"type": "string","enum": ["list","create","update","remove"]},"id": {"type": "string"},"providerId": {"type": "string"},"path": {"type": "string"},"name": {"type": "string"},"pinned": {"type": "boolean"},"archived": {"type": "boolean"},"conversationId": {"type": "string"},"archiveConversations": {"type": "boolean"},"confirmed": {"type": "boolean"},"defaults": {"type": "object","properties": {"providerId": {"type": "string"},"model": {"type": "string"},"thinking": {"anyOf": [{"type": "string"},{"type": "null"}]},"tools": {"type": "array","items": {"type": "string"}}},"required": [],"additionalProperties": false}},"required": ["action"]},"output": {"type": "object","properties": {"json": {"type": "string"}},"required": ["json"],"additionalProperties": false}},
+    {"name": "browse-directories","agentTool": false,"description": "浏览所选执行节点上的目录","visibility": ["owner"],"readOnly": true,"idempotent": true,"parameters": {"type": "object","properties": {"providerId": {"type": "string"},"path": {"type": "string"},"includeHidden": {"type": "boolean"}},"required": ["providerId"]},"output": {"type": "object","properties": {"json": {"type": "string"}},"required": ["json"],"additionalProperties": false}},
+    {"name": "project","agentTool": false,"description": "管理 Chat 项目","visibility": ["owner"],"idempotent": true,"parameters": {"type": "object","properties": {"action": {"type": "string","enum": ["list","create","update","remove"]},"id": {"type": "string"},"providerId": {"type": "string"},"path": {"type": "string"},"name": {"type": "string"},"pinned": {"type": "boolean"},"archived": {"type": "boolean"},"conversationId": {"type": "string"},"archiveConversations": {"type": "boolean"},"confirmed": {"type": "boolean"},"defaults": {"type": "object","properties": {"providerId": {"type": "string"},"model": {"type": "string"},"thinking": {"anyOf": [{"type": "string"},{"type": "null"}]},"tools": {"type": "array","items": {"type": "string"}}},"required": [],"additionalProperties": false}},"required": ["action"]},"output": {"type": "object","properties": {"json": {"type": "string"}},"required": ["json"],"additionalProperties": false}},
     {
       "name": "create",
+      "agentTool": false,
       "description": "以持久requestKey幂等新建会话，重试返回同一会话；默认全部可委派工具启用，emptyTools显式关闭后手动选择",
       "visibility": [
         "owner"
@@ -212,6 +219,7 @@
     },
     {
       "name": "draft",
+      "agentTool": false,
       "description": "保存每会话草稿和下一轮配置（版本冲突拒绝覆盖）",
       "visibility": [
         "owner"
@@ -252,6 +260,7 @@
     },
     {
       "name": "edit",
+      "agentTool": false,
       "description": "重命名、置顶、归档或明确重置 Chat 会话执行上下文",
       "visibility": [
         "owner"
@@ -287,6 +296,7 @@
     },
     {
       "name": "delete",
+      "agentTool": false,
       "description": "确认后删除此 Chat 会话和此会话附件",
       "visibility": [
         "owner"
@@ -322,6 +332,7 @@
     },
     {
       "name": "upload",
+      "agentTool": false,
       "description": "上传 Chat 所有的 PNG/JPEG/GIF/WebP 图片，单张2MiB最多10张；不解析 PDF",
       "visibility": [
         "owner"
@@ -365,6 +376,7 @@
     },
     {
       "name": "detach",
+      "agentTool": false,
       "description": "移除此会话待发送图片",
       "visibility": [
         "owner"
@@ -400,6 +412,7 @@
     },
     {
       "name": "attachment-content",
+      "agentTool": false,
       "description": "Read a raster image belonging to the selected Chat conversation.",
       "visibility": ["owner"],
       "readOnly": true,
@@ -408,6 +421,7 @@
     },
     {
       "name": "execute",
+      "agentTool": false,
       "description": "按稳定调用 key 发送、补充、回答、停止或撤销工具允许；不确定结果先核对原请求",
       "visibility": [
         "owner"
@@ -469,6 +483,7 @@
     },
     {
       "name": "transcript-page",
+      "agentTool": false,
       "description": "Read one page of a conversation's execution history.",
       "visibility": ["owner"],
       "readOnly": true,
@@ -491,6 +506,7 @@
     },
     {
       "name": "delivery",
+      "agentTool": false,
       "description": "按精确 receiptId 核对交付；模型文本不代表安装激活或验收",
       "visibility": [
         "owner"
@@ -526,6 +542,7 @@
     },
     {
       "name": "settings",
+      "agentTool": false,
       "description": "读取或设置新对话默认提供方",
       "visibility": ["owner"],
       "idempotent": true,
@@ -549,6 +566,7 @@
     },
     {
       "name": "observations",
+      "agentTool": false,
       "readOnly": true,
       "description": "纯读取已公开的持久来源事件；不核对或启动 Agent；epoch+cursor恢复，撤回不泄漏旧片段",
       "visibility": [
@@ -590,6 +608,7 @@
     },
     {
       "name": "request-status",
+      "agentTool": false,
       "readOnly": true,
       "description": "按原 Chat 发送或补充消息的精确请求标识读取持久状态。给出接收、原执行、已确认终态和是否生成答复。仅反映 Chat 记录，不证明其他应用已投递。Mind 只能读取已授权共享的会话。",
       "visibility": ["owner", "modules"],
@@ -608,6 +627,7 @@
     },
     {
       "name": "snapshot",
+      "agentTool": false,
       "readOnly": true,
       "description": "纯读取已发送对象；可按 inventory token固定水位；范围缩小立即拒绝旧token",
       "visibility": [
@@ -679,6 +699,7 @@
     },
     {
       "name": "observation-inventory",
+      "agentTool": false,
       "readOnly": true,
       "description": "固定来源epoch、范围版本和高水位的有界重建清单；token五分钟/进程重启失效",
       "visibility": [
@@ -720,6 +741,7 @@
     },
     {
       "name": "observation-scope",
+      "agentTool": false,
       "readOnly": true,
       "description": "owner学习范围：默认关闭，只从开启后新提交消息；版本化排除/私密立即撤回，不回扫历史",
       "visibility": [
