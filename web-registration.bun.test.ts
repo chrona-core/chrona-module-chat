@@ -35,6 +35,37 @@ test('[CHAT-001] activation fails before registration when Web is unbound', asyn
   }
 });
 
+test('Chat publishes conversation changes outside the Web tool event', async () => {
+  const data = await mkdtemp(join(tmpdir(), 'chrona-chat-publish-'));
+  const previous = { CHRONA_DATA: process.env.CHRONA_DATA, CHRONA_CONTENT: process.env.CHRONA_CONTENT };
+  process.env.CHRONA_DATA = data;
+  process.env.CHRONA_CONTENT = join(data, 'content');
+  const published = Promise.withResolvers<unknown>();
+  try {
+    const app = await startModule('index.ts', { stubs: {
+      'web.publish': args => { published.resolve(args); return { published: true }; },
+    } });
+    try {
+      const now = '2026-11-22T10:00:00.000Z';
+      const caller = { kind: 'module', module: 'web', moduleId: 'web', hash: 'web-fixture' } as const;
+      const reply = await app.send({ trigger: { kind: 'tool', id: 'create', caller, firedAt: now,
+        args: { requestKey: 'web-create', providerId: 'fixture', emptyTools: true } }, now, params: {} });
+      expect(reply.error).toBeUndefined();
+      const { id } = JSON.parse((reply.result!.result as { json: string }).json);
+      expect(await published.promise).toEqual({ topic: 'conversation.updated', payload: { id }, invalidate: ['runs', 'today', 'recent-chat'] });
+      const call = app.calls.find(call => (call.params.target as { tool?: string })?.tool === 'publish');
+      expect(call).toBeDefined();
+      expect(call).not.toHaveProperty('eventId');
+    } finally { await app.stop(); }
+  } finally {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    await rm(data, { recursive: true, force: true });
+  }
+});
+
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jvXkAAAAASUVORK5CYII=', 'base64');
 const mime = 'image/png';
 

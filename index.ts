@@ -209,7 +209,11 @@ on('tool',async event=>{
    const id = event.id === 'channel-record-notice' ? a.id : (result as { id?: string }).id ?? a.id;
    if (event.id === 'delete' && id) live.delete(id);
    if ((result as Conversation).active?.runId || event.id === 'channel-send') wakeObserver();
-   if (id) void publishConversation(id, event.id === 'delete' || event.id === 'create' || event.id === 'edit' || event.id === 'channel-open' || event.id === 'channel-send' || event.id === 'execute');
+   if (id) {
+    const invalidate = event.id === 'delete' || event.id === 'create' || event.id === 'edit' || event.id === 'channel-open' || event.id === 'channel-send' || event.id === 'execute';
+    // The SDK clears the active event context after sending the tool reply.
+    setTimeout(() => void publishConversation(id, invalidate), 0);
+   }
   }
   return {result:{json:JSON.stringify(result)}};
  }catch(e){const error=e as Error & {code?:string};console.error(JSON.stringify({component:'chat',event:event.id,error:error.message}));throw new ModelError(error.code??'failed',error.message);}
