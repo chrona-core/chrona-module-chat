@@ -406,11 +406,18 @@ test('live text grows in the read response and leaves only the completed record 
       expect(store.get(id).active.liveReply).toBeUndefined();
       expect(store.get(id).active.transcript.some((item: {partial?: boolean}) => item.partial)).toBe(false);
     }
-    const terminal = { ...readResult('r1', true), transcript: [{ id: 'final', kind: 'text', at: '1', text: '已经生成' }] };
+    const terminal = { ...readResult('r1', true), transcript: [
+      { id: 'first', kind: 'text', at: '1', text: '开始', messageId: 'output-1' },
+      { id: 'call', kind: 'tool', at: '1', tool: 'tool_batch', args: '{}', callId: 'c1', messageId: 'output-1' },
+      { id: 'result', kind: 'result', at: '1', tool: 'tool_batch', text: 'result', callId: 'c1', error: false,
+        batchDetails: { total: 1, succeeded: 1, failed: 0, items: [{ index: 0, toolName: 'read', isError: false, resultText: 'result', truncated: false }] } },
+      { id: 'final', kind: 'text', at: '1', text: '已经生成', messageId: 'output-2' },
+    ] };
     reads.push(async () => terminal);
     const final = await store.reconcile(id, false);
     expect(final.active).toBeNull();
-    expect(final.messages.at(-1).run.transcript.at(-1)).toEqual(terminal.transcript[0]);
+    expect(final.messages.at(-1).run.transcript.slice(-terminal.transcript.length)).toEqual(terminal.transcript);
+    expect(store.get(id).messages.at(-1).run.transcript.slice(-terminal.transcript.length)).toEqual(terminal.transcript);
     expect(final.messages.at(-1).run.liveReply).toBeUndefined();
   });
 });

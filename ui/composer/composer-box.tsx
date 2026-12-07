@@ -1,6 +1,6 @@
 import { useRef, useState, type ReactNode, type RefObject } from 'react';
 import { Paperclip, Send, Settings2, Square, X } from 'lucide-react';
-import { Alert, Button, ConversationKit, Textarea } from '@chrona/web-ui';
+import { Alert, Button, ConversationKit, InlineRenderer, Textarea } from '@chrona/web-ui';
 import { useTranslation } from '../../locale';
 import type { Attachment, Conversation, ProjectBinding } from '../../view-types';
 
@@ -35,6 +35,9 @@ export function ChatComposer({ hud, id, conversation, workspace, remoteOffline, 
     {remoteOffline && workspace && <Alert>{t('远端节点 {0} 当前离线，无法发送新消息。', workspace.hostName)} {offlineReason}
       <Button variant="ghost" size="sm" loading={probing} onClick={retry}>{t('重试探测')}</Button></Alert>}
     <ComposerBox hint={t('Enter 发送 · Shift+Enter 换行')} disabled={sendDisabled} onSubmit={send} actions={<>
+      <div className="chat-composer-footer chat-actions">
+        <InlineRenderer input={{ slot: 'chat.composer-footer', conversationId: id || undefined }} />
+      </div>
       <input type="file" ref={uploadInput} accept="image/png,image/jpeg,image/gif,image/webp" hidden multiple onChange={event => { upload(Array.from(event.target.files ?? [])); event.target.value = ''; }} />
       <Button size="sm" variant="ghost" aria-label={t('附件')} disabled={!!active || pending[`upload:${id}`] || pending['upload:']} onClick={() => uploadInput.current?.click()}><Paperclip /></Button>
       <Button size="sm" variant="outline" className="chat-model-button" onClick={chooseModel}>{modelLabel ?? (model || t('选择模型'))}</Button>

@@ -18,10 +18,9 @@ type Props = {
 function channelDisplayName(name: string) {
   return name.toLowerCase() === 'qq' ? 'QQ' : name.toLowerCase() === 'mcp' ? 'MCP' : name.charAt(0).toUpperCase() + name.slice(1);
 }
-function groupRunState(rows: ConversationSummary[]): ConversationRunState | undefined {
+function groupRunState(rows: ConversationSummary[]): 'waiting' | 'running' | undefined {
   if (rows.some(row => row.runState === 'waiting')) return 'waiting';
   if (rows.some(row => row.runState === 'running')) return 'running';
-  if (rows.some(row => row.runState === 'error')) return 'error';
   return undefined;
 }
 function shortRelativeTime(iso: string | undefined, zh: boolean) {
@@ -50,6 +49,10 @@ export function Sidebar({ id, active, rows, projects, catalog, search, setSearch
       {state === 'running' && <span className="ui-spinner" aria-hidden="true" />}
     </span>;
   }
+  function renderUnreadDot() {
+    const label = t('未读回复');
+    return <span className="chat-unread-dot" role="img" aria-label={label} title={label} />;
+  }
   function renderRow(row: ConversationSummary, hideOrigin = false) {
     const liveState = row.id === id && active && !active.ended
       ? (active.interactions?.some(item => item.status === 'pending') ? 'waiting' : 'running')
@@ -57,6 +60,7 @@ export function Sidebar({ id, active, rows, projects, catalog, search, setSearch
     const relTime = shortRelativeTime(row.updatedAt, zh);
     return <li key={row.id} data-selected={row.id === id} data-run-state={liveState}>
       <Button variant="ghost" title={row.title} aria-current={row.id === id ? 'page' : undefined} onClick={() => select(row.id)}>
+        {row.unread && renderUnreadDot()}
         {renderRunDot(liveState)}
         <span className="chat-row-title">{row.title}</span>
         {!hideOrigin && row.origin && <small>{channelDisplayName(row.origin.name)}</small>}
@@ -112,6 +116,7 @@ export function Sidebar({ id, active, rows, projects, catalog, search, setSearch
               <summary title={workspaceLabel(t, project.binding)}><ChevronRight size={14} aria-hidden="true" />
                 {project.binding.locality === 'local' ? <FolderGit2 size={14} aria-hidden="true" /> : <Server size={14} aria-hidden="true" />}
                 <span>{project.name}</span>
+                {projectRows.some(row => row.unread) && renderUnreadDot()}
                 {renderRunDot(aggState, 'chat-group-state')}
                 {offline && <Badge variant="warning">{t('离线')}</Badge>}
               </summary>
@@ -137,6 +142,7 @@ export function Sidebar({ id, active, rows, projects, catalog, search, setSearch
               <summary><ChevronRight size={14} aria-hidden="true" />
                 <MessageSquare size={14} aria-hidden="true" />
                 <span>{channelDisplayName(channel)}</span>
+                {channelRows.some(row => row.unread) && renderUnreadDot()}
                 {renderRunDot(aggState, 'chat-group-state')}
                 <Badge>{channelRows.length}</Badge>
               </summary>

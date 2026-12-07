@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { useIdempotentMutation, useLocation, useModuleEvent, useModuleHost, useModuleQuery } from '@chrona/web-ui';
+import { useIdempotentMutation, useLocation, useModuleEvent, useModuleHost, useModuleModal, useModuleQuery } from '@chrona/web-ui';
 import { useTranslation } from '../locale';
 import { parseChatFileLink } from '../file-links';
 import { sameHost } from '../projects';
@@ -14,12 +14,14 @@ type Command = { id: string; key: string; kind: string; input: Record<string, un
 type Preview = Conversation['messages'][number] & { conversationId?: string };
 const settled = (status?: string) => status === 'succeeded' || status === 'rejected' || status === 'failed';
 const emptyArgs = {};
+const makeRead = (id: string) => ({ id, cached: true });
 
 export function useChatSession({ onSelect, closePanel, chooseModel }: {
   onSelect(target: string): void; closePanel(): void; chooseModel(): void;
 }) {
   const t = useTranslation();
   const host = useModuleHost();
+  const { openModalSlot } = useModuleModal();
   const query = useQueryClient();
   const base = ['chrona-module', host.moduleId, host.hash];
   const id = new URL(useLocation(), location.origin).searchParams.get('conversation') ?? '';
@@ -31,7 +33,6 @@ export function useChatSession({ onSelect, closePanel, chooseModel }: {
   const locks = useRef(new Set<string>());
   const creating = useRef<Promise<Conversation> | undefined>(undefined);
   const selection = useRef(id);
-  const makeRead = (target: string) => ({ id: target, cached: true });
   const list = useModuleQuery<{ items: ConversationSummary[] }>('list', emptyArgs, { refetchOnWindowFocus: false, refetchOnReconnect: false });
   const catalog = useModuleQuery<Catalog>('catalog', emptyArgs, { staleTime: 60_000 });
   const read = useModuleQuery<Conversation>('read', makeRead(id), { enabled: !!id, placeholderData: undefined, refetchOnWindowFocus: false, refetchOnReconnect: false });
@@ -51,18 +52,24 @@ export function useChatSession({ onSelect, closePanel, chooseModel }: {
     const boundProvider = runProviderId || (workspace && eligible.length === 1 ? eligible[0]?.id : undefined);
     const baseDir = workspace?.path ?? (boundProvider ? catalog.data?.configs[boundProvider]?.environment?.defaultCwd : undefined);
     const file = parseChatFileLink(href, baseDir);
-    if (!file || !host.openModal) return false;
-    host.openModal({ module: 'file-viewer', id: 'preview', size: 'xl', title: file.name, fallbackCopyText: file.path,
+    if (!file || !openModalSlot) return false;
+    openModalSlot({ slot: 'chat.file-preview', size: 'xl', title: file.name, fallbackCopyText: file.path,
       props: { ...file, providerId: boundProvider, baseDir } });
     return true;
   };
   const remoteOffline = workspace?.locality === 'remote' && (catalog.isError || !!catalog.data && (providerId ? !available.some(provider => provider.id === providerId) : !available.length));
   const modelLabel = providerConfig?.models.find(item => item.value === (model || providerConfig.defaultModel))?.label;
   const api = useCallback<Api>(async <T,>(tool: string, args?: Record<string, unknown>) => host.call<T>(tool, args), [host]);
-  const invalidate = (target: string) => {
-    void query.invalidateQueries({ queryKey: [...base, 'list'] });
-    void query.invalidateQueries({ queryKey: [...base, 'read', makeRead(target)] });
-  };
+  const invalidate = useCallback((target: string) => {
+    const prefix = ['chrona-module', host.moduleId, host.hash];
+    void query.invalidateQueries({ queryKey: [...prefix, 'list'] });
+    void query.invalidateQueries({ queryKey: [...prefix, 'read', makeRead(target)] });
+  }, [query, host.moduleId, host.hash]);
+  const markRead = useCallback(async (target: string, replyId: string) => {
+    if (selection.current !== target || document.visibilityState !== 'visible') return;
+    await api('mark-read', { id: target, replyId });
+    invalidate(target);
+  }, [api, invalidate]);
   useModuleEvent('conversation.updated', event => {
     const payload = event.payload as { id?: string } | undefined;
     const target = payload?.id;
@@ -302,5 +309,5 @@ export function useChatSession({ onSelect, closePanel, chooseModel }: {
     providerConfig, remoteOffline, modelLabel, telemetry: providerTelemetry(conversation), api, action, pending, error, setError,
     unresolvedCreation, unknown, sendScope, sendDisabled, send, select, edit, editDraft, deleteConversation, resetContext,
     saveSettings, chosenModel, control, checkReceipt, checkCreation, upload, detach, changeProject, selectProject,
-    setNewWorkspace, setNewModel, contentUrl, openFileLink, editProjectArchive, rows, localPreviews };
+    setNewWorkspace, setNewModel, contentUrl, openFileLink, editProjectArchive, rows, localPreviews, markRead };
 }

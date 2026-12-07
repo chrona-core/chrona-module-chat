@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { FolderPlus, Laptop, List, PanelLeftClose, PanelLeftOpen, Server } from 'lucide-react';
 import {
-  Alert, AlertDialog, Button, Dialog, Input,
+  Alert, AlertDialog, Button, Dialog, InlineRenderer, Input,
   Sheet, SplitWorkspace, WorkspaceHeader, defineChronaPage,
   useLocale,
 } from '@chrona/web-ui';
@@ -10,12 +10,14 @@ import { Delivery, Scope, TranscriptHistory } from '../panels';
 import { ModelPicker } from './dialogs/model-picker';
 import { ConversationSettingsForm } from './dialogs/settings-sheet';
 import { Thread } from './thread/message-list';
+import { runTranscriptBlocks } from './thread/run-transcript';
+import { SubagentSheet } from './thread/subagent-sheet';
 import { Sidebar } from './sidebar';
 import { ProviderHud } from './composer/provider-hud';
 import { ChatComposer } from './composer/composer-box';
 import { menu, workspaceLabel, type Panel } from './workbench-controls';
 import { DirectoryPicker, ProjectSettings } from '../directory-picker';
-import type { Attachment, Conversation } from '../view-types';
+import type { Attachment, Conversation, SubagentProjection } from '../view-types';
 
 import { useChatSession } from '../controller/use-chat-session';
 
@@ -28,6 +30,7 @@ function Workbench() {
   const [search, setSearch] = useState('');
   const [archived, setArchived] = useState(false);
   const [panel, setPanel] = useState<{ kind: Panel; target?: string }>();
+  const [subagentSelection, setSubagentSelection] = useState<{ items: SubagentProjection[]; runId?: string }>();
   const [image, setImage] = useState<{ file: Attachment; id: string }>();
   const [delivery, setDelivery] = useState<Conversation>();
   const composerInput = useRef<HTMLTextAreaElement>(null);
@@ -42,7 +45,7 @@ function Workbench() {
     providerConfig, remoteOffline, modelLabel, telemetry, api, action, pending, error, setError,
     unresolvedCreation, unknown, sendScope, sendDisabled, send, select, edit, editDraft, deleteConversation, resetContext,
     saveSettings, chosenModel, control, checkReceipt, checkCreation, upload, detach, changeProject, selectProject,
-    setNewWorkspace, setNewModel, contentUrl, openFileLink, editProjectArchive, rows, localPreviews } = useChatSession({
+    setNewWorkspace, setNewModel, contentUrl, openFileLink, editProjectArchive, rows, localPreviews, markRead } = useChatSession({
     onSelect(target) { if (!target) setArchived(false); setSidebar(false); setPanel(undefined); },
     closePanel() { setPanel(undefined); },
     chooseModel() { setPanel({ kind: 'model' }); },
@@ -52,6 +55,14 @@ function Workbench() {
     const frame = requestAnimationFrame(() => composerInput.current?.focus({ preventScroll: true }));
     return () => cancelAnimationFrame(frame);
   }, [id, panel, sidebar]);
+  const subagentRun = panel?.kind === 'subagent' && subagentSelection?.runId
+    ? (active?.runId === subagentSelection.runId ? active : conversation?.messages.find(message => message.run?.runId === subagentSelection.runId)?.run)
+    : undefined;
+  const liveGroup = subagentRun && runTranscriptBlocks((subagentRun.transcript ?? []).filter(item => item.kind !== 'text' || !item.partial))
+    .find(block => block.kind === 'subagents' && block.items.some(item => item.id === panel?.target));
+  const subagents = liveGroup?.kind === 'subagents' ? liveGroup.items : subagentSelection?.items ?? [];
+  const selectedSubagent = subagents.find(item => item.id === panel?.target);
+  const closePanel = () => { setPanel(undefined); setError(''); };
   const targetRow = rows.find(row => row.id === panel?.target);
   const targetProject = projects.find(project => project.id === panel?.target);
   const sidebarContent = <Sidebar id={id} active={active} rows={rows} projects={projects} catalog={catalog.data}
@@ -74,7 +85,7 @@ function Workbench() {
     upload={upload} detach={detach}
     showImage={file => setImage({ file, id })} contentUrl={contentUrl} />;
   const hasThread = localPreviews.length > 0 || !!(conversation?.messages.length || active || conversation?.mindUpdates?.length);
-  const panels: Record<Panel, Parameters<typeof t>[0]> = { model: '选择模型', settings: '对话设置', scope: '学习范围', delivery: '交付回执', history: '执行记录', rename: '重命名', delete: '删除对话？', context: '清空上下文', directories: '选择工作目录', 'project-create': '新建项目', 'project-edit': '项目设置', 'project-remove': '删除项目', 'project-save': '存为项目' };
+  const panels: Record<Panel, Parameters<typeof t>[0]> = { model: '选择模型', settings: '对话设置', scope: '学习范围', delivery: '交付回执', history: '执行记录', subagent: '子代理详情', rename: '重命名', delete: '删除对话？', context: '清空上下文', directories: '选择工作目录', 'project-create': '新建项目', 'project-edit': '项目设置', 'project-remove': '删除项目', 'project-save': '存为项目' };
   let dialog: ReactNode;
   if (panel?.kind === 'model') dialog = <div className="chat-stack">
     {catalog.isPending && <p role="status">{t('正在读取模型目录…')}</p>}
@@ -147,6 +158,9 @@ function Workbench() {
             [t('交付回执'), () => { setDelivery(undefined); setPanel({ kind: 'delivery' }); }], [t('清空上下文'), () => setPanel({ kind: 'context' }), !!active],
           ])}
         </div>
+        <div className="chat-floating-actions chat-actions">
+          <InlineRenderer input={{ slot: 'chat.floating-actions', conversationId: id || undefined }} />
+        </div>
         {error && !panel && <Alert>{error}</Alert>}
         {read.isError && <Alert>{read.error.message} <Button variant="ghost" onClick={() => void read.refetch()}>{t('重试')}</Button></Alert>}
         {id && read.isPending && !hasThread && <p role="status" className="chat-column">{t('正在读取对话…')}</p>}
@@ -162,6 +176,8 @@ function Workbench() {
           </div>
         </div> : <>
           <div className="chat-scroller"><Thread key={id} conversation={conversation} previews={localPreviews} onFileLink={openFileLink} receipt={receiptText} contentUrl={contentUrl} showImage={file => setImage({ file, id })}
+            openConversation={select} onInspectSubagent={(items, target, runId) => { setSubagentSelection({ items, runId }); setPanel({ kind: 'subagent', target }); }}
+            markRead={!sidebar && !panel && !image && !read.isError && conversation?.id === id ? markRead : undefined}
             openHistory={runId => setPanel({ kind: 'history', target: runId })} answering={questionId => !!pending[`answer:${questionId}`] || unknown.some(receipt => (receipt.args.input as Record<string, unknown>).questionId === questionId)}
             answer={(questionId, answer) => control('answer', { questionId, answer, runId: active?.runId }, `answer:${questionId}`)} /></div>
           {unknown.filter(item => item.args.kind !== 'send' && item.args.kind !== 'message').map(item => <div key={item.requestKey} className="chat-column">{receiptText(item.requestKey)}</div>)}
@@ -170,7 +186,13 @@ function Workbench() {
       </div>
     </SplitWorkspace>
     {sidebar && <Sheet open container={surface.current} title={t('所有对话')} className="chat-sidebar-sheet" closeLabel={t('关闭会话列表')} onClose={() => setSidebar(false)}>{sidebarContent}</Sheet>}
-    {panel && !confirm && <Dialog open container={surface.current} closeLabel={t('关闭弹窗')} title={t(panels[panel.kind])} onClose={() => { setPanel(undefined); setError(''); }}>{error && <Alert>{error}</Alert>}{dialog}</Dialog>}
+    {panel?.kind === 'subagent' && selectedSubagent && <Sheet open container={surface.current} closeLabel={t('关闭弹窗')} title={t('子代理详情')} className="chat-subagent-sheet" onClose={closePanel}>
+      {error && <Alert>{error}</Alert>}
+      <SubagentSheet items={subagents} selected={selectedSubagent} choose={target => setPanel({ kind: 'subagent', target })} open={select}
+        stop={runId => void action(`delegate-stop:${runId}`, async () => { await api('delegate-stop', { runId }); await read.refetch(); })}
+        stopping={selectedSubagent.execution === 'chrona' && !!pending[`delegate-stop:${selectedSubagent.runId}`]} />
+    </Sheet>}
+    {panel && panel.kind !== 'subagent' && !confirm && <Dialog open container={surface.current} closeLabel={t('关闭弹窗')} title={t(panels[panel.kind])} onClose={closePanel}>{error && <Alert>{error}</Alert>}{dialog}</Dialog>}
     {panel && confirm && <AlertDialog open container={surface.current} title={t(panels[panel.kind])} message={t(panel.kind === 'delete' ? '删除后无法恢复对话及其附件。' : '保留消息记录，后续消息将使用新上下文。')} initialFocus={safeFocus} onClose={() => { setPanel(undefined); setError(''); }}>
       {error && <Alert>{error}</Alert>}<div className="chat-actions"><Button ref={safeFocus} variant="outline" onClick={() => setPanel(undefined)}>{t('取消')}</Button>
       <Button variant={panel.kind === 'delete' ? 'danger' : undefined} loading={pending.confirmation} disabled={panel.kind === 'delete' && !targetRow} onClick={() => panel.kind === 'delete' ? targetRow && deleteConversation(targetRow.id) : resetContext()}>{t(panel.kind === 'delete' ? '删除对话' : '清空上下文')}</Button></div>

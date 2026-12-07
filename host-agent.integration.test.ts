@@ -19,6 +19,7 @@ import { testDb } from "../Chrona/packages/kernel/src/__testing__/test-db";
 import type { StewardPorts } from "../Chrona/packages/kernel/src/ports";
 import "../Chrona/packages/kernel/src/modules/module-effects";
 import { registerSystemModules } from "../Chrona/packages/kernel/src/system/system-modules";
+import { registerLocalRuntime, startLocalProvider } from "../Chrona/packages/kernel/src/execution/local-runtime";
 import { installTestModuleVersion, testReleasePackages } from "../Chrona/packages/kernel/src/__testing__/module-release-test-fixture";
 import { bindDirectory, browseDirectories } from "./projects";
 import type { ProviderList } from "./view-types";
@@ -35,6 +36,7 @@ const declaration: AgentProviderRegistration = {
 };
 async function fixture(nativeAuthor = false) {
   registerSystemModules();
+  registerLocalRuntime();
   const db = testDb({ injectedAgent: false }), dataDir = await mkdtemp(join(tmpdir(), "chrona-provider-kernel-"));
   const databases = await db.$queryRawUnsafe<{ name: string; file: string }[]>("PRAGMA database_list");
   const workspaceId = (await db.workspace.create({ data: { name: "kernel launch tests" } })).id;
@@ -80,13 +82,14 @@ async function fixture(nativeAuthor = false) {
   cleanups.push(async () => { await moduleSupervisor(ports).stop(); await db.$disconnect(); await rm(dataDir, { recursive: true, force: true }); await rm(dirname(databases.find(row => row.name === "main")!.file), { recursive: true, force: true }); });
   const startProperties = Object.fromEntries(["operationId", "runId", "token", "lane", "cwd", "sessionDir", "prompt", "systemPrompt", "resources", "callbacks", "model", "configurationRevision"].map(key => [key, string]));
   Object.assign(startProperties, { sessionId: { type: ["string", "null"] }, deadline: { type: ["string", "null"] }, providerOptions: object, searchTools: { type: "boolean" }, execution: object, executionBudget: object, images: { type: "array", items: object }, extraTools: { type: "array", items: string }, hostPaths: { type: "array", items: string }, content: { type: "array", items: object } });
+  Object.assign(startProperties, { tools: { type: 'array', items: object } });
   const backend = await db.module.create({ data: { workspaceId, name: "test-backend", status: "active", activeHash: "backend-v1" } });
   const manifest = moduleManifestSchema.parse({ name: backend.name, entry: "index.ts", tests: ["test.ts"], effects: [], keepAlive: true, uses: ["agent.register", "runtime-callback.event"], tools: Object.values(declaration.endpoints).map(name => ({ name, description: name, visibility: ["kernel"], ...(name === 'inspect' ? { readOnly: true } : {}), parameters: { type: "object", properties: name === 'inspect' ? { query: string, version: { type: 'number' }, args: object, operationId: string, configurationRevision: string } : name === "health" ? {} : name === "start" ? startProperties : name === "native" ? { operationId: string, request: object } : name === "transcript" ? { sessionDir: string, limit: { type: "number" } } : name === "complete" ? { commandKey: string, prompt: string, system: string, model: string, thinking: string, configurationRevision: string, maxOutputTokens: { type: "number" }, timeoutMs: { type: "number" } } : { operationId: string, message: string } }, output: {} })).concat([{ name: "configure", description: "Provider configuration", visibility: ["owner"], parameters: { type: "object", properties: {} }, output: {} }]) });
   backend.activeHash = await installTestModuleVersion(ports, backend, manifest);
   const backendCaller = { kind: "module" as const, module: backend.name, moduleId: backend.id, hash: backend.activeHash! };
-  async function installCaller(name: string, scopes: string[] = [], uses: string[] = []) {
+  async function installCaller(name: string, uses: string[] = []) {
     const row = await db.module.create({ data: { workspaceId, name, status: "active", activeHash: "caller-v1" } });
-    const manifest = moduleManifestSchema.parse({ name, entry: "index.ts", tests: ["test.ts"], effects: [], keepAlive: true, uses: ["agent.run", "agent.native", "agent.read", "agent.stop", "agent.write", ...uses], scopes, model: { tier: "any", maxCalls: 2, maxOutputTokens: 20 } });
+    const manifest = moduleManifestSchema.parse({ name, entry: "index.ts", tests: ["test.ts"], effects: [], keepAlive: true, uses: ["agent.run", "agent.native", "agent.read", "agent.stop", "agent.write", ...uses], model: { tier: "any", maxCalls: 2, maxOutputTokens: 20 } });
     row.activeHash = await installTestModuleVersion(ports, row, manifest);
     return { kind: "module" as const, module: name, moduleId: row.id, hash: row.activeHash! };
   }
@@ -111,7 +114,7 @@ import { Store } from "./engine/channels";
 test('a Chat local project launch reaches kernel admission with its selected cwd and model', async () => {
   const f = await fixture();
   await registerAgentProvider(f.ports, f.workspaceId, f.backendCaller, declaration);
-  const caller = await f.installCaller('chat', [], ['agent.providers', 'agent.inspect']);
+  const caller = await f.installCaller('chat', ['agent.providers', 'agent.inspect']);
   const origin = { ...kernelOrigin(f.workspaceId), caller };
   const cwd = join(f.dataDir, 'local-project');
   await mkdir(join(cwd, '.hidden'), { recursive: true });
@@ -145,7 +148,7 @@ test('a remote project keeps its node, draft and exact Run receipts through reco
   const providerId = 'remote-node-a-pi';
   f.setRemoteHost('node-a');
   await registerAgentProvider(f.ports, f.workspaceId, f.backendCaller, { ...declaration, id: providerId });
-  const caller = await f.installCaller('chat', [], ['agent.providers', 'agent.inspect']);
+  const caller = await f.installCaller('chat', ['agent.providers', 'agent.inspect']);
   const origin = { ...kernelOrigin(f.workspaceId), caller };
   const calls: string[] = [];
   const call: Store['call'] = async (target, args, options) => {
@@ -243,9 +246,64 @@ test('a remote project keeps its node, draft and exact Run receipts through reco
   }
 });
 
+test('[CHAT-060] a Chat delegation is intersected with the actual parent tool bindings by the kernel', async () => {
+  const f = await fixture();
+  await registerAgentProvider(f.ports, f.workspaceId, f.backendCaller, {
+    ...declaration, capabilities: { ...declaration.capabilities, restrictedDelegation: true },
+  });
+  const peer = await f.db.module.create({ data: { workspaceId: f.workspaceId, name: 'delegation-peer', status: 'active', activeHash: 'fixture' } });
+  const manifest = moduleManifestSchema.parse({ name: peer.name, entry: 'index.ts', tests: ['test.ts'], effects: [],
+    tools: ['inspect', 'publish'].map(name => ({ name, description: name, visibility: ['owner'], parameters: { type: 'object', properties: {} }, output: object })) });
+  await installTestModuleVersion(f.ports, peer, manifest);
+  const caller = await f.installCaller('chat', ['agent.providers', 'agent.recover', 'modules.list', 'delegation-peer.*']);
+  const origin = { ...kernelOrigin(f.workspaceId), caller };
+  const store = new Store(join(f.dataDir, 'delegated-chat'), join(f.dataDir, 'delegated-content'),
+    async (target, args, options) => (await callSync(f.ports, origin, target, args, options)).output);
+  store.moduleId = caller.moduleId;
+  store.version = caller.hash;
+  try {
+    const parent = store.create(declaration.id, [{ moduleId: peer.id, tool: 'inspect' }]);
+    store.draft(parent.id, { draft: 'Delegate restricted work' }, 0);
+    const active = await store.operate(parent.id, 'parent-turn', 'send', {});
+    const run = await createRuns(f.ports, f.workspaceId).claimNext('foreground');
+    expect(run?.id).toBe(active.active?.runId);
+    if (!run) throw Error('Missing foreground run');
+    const handle = await startLocalProvider(f.ports, f.workspaceId, {
+      runId: run.id, token: run.token, lane: 'foreground', cwd: run.cwd, sessionDir: join(f.dataDir, 'delegate-parent-session'),
+      sessionId: null, prompt: run.prompt, systemPrompt: '', resources: 'configured', deadline: run.deadlineAt,
+    });
+    // A stale Chat snapshot suggests a tool that was never bound to this Run. The kernel remains authoritative.
+    active.active.settings.tools.push({ moduleId: peer.id, tool: 'publish' });
+    store.save(active);
+    const child = await store.reserveDelegation(run.id, 'delegation-call', 'delegation-key', {
+      prompt: 'Read the result', role: 'Research', tools: ['delegation-peer.inspect', 'delegation-peer.publish'], timeoutSeconds: 600,
+    }, Date.now() + 10_000);
+    await store.invoke(child.id, child.delegation.requestKey);
+    const admitted = store.get(child.id);
+    expect(admitted.operations[0]).toMatchObject({ status: 'succeeded', args: { tools: [
+      { moduleId: peer.id, tool: 'inspect' }, { moduleId: peer.id, tool: 'publish' },
+    ] } });
+    const childRun = await f.db.run.findUniqueOrThrow({ where: { id: admitted.active.runId } });
+    const parentRun = await f.db.run.findUniqueOrThrow({ where: { id: run.id } });
+    const binding = await f.db.agentRunAdmission.findUniqueOrThrow({ where: { runId: childRun.id } });
+    expect(binding.targets).toMatchObject([{ target: 'delegation-peer.inspect', moduleId: peer.id }]);
+    expect(childRun).toMatchObject({ cwd: parentRun.cwd, lane: 'background' });
+    expect(childRun.sessionId).not.toBe(parentRun.sessionId);
+    expect(childRun.deadlineAt!.getTime() - Date.now()).toBeGreaterThan(595_000);
+    await installTestModuleVersion(f.ports, peer, { ...manifest, description: 'Updated after parent launch' });
+    const later = await store.reserveDelegation(run.id, 'next-call', 'next-key', {
+      prompt: 'Read after upgrade', role: 'Research', tools: ['delegation-peer.inspect'], timeoutSeconds: 600,
+    }, Date.now() + 10_000);
+    await store.invoke(later.id, later.delegation.requestKey);
+    const next = store.get(later.id);
+    expect(await f.db.agentRunAdmission.findUniqueOrThrow({ where: { runId: next.active.runId } })).toMatchObject({ targets: [] });
+    await handle.abort();
+  } finally { store.close(); }
+});
+
 test("outbound RPCs stay out of the Chat Run catalog and require confirmation when explicitly selected", async () => {
   const f = await fixture();
-  const caller = await f.installCaller("chat", ["owner:tools"]);
+  const caller = await f.installCaller("chat", ["*"]);
   const origin = { ...kernelOrigin(f.workspaceId), caller };
   for (const [name, tool] of [["notify", "send"], ["qq", "reply"]] as const) {
     const row = await f.db.module.create({ data: { workspaceId: f.workspaceId, name, status: "active", activeHash: "fixture" } });
@@ -262,7 +320,8 @@ test("outbound RPCs stay out of the Chat Run catalog and require confirmation wh
 });
 test("Chat minimum vertical uses actual kernel gateway and durable Agent receipts", async()=>{
  const f=await fixture(); await registerAgentProvider(f.ports,f.workspaceId,f.backendCaller,declaration);
- const origin={...kernelOrigin(f.workspaceId),caller:f.caller};
+ const caller = await f.installCaller('chat', ['agent.providers', 'agent.recover', 'modules.list', 'modules.tools']);
+ const origin={...kernelOrigin(f.workspaceId),caller};
  await expect(enqueueCall({tx:f.db,ports:f.ports,origin,target:"agent.run",raw:{prompt:"offline"}},{key:"prohibited-async"})).rejects.toMatchObject({code:"invalid"});
  const dir=await mkdtemp(join(tmpdir(),"chat-real-gateway-")); let lose=true;
  const store=new Store(join(dir,"data"),join(dir,"content"),async(t,a,o)=>{ const {output}=await callSync(f.ports,origin,t,a,o); if(t==="agent.run"&&lose){lose=false;throw Object.assign(Error("lost accepted reply"),{code:"unknown"});} return output; });
@@ -276,11 +335,11 @@ test("Chat minimum vertical uses actual kernel gateway and durable Agent receipt
 });
 
 test.each([
-  ["automatic", null], ["first activation", "approve"], ["scope", "approve"], ["scope", "deny"], ["secret", "approve"], ["secret", "deny"],
+  ["automatic", null], ["first activation", "approve"], ["admin", "approve"], ["admin", "deny"], ["secret", "approve"], ["secret", "deny"],
 ] as const)("Chat submits fixed Author material and Chrona settles activation after the Run ends (%s, %s)", async (change, decision) => {
   const f = await fixture(true);
   await registerAgentProvider(f.ports, f.workspaceId, f.backendCaller, declaration);
-  const chat = await f.installCaller("chat", ["owner:tools"], ["modules.receipt"]);
+  const chat = await f.installCaller("chat", ["author.submit", "agent.providers", "modules.receipt"]);
   const platform = join(f.dataDir, "platform");
   const authorFiles = await snapshotModuleMaterial(dirname(import.meta.dir), "chrona-module-author");
   const hash = await storeVersionMaterial(platform, authorFiles);
@@ -295,7 +354,7 @@ test.each([
   await mkdir(workspace);
   const baseline = change === "first activation" ? null : await f.installCaller(name);
   const candidate = { name, entry: "index.ts", keepAlive: true,
-    scopes: change === "scope" ? ["owner:tools"] : [], secrets: change === "secret" ? ["service_key"] : [] };
+    admin: change === "admin", secrets: change === "secret" ? ["service_key"] : [] };
   await writeFile(join(workspace, "module.json"), JSON.stringify(candidate));
   await writeFile(join(workspace, "index.ts"), "export {};\n");
   const submission = { item: { name, dir, intent: { changes: ["Update offline candidate"] } },
@@ -319,6 +378,7 @@ test.each([
 
   const tools = createTools(f.ports);
   const submitted = await tools.call(run.token, "m_author_submit", submission, { key: "submit-once", timeoutSeconds: 8 });
+  expect(submitted.result, JSON.stringify(submitted)).toMatchObject({ state: "submitted" });
   const digest = moduleMaterialDigest(await snapshotModuleMaterial(content, dir));
   const receipt = submitted.result as { receiptId: string; member: { moduleId: string; hash: string } };
   expect(submitted).toMatchObject({ result: { state: "submitted", approvalId: null,
@@ -338,7 +398,7 @@ test.each([
   const checked = await readReceipt();
   if (decision === null) {
     for (const name of ["mind", "web"]) {
-      const caller = await f.installCaller(name, ["owner:tools"], ["modules.receipt"]);
+      const caller = await f.installCaller(name, ["modules.receipt"]);
       expect((await callSync(f.ports, { ...origin, caller }, "modules.receipt", { receiptId: receipt.receiptId })).output).toEqual(checked);
     }
     await expect(callSync(f.ports, { ...origin, caller: f.caller }, "modules.receipt", { receiptId: receipt.receiptId })).rejects.toMatchObject({ code: "forbidden" });
@@ -353,7 +413,7 @@ test.each([
   const { items: [card] } = approvals.output as { items: { preview: string; detail: string }[] };
   expect(card?.preview).toContain(receipt.member.hash);
   if (change === "first activation") expect(card?.detail).toContain("此应用尚未启用");
-  else expect(card?.preview).toContain(change === "scope" ? "owner:tools" : "service_key");
+  else expect(card?.preview).toContain(change === "admin" ? '"admin": true' : "service_key");
   expect(card).toMatchObject({ id: approvalId, status: "open", action: "activate_module", moduleId: receipt.member.moduleId });
   expect(await activeHash()).toBe(baseline?.hash ?? null);
   const approved = decision === "approve";

@@ -6,6 +6,8 @@ import { defaultConfirmationTimeoutSeconds, validateTools } from '../tool-select
 import { Observations } from '../observations';
 import { sameWorkspace } from '../projects';
 import type { Conversation, ConversationWorkspace, Project, ProjectBinding } from '../view-types';
+import { hasCompletedReply, latestCompletedReply, replyReadState, searchConversations } from './conversation-list';
+import type { DelegatedConversation, Delegation } from './delegations';
 export type Call = (target: any, args?: any, options?: any) => Promise<any>;
 export const now = () => new Date().toISOString();
 export const stable = (x: any): string => JSON.stringify(x);
@@ -27,6 +29,8 @@ export class ConversationStore {
   version = '';
   moduleId = '';
   observations: Observations;
+  onCompletedReply?: (id: string) => void;
+  onDelegationChanged?: (parentId: string) => void;
   constructor(public data: string, public content: string, public call: Call) {
     mkdirSync(data, { recursive: true }); mkdirSync(content, { recursive: true });
     this.db = new Database(join(data, 'chat.sqlite'));
@@ -37,14 +41,44 @@ export class ConversationStore {
     this.observations = new Observations(this.db, () => ({ moduleId: this.moduleId, hash: this.version }));
   }
   save(c: any) {
-    return this.db.transaction(() => {
+    let parentToRefresh: string | undefined;
+    const appendedReply = this.db.transaction(() => {
       const row = this.db.query('SELECT value FROM conversations WHERE id=?').get(c.id) as any;
       const before = row ? JSON.parse(row.value) : null;
+      // Legacy conversations start read at their previously saved output. A save that
+      // archives the first new reply must establish the baseline before adding it.
+      c.readReplyId = before?.readReplyId !== undefined ? before.readReplyId :
+        before ? latestCompletedReply(before)?.id ?? null : null;
       c.title = conversationTitle(c);
       c.updatedAt = now();
       this.db.query('INSERT OR REPLACE INTO conversations VALUES (?,?)').run(c.id, stable(c));
       this.observations.saved(before, c);
-      return c;
+      const delegation = c.delegation as Delegation | undefined;
+      if (delegation && (before?.active?.key === delegation.requestKey || c.active?.key === delegation.requestKey)) {
+        parentToRefresh = delegation.parentConversationId;
+      }
+      return c.messages.slice(before?.messages.length ?? 0).some(hasCompletedReply);
+    }).immediate();
+    if (appendedReply) this.onCompletedReply?.(c.id);
+    if (parentToRefresh) this.onDelegationChanged?.(parentToRefresh);
+    return c;
+  }
+  markRead(id: string, replyId: string) {
+    if (typeof id !== 'string' || !id || id.length > 128 || typeof replyId !== 'string' || !replyId || replyId.length > 128) {
+      throw Object.assign(new Error('无效的会话或回复标识'), { code: 'invalid' });
+    }
+    return this.db.transaction(() => {
+      const c = this.get(id);
+      const viewed = c.messages.findIndex((message: Conversation['messages'][number]) => message.id === replyId && hasCompletedReply(message));
+      if (viewed < 0) throw Object.assign(new Error('对话中没有这条已归档的回复'), { code: 'not_found' });
+      const baseline = c.readReplyId === undefined ? latestCompletedReply(c)?.id : c.readReplyId;
+      const previous = c.messages.findIndex((message: Conversation['messages'][number]) => message.id === baseline && hasCompletedReply(message));
+      const changed = viewed > previous;
+      if (changed) {
+        c.readReplyId = replyId;
+        this.db.query("UPDATE conversations SET value=json_set(value,'$.readReplyId',?) WHERE id=?").run(replyId, id);
+      }
+      return { id, changed, unread: replyReadState(c).unread };
     }).immediate();
   }
   get(id: string) {
@@ -73,17 +107,32 @@ export class ConversationStore {
       replyGenerated: op.kind === 'send' && !!reply && (typeof reply.text === 'string' && !!reply.text.trim() ||
         !!run?.transcript?.some((entry: TranscriptRecord) => entry.kind === 'text' && typeof entry.text === 'string' && entry.text.trim())) };
   }
+  private *conversationRows() {
+    const parentsWaiting = new Set(this.db.query<{ id: string }, []>(`SELECT DISTINCT json_extract(value,'$.delegation.parentConversationId') AS id
+      FROM conversations WHERE json_extract(value,'$.active.key')=json_extract(value,'$.delegation.requestKey')
+      AND NOT COALESCE(json_extract(value,'$.active.stopRequested'),0) AND NOT COALESCE(json_extract(value,'$.active.ended'),0)
+      AND EXISTS (SELECT 1 FROM json_each(conversations.value,'$.active.interactions') WHERE json_extract(json_each.value,'$.status')='pending')`).all().map(row => row.id));
+    for (const row of this.db.query<{ value: string }, []>("SELECT value FROM conversations WHERE json_type(value,'$.delegation') IS NULL").iterate()) {
+      const conversation = JSON.parse(row.value) as Conversation & { readReplyId?: string | null };
+      const { messages, operations, active, deliveries: _deliveries, context: _context, attachments: _attachments,
+        draft: _draft, settings: _settings, readReplyId: _readReplyId, ...c } = conversation;
+      const lastRun = messages.at(-1)?.run;
+      const waiting = parentsWaiting.has(c.id) || active?.interactions?.some(item => item.status === 'pending') === true;
+      const running = !!(active && !active.ended && !active.executionError && !active.error) || operations?.some(pending) === true;
+      const failed = !!(active?.executionError || active?.error || (!active && (lastRun?.executionError || lastRun?.error)));
+      const runState = waiting ? 'waiting' as const : running ? 'running' as const : failed ? 'error' as const : undefined;
+      const { latestCompletedReply, unread } = replyReadState(conversation);
+      const summary = { ...c, title: conversationTitle({ ...c, messages }), messageCount: messages.length,
+        ...(runState ? { runState } : {}), ...(unread ? { unread } : {}) };
+      yield { summary, conversation, completedAt: latestCompletedReply?.at ?? null };
+    }
+  }
   list() {
-    return (this.db.query('SELECT value FROM conversations').all() as any[]).map(r => JSON.parse(r.value))
-      .map(({ messages, operations, active, deliveries: _deliveries, context: _context, attachments: _attachments, draft: _draft, settings: _settings, ...c }) => {
-        const lastRun = messages.at(-1)?.run;
-        const waiting = active?.interactions?.some((item: any) => item.status === 'pending') === true;
-        const running = !!(active && !active.ended && !active.executionError && !active.error) || operations?.some(pending) === true;
-        const failed = !!(active?.executionError || active?.error || (!active && (lastRun?.executionError || lastRun?.error)));
-        const runState = waiting ? 'waiting' as const : running ? 'running' as const : failed ? 'error' as const : undefined;
-        return { ...c, title: conversationTitle({ ...c, messages }), messageCount: messages.length, ...(runState ? { runState } : {}) };
-      })
-      .sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt.localeCompare(a.updatedAt));
+    return Array.from(this.conversationRows(), row => row.summary)
+      .sort((a, b) => Number(b.pinned) - Number(a.pinned) || (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''));
+  }
+  search(args: Record<string, unknown>) {
+    return searchConversations(args, this.conversationRows());
   }
   projects(): Project[] {
     return this.db.query<{ value: string }, []>('SELECT value FROM projects').all().map(row => JSON.parse(row.value))
@@ -135,9 +184,32 @@ export class ConversationStore {
     }).immediate();
   }
   activeRuns() {
-    return this.db.query<{ id: string; value: string }, []>(
-      "SELECT id, json_extract(value,'$.active') AS value FROM conversations WHERE json_type(value,'$.active.runId')='text'",
-    ).all().map(row => ({ id: row.id, active: JSON.parse(row.value) as NonNullable<Conversation['active']> }));
+    return this.db.query<{ id: string; active: string; delegation: string | null }, []>(`SELECT id, json_extract(value,'$.active') AS active,
+      CASE WHEN json_extract(value,'$.active.key')=json_extract(value,'$.delegation.requestKey') THEN json_extract(value,'$.delegation') END AS delegation
+      FROM conversations WHERE json_type(value,'$.active.runId')='text' OR json_extract(value,'$.active.key')=json_extract(value,'$.delegation.requestKey')`)
+      .all().map(row => ({ id: row.id, active: JSON.parse(row.active) as NonNullable<Conversation['active']>,
+        delegation: row.delegation ? JSON.parse(row.delegation) as Delegation : null }));
+  }
+  activeConversationForRun(runId: string) {
+    return this.db.query<{ value: string }, [string]>("SELECT value FROM conversations WHERE json_extract(value,'$.active.runId')=?")
+      .get(runId);
+  }
+  delegatedChildren(parentId: string, runId?: string): DelegatedConversation[] {
+    return this.db.query<{ value: string }, [string, string | null, string | null]>(`SELECT value FROM conversations
+      WHERE json_extract(value,'$.delegation.parentConversationId')=? AND (? IS NULL OR json_extract(value,'$.delegation.parentRunId')=?)
+      ORDER BY json_extract(value,'$.delegation.deadlineAt'), rowid`).all(parentId, runId ?? null, runId ?? null).map(row => JSON.parse(row.value));
+  }
+  markChildStops(parentRunId: string) {
+    return this.db.query<{ id: string }, [string]>(`UPDATE conversations SET value=json_set(value,'$.delegation.stopReason','parent')
+      WHERE json_extract(value,'$.delegation.parentRunId')=? AND json_type(value,'$.delegation.stopReason') IS NULL
+      AND json_extract(value,'$.active.key')=json_extract(value,'$.delegation.requestKey')
+      AND NOT COALESCE(json_extract(value,'$.active.ended'),0) RETURNING id`).all(parentRunId);
+  }
+  delegatedConversation(id: string | null, runId: string | null) {
+    const row = this.db.query<{ value: string }, [string | null, string | null]>(`SELECT value FROM conversations AS c
+      WHERE json_type(c.value,'$.delegation')='object' AND (c.id=? OR EXISTS (SELECT 1 FROM json_each(c.value,'$.operations') AS op
+        WHERE json_extract(op.value,'$.key')=json_extract(c.value,'$.delegation.requestKey') AND json_extract(op.value,'$.output.runId')=?))`).get(id, runId);
+    return row ? JSON.parse(row.value) as DelegatedConversation : null;
   }
   created(requestKey: string, emptyTools = false) {
     if (typeof requestKey !== 'string' || !requestKey.trim() || requestKey.length > 128) throw Error('新建会话需要1至128字符的稳定requestKey');

@@ -1,11 +1,12 @@
 import { chrona } from 'chrona';
+import { AsyncResource } from 'node:async_hooks';
 import type { Store } from './engine/channels';
 import type { Conversation } from './view-types';
 
 export function observeConversations(store: Store) {
  const live = new Map<string, { runId: string; reply?: string | null }>();
  const pendingPublications = new Map<string, boolean>();
- async function publishConversation(id: string, invalidate = false) {
+ const publishConversation = AsyncResource.bind(async (id: string, invalidate = false) => {
   const moduleId = chrona.dependencies.web;
   if (!moduleId) return;
   try {
@@ -14,7 +15,7 @@ export function observeConversations(store: Store) {
    pendingPublications.set(id, (pendingPublications.get(id) ?? false) || invalidate);
    console.error(JSON.stringify({ component: 'chat', event: 'web_publish_failed', id, error: String(error) }));
   }
- }
+ });
  function visibleRun(run: Conversation['active'], reply?: string | null) {
   return JSON.stringify(run && [run.runId, run.transcript, run.events?.length, run.interactions, run.ended, run.observedStatus, run.stopRequested, run.stopConfirmed, run.executionError, run.error, reply]);
  }
@@ -23,10 +24,10 @@ export function observeConversations(store: Store) {
  let disconnected = false;
  function scheduleObservation(delay: number) {
   if (disconnected) return;
-  observationTimer = setTimeout(() => void observe(), delay);
+  observationTimer = setTimeout(observeDetached, delay);
   observationTimer.unref();
  }
- let observing = false;
+ let observing = false, wakeRequested = false;
  async function observe() {
   observing = true;
   let active = false;
@@ -41,12 +42,13 @@ export function observeConversations(store: Store) {
     try {
      const run = row.active;
      const previous = live.get(row.id);
-     const next = await store.reconcile(row.id, false) as Conversation;
+     const next = await (row.delegation ? store.reconcileDelegation(row.id) : store.reconcile(row.id, false)) as Conversation;
      const visible = next.active;
      if (visible?.runId && !visible.ended) live.set(row.id, {runId: visible.runId, reply: visible.liveReply});
      else live.delete(row.id);
      const ended = !visible || !run.ended && !!visible.ended;
      if (ended || visibleRun(run, previous?.reply) !== visibleRun(visible, visible?.liveReply)) await publishConversation(row.id, ended);
+     if (row.delegation && previous?.reply !== visible?.liveReply) await publishConversation(row.delegation.parentConversationId);
     } catch (error) {
      console.error(JSON.stringify({component:'chat',event:'foreground_observation_failed',id:row.id,error:String(error)}));
     }
@@ -55,14 +57,17 @@ export function observeConversations(store: Store) {
    console.error(JSON.stringify({ component: 'chat', event: 'foreground_inventory_failed', error: String(error) }));
   } finally {
    observing = false;
-   scheduleObservation(active ? 250 : pendingPublications.size ? 1_000 : 10_000);
+   scheduleObservation(active || wakeRequested ? 250 : pendingPublications.size ? 1_000 : 10_000);
+   wakeRequested = false;
   }
  }
  function wakeObserver() {
-  if (observing || disconnected) return;
+  if (disconnected) return;
+  if (observing) { wakeRequested = true; return; }
   clearTimeout(observationTimer);
   scheduleObservation(250);
  }
+ const observeDetached = AsyncResource.bind(() => void observe());
  scheduleObservation(10_000);
  return { live, publishConversation, wakeObserver, close() { disconnected = true; clearTimeout(observationTimer); } };
 

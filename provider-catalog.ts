@@ -6,19 +6,44 @@ import { inspectEnvironment, offlineEnvironment, supports } from './projects';
 import type { Project, ProviderConfig, ProviderList } from './view-types';
 
 type InputSchema = { properties?: Record<string, InputSchema | undefined> };
+export type ChannelToolMode = 'none' | 'selected' | 'all';
+type ChatSetup = { provider: string | null; channelToolMode: ChannelToolMode; channelTools: string[] };
 const setupPath = join(chrona.paths.data, 'chat-setup.json');
 const providerIdPattern = /^[a-z][a-z0-9-]{0,63}$/;
-async function configuredProvider(): Promise<string | null | undefined> {
+const toolNamePattern = /^[\w-]+\.[\w-]+$/;
+const channelToolModes = new Set<ChannelToolMode>(['none', 'selected', 'all']);
+function parseChannelToolList(raw: unknown): string[] {
+ if (typeof raw !== 'string') throw new ModelError('invalid', '外部渠道默认工具列表格式无效');
+ const items = raw.split(/[\n,]+/).map(item => item.trim()).filter(Boolean);
+ if (items.length > 200 || new Set(items).size !== items.length || items.some(item => !toolNamePattern.test(item))) {
+  throw new ModelError('invalid', '外部渠道默认工具列表无效，请使用逗号或换行分隔不重复的 module.tool');
+ }
+ return items;
+}
+async function readSetup(): Promise<ChatSetup> {
  const file = Bun.file(setupPath);
- if (!await file.exists()) return undefined;
- const value = (await file.json() as { provider?: unknown })?.provider;
- if (value !== null && (typeof value !== 'string' || !providerIdPattern.test(value))) {
+ if (!await file.exists()) return { provider: null, channelToolMode: 'none', channelTools: [] };
+ const raw = await file.json() as { provider?: unknown; channelToolMode?: unknown; channelTools?: unknown };
+ const provider = raw?.provider ?? null;
+ if (provider !== null && (typeof provider !== 'string' || !providerIdPattern.test(provider))) {
   throw Error('默认 Provider 配置无效');
  }
- return value;
+ const mode = raw?.channelToolMode ?? 'none';
+ if (typeof mode !== 'string' || !channelToolModes.has(mode as ChannelToolMode)) {
+  throw Error('外部渠道工具策略配置无效');
+ }
+ const tools = raw?.channelTools ?? [];
+ if (!Array.isArray(tools) || tools.length > 200 || new Set(tools).size !== tools.length || tools.some(item => typeof item !== 'string' || !toolNamePattern.test(item))) {
+  throw Error('外部渠道默认工具列表配置无效');
+ }
+ return { provider, channelToolMode: mode as ChannelToolMode, channelTools: tools };
+}
+export async function channelConversationToolPolicy(): Promise<{ mode: ChannelToolMode; tools: string[] }> {
+ const setup = await readSetup();
+ return { mode: setup.channelToolMode, tools: setup.channelTools };
 }
 export async function newConversationProvider() {
- const preference = await configuredProvider();
+ const preference = (await readSetup()).provider;
  const registered = typeof preference === 'string' ? await chrona.call('agent.providers', { id: preference }) as ProviderList : await providers();
  const conversations = registered.items.filter(provider => provider.capabilities.conversation);
  if (typeof preference === 'string') return conversations.some(provider => provider.id === preference) ? preference : '';
@@ -53,18 +78,30 @@ export async function providers(call: typeof chrona.call = chrona.call): Promise
 }
 export async function chatSettings(action = 'read', values?: Record<string, unknown>) {
  if (action !== 'read' && action !== 'write') throw new ModelError('invalid', '设置操作格式无效');
- const selected = values?.defaultProvider;
- if (action === 'write' && (typeof selected !== 'string' || (selected && !providerIdPattern.test(selected)))) {
-  throw new ModelError('invalid', '默认 Provider 配置无效');
- }
+ const setup = await readSetup();
  const conversations = (await providers()).items.filter(provider => provider.capabilities.conversation);
- let current = await configuredProvider();
- if (action === 'write' && typeof selected === 'string') {
-  if (selected && !conversations.some(provider => provider.id === selected)) throw new ModelError('invalid', '请选择已注册的对话提供方');
-  current = selected || null;
+ if (action === 'write') {
+  if (!values || typeof values !== 'object' || Array.isArray(values)) throw new ModelError('invalid', '设置值格式无效');
+  if (values.defaultProvider !== undefined) {
+   const selected = values.defaultProvider;
+   if (typeof selected !== 'string' || (selected && !providerIdPattern.test(selected))) {
+    throw new ModelError('invalid', '默认 Provider 配置无效');
+   }
+   if (selected && !conversations.some(provider => provider.id === selected)) throw new ModelError('invalid', '请选择已注册的对话提供方');
+   setup.provider = selected || null;
+  }
+  if (values.channelToolMode !== undefined) {
+   if (typeof values.channelToolMode !== 'string' || !channelToolModes.has(values.channelToolMode as ChannelToolMode)) {
+    throw new ModelError('invalid', '外部渠道工具策略无效');
+   }
+   setup.channelToolMode = values.channelToolMode as ChannelToolMode;
+  }
+  if (values.channelTools !== undefined) {
+   setup.channelTools = parseChannelToolList(values.channelTools);
+  }
   const temporary = `${setupPath}.${crypto.randomUUID()}.tmp`;
   try {
-   await writeFile(temporary, JSON.stringify({ provider: current }, null, 2) + '\n', { mode: 0o600 });
+   await writeFile(temporary, JSON.stringify(setup, null, 2) + '\n', { mode: 0o600 });
    await rename(temporary, setupPath);
   } finally { await rm(temporary, { force: true }); }
   const moduleId = chrona.dependencies.web;
@@ -72,11 +109,48 @@ export async function chatSettings(action = 'read', values?: Record<string, unkn
    .catch(() => console.error(JSON.stringify({ component: 'chat', event: 'settings_publish_failed' })));
  }
  const options: { value: string; label: string; description?: string }[] = conversations.map(provider => ({ value: provider.id, label: provider.name, description: provider.available ? '当前在线' : '当前离线' }));
- if (current && !options.some(option => option.value === current)) options.push({ value: current, label: current, description: '未注册' });
- return { version: 1, sections: [{ id: 'defaults', title: '新对话默认设置',
-  description: '未绑定特定项目默认提供方时，新建通用对话优先使用的执行提供方。',
-  fields: [{ key: 'defaultProvider', kind: 'select', label: '默认提供方', placeholder: '自动（仅有一个可用提供方时自动选中）', options }],
- }], values: { defaultProvider: current ?? '' } };
+ if (setup.provider && !options.some(option => option.value === setup.provider)) options.push({ value: setup.provider, label: setup.provider, description: '未注册' });
+ return {
+  version: 1,
+  sections: [
+   {
+    id: 'defaults',
+    title: '新对话默认设置',
+    description: '未绑定特定项目默认提供方时，新建通用对话优先使用的执行提供方。',
+    fields: [{ key: 'defaultProvider', kind: 'select', label: '默认提供方', placeholder: '自动（仅有一个可用提供方时自动选中）', options }],
+   },
+   {
+    id: 'channel-tools',
+    title: '外部渠道默认工具',
+    description: '控制 QQ 等外部渠道新建对话时默认启用的可委派工具，仅影响后续新创建的渠道对话。',
+    fields: [
+     {
+      key: 'channelToolMode',
+      kind: 'select',
+      label: '工具启用策略',
+      options: [
+       { value: 'none', label: '不启用工具', description: '最保守：新渠道对话默认不附带工具' },
+       { value: 'selected', label: '仅启用指定工具', description: '按下方白名单启用可用工具' },
+       { value: 'all', label: '启用全部可委派工具', description: '与 Web 新对话一致，高危操作仍需审批' },
+      ],
+     },
+     {
+      key: 'channelTools',
+      kind: 'string',
+      label: '指定工具白名单',
+      description: '仅在“仅启用指定工具”模式生效，逗号或换行分隔 module.tool（如 files.read, chat.list）。',
+      placeholder: 'files.read, chat.list',
+      monospace: true,
+     },
+    ],
+   },
+  ],
+  values: {
+   defaultProvider: setup.provider ?? '',
+   channelToolMode: setup.channelToolMode,
+   channelTools: setup.channelTools.join(', '),
+  },
+ };
 }
 export async function getProvider(id: string | undefined) {
  if (!id) throw new ModelError('invalid', '请选择目录所在节点的提供方');

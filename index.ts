@@ -2,16 +2,18 @@ import { on, onDisconnect, chrona, ModelError } from 'chrona';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Store } from './engine/channels';
+import { replyReadState } from './engine/conversation-list';
 import { receiptWithMembers, submittedReceipts } from './delivery';
 import { readMindUpdates } from './mind-updates';
 import { discoverTools, defaultTools } from './tool-selection';
-import { bindDirectory, browseDirectories, inspectEnvironment, sameHost } from './projects';
-import type { Conversation, Delivery, ModuleDirectory, Project } from './view-types';
-import { catalog, chatSettings, getProvider, newConversationProvider, providers } from './provider-catalog';
+import { bindDirectory, browseDirectories, inspectEnvironment, sameHost, supports } from './projects';
+import { attachDelegations, DELEGATION_REQUEST_PREFIX, projectDelegation, type DelegationInput } from './engine/delegations';
+import type { Conversation, Delivery, ModuleDirectory, Project, Run, TranscriptItem } from './view-types';
+import { catalog, channelConversationToolPolicy, chatSettings, getProvider, newConversationProvider, providers } from './provider-catalog';
 import { observeConversations } from './conversation-observer';
 type ToolArgs = { id: string; requestKey: string; requestId: string; emptyTools?: boolean; observe?: boolean; cached?: boolean; patch: string;
  key: string; kind: string; input: string; confirmed: boolean; revision: number; attachmentId: string; ref: string; pursuitId?: string; type: string; receiptId?: string; runId: string; cursor?: string;
- projectId?: string; conversationId?: string; messageId?: string; channelModuleId?: string; admission?: string; providerId?: string; workspace?: { path: string }; path?: string; includeHidden?: boolean;
+ projectId?: string; conversationId?: string; messageId?: string; replyId: string; channelModuleId?: string; admission?: string; providerId?: string; workspace?: { path: string }; path?: string; includeHidden?: boolean;
  action?: string; values?: Record<string, unknown>; name?: string; archiveConversations?: boolean; pinned?: boolean; archived?: boolean; defaults?: Project['defaults'];
  text: string; userReply?: boolean; quote?: string; images?: {name: string; mime: string; base64: string}[] };
 const store=new Store(chrona.paths.data,chrona.paths.content,chrona.call);
@@ -33,14 +35,39 @@ async function deliveries(c:Conversation){
 }
 const changeTools = new Set(['create', 'execute', 'edit', 'delete', 'upload', 'detach', 'draft', 'channel-open', 'channel-send', 'channel-record-notice']);
 const { live, publishConversation, wakeObserver, close } = observeConversations(store);
+function publishLater(id: string, invalidate = false) {
+ // Publish after the SDK releases the tool event context.
+ setTimeout(() => void publishConversation(id, invalidate), 0);
+}
+store.onCompletedReply = id => publishLater(id, true);
+store.onDelegationChanged = id => publishLater(id, true);
 onDisconnect(close);
+function delegationView(conversation: Conversation) {
+ const children = store.delegatedChildren(conversation.id);
+ const decorate = (run: Run) => {
+  const related = children.filter(child => child.delegation.parentRunId === run.runId);
+  if (!run.transcript && !related.length) return run;
+  return { ...run, transcript: attachDelegations(run.transcript ?? [], related, id => live.get(id)?.reply) };
+ };
+ return { ...conversation, active: conversation.active && decorate(conversation.active),
+  messages: conversation.messages.map(message => message.run ? { ...message, run: decorate(message.run) } : message) };
+}
 on('tool',async event=>{
  const a=event.args as ToolArgs;let result:unknown;
 
  try{
   switch(event.id){
    case 'catalog':result=await catalog(() => store.projects(), event.call?.id);break;
-   case 'list':result={items:store.list()};break;
+   case 'list':result=Object.keys(a).length ? store.search(a) : {items:store.list()};break;
+   case 'mark-read': {
+    const caller = event.caller;
+    const web = caller?.kind === 'module' && caller.moduleId === chrona.dependencies.web;
+    if (event.call?.executionRunId || caller?.kind !== 'owner' && !web) throw new ModelError('forbidden', '已读确认仅供所有者和已绑定的 Web 使用');
+    const marked = store.markRead(a.id, a.replyId);
+    if (marked.changed) publishLater(a.id);
+    result = marked;
+    break;
+   }
    case 'settings':
     if (event.call?.executionRunId) throw new ModelError('forbidden', '默认提供方设置需要用户操作');
     return { result: await chatSettings(a.action, a.values) };
@@ -73,9 +100,10 @@ on('tool',async event=>{
     break;
    }
    case 'create': {
+    if (event.call?.executionRunId) throw new ModelError('forbidden', '新建会话需要用户操作');
+    if (a.requestKey.startsWith(DELEGATION_REQUEST_PREFIX)) throw new ModelError('invalid', '新建会话不能使用委派请求标识');
     result = store.created(a.requestKey, a.emptyTools === true);
     if (result) break;
-    if ((a.projectId || a.workspace) && event.call?.executionRunId) throw new ModelError('forbidden', '工作目录需要用户选择');
     if (a.projectId && a.workspace) throw new ModelError('invalid', '请选择项目或临时目录');
     const project = a.projectId ? store.project(a.projectId) : undefined;
     const selected = a.providerId || project?.defaults?.providerId;
@@ -125,8 +153,15 @@ on('tool',async event=>{
      const key = `channel:${new Bun.CryptoHasher('sha256').update(JSON.stringify([caller.moduleId, a.requestKey])).digest('hex')}`;
      const previous = store.created(key);
      if (previous) { result = { id: previous.id }; break; }
-     const provider = await newConversationProvider();
-     result = { id: store.create(provider, [], key, false, false, origin).id };
+     const [provider, policy] = await Promise.all([newConversationProvider(), channelConversationToolPolicy()]);
+     let tools: ReturnType<typeof defaultTools> = [];
+     if (policy.mode !== 'none') {
+      const catalog = await discoverTools(chrona.call);
+      tools = policy.mode === 'all'
+       ? defaultTools(catalog)
+       : defaultTools(catalog.filter(tool => policy.tools.includes(`${tool.module}.${tool.name}`)));
+     }
+     result = { id: store.create(provider, tools, key, false, policy.mode === 'all', origin).id };
      break;
     }
     if (event.id === 'channel-send') {
@@ -134,6 +169,50 @@ on('tool',async event=>{
      result = delivery ? { accepted: true } : null;
     } else if (event.id === 'channel-record-notice') result = store.recordChannelNotice(a.id, origin.moduleId, a.requestId, a.text, a.userReply === true, a.pursuitId);
     else result = await store.channelStatus(a.id, origin.moduleId, a.requestId);
+    break;
+   }
+   case 'delegate': {
+    const runId = event.call?.executionRunId;
+    if (!runId || !event.call?.id) throw new ModelError('forbidden', '委派只能由当前 Chat 父任务调用');
+    const deadline = Math.min(Date.now() + 40_000, (Date.parse(event.call.deadlineAt ?? '') || Infinity) - 1000);
+    const input = event.args as DelegationInput;
+    const child = await store.reserveDelegation(runId, event.call.id, event.call.key ?? undefined, input, deadline);
+    wakeObserver();
+    // Start admission while the parent tool call is live. The observer can recover the same receipt.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+     await Promise.race([store.invoke(child.id, child.delegation.requestKey),
+      new Promise<void>(resolve => { timer = setTimeout(resolve, Math.max(0, deadline - Date.now())); })]);
+    } finally { clearTimeout(timer); }
+    let projection = projectDelegation(store.get(child.id), live.get(child.id)?.reply);
+    if (input.wait) {
+     while (projection.status === 'queued' || projection.status === 'running') {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
+      await new Promise(resolve => setTimeout(resolve, Math.min(250, remaining)));
+      projection = projectDelegation(store.get(child.id), live.get(child.id)?.reply);
+     }
+    }
+    result = projection;
+    break;
+   }
+   case 'delegate-status': case 'delegate-stop': {
+    const caller = event.caller;
+    const parentRunId = event.call?.executionRunId;
+    const web = event.id === 'delegate-stop' && caller?.kind === 'module' && caller.moduleId === chrona.dependencies.web;
+    if (!parentRunId && caller?.kind !== 'owner' && !web) throw new ModelError('forbidden', '子代理操作仅供父任务、所有者和已绑定的停止入口使用');
+    const id = a.runId ?? a.id;
+    if (a.runId !== undefined && a.id !== undefined || typeof id !== 'string' || !id.trim() || id.length > 128) {
+     throw new ModelError('invalid', '请提供一个子代理执行或会话标识');
+    }
+    const child = store.delegatedConversation(a.id ?? null, a.runId ?? null);
+    if (!child || parentRunId && child.delegation.parentRunId !== parentRunId) throw new ModelError('not_found', '未找到此子代理');
+    if (event.id === 'delegate-stop') {
+     const stopped = await store.stopDelegation(child.id);
+     wakeObserver();
+     publishLater(child.id);
+     result = projectDelegation(stopped);
+    } else result = projectDelegation(child, live.get(child.id)?.reply);
     break;
    }
    case 'read':{
@@ -144,7 +223,7 @@ on('tool',async event=>{
     const updates=admission?await readMindUpdates((target,args)=>chrona.call(target,args),chrona.dependencies.mind,a.id,
      {epoch:source.epoch,scopeRevision:source.revision}):[];
     const current=store.observations.scopeTool();
-    result={...conversation,mindUpdates:admission&&current.epoch===source.epoch&&current.revision===source.revision?updates:[]};break;
+    result={...delegationView(conversation),...replyReadState(conversation),mindUpdates:admission&&current.epoch===source.epoch&&current.revision===source.revision?updates:[]};break;
    }
    case 'transcript-page': {
     const c = store.get(a.id) as Conversation;
@@ -154,7 +233,8 @@ on('tool',async event=>{
     try {
      const reply = await chrona.call('agent.read', {runId: a.runId, transcriptPage: {limit: 50, ...(a.cursor ? {cursor: a.cursor} : {})}});
      if (!('transcriptPage' in reply)) throw new ModelError('failed', '执行记录分页响应缺失');
-     result = { status: 'available', ...reply.transcriptPage };
+     const page = reply.transcriptPage as { items: TranscriptItem[] };
+     result = { status: 'available', ...page, items: attachDelegations(page.items, store.delegatedChildren(a.id, a.runId), id => live.get(id)?.reply, false) };
     } catch (error) {
      if (!(error instanceof ModelError)) throw error;
      if (error.reason === 'cursor_expired') result = { status: 'expired' };
@@ -186,9 +266,7 @@ on('tool',async event=>{
     return { result: store.image(ref[1]!, ref[2]!) };
    }
    case 'execute': {
-    if (['answer', 'revoke-tool-allowances', 'send'].includes(a.kind) && event.call?.executionRunId) {
-     throw new ModelError('forbidden', '会话确认和撤销需要用户决定');
-    }
+    if (event.call?.executionRunId) throw new ModelError('forbidden', '会话执行控制需要用户操作');
     result=await store.operate(a.id,a.key,a.kind,typeof a.input === 'string' ? JSON.parse(a.input) : a.input);
     break;
    }
@@ -211,8 +289,7 @@ on('tool',async event=>{
    if ((result as Conversation).active?.runId || event.id === 'channel-send') wakeObserver();
    if (id) {
     const invalidate = event.id === 'delete' || event.id === 'create' || event.id === 'edit' || event.id === 'channel-open' || event.id === 'channel-send' || event.id === 'execute';
-    // The SDK clears the active event context after sending the tool reply.
-    setTimeout(() => void publishConversation(id, invalidate), 0);
+    publishLater(id, invalidate);
    }
   }
   return {result:{json:JSON.stringify(result)}};
@@ -223,5 +300,5 @@ on('activated',async()=>{
  const learning=store.observations.scopeTool();if(learning.revision===0&&!learning.enabled)store.observations.scopeTool({expectedRevision:0,enabled:true});
  const moduleId = chrona.dependencies.web;
  if (!moduleId) throw Error('web 未安装或未绑定');
- await chrona.call({moduleId,tool:'page-set'},{id:'main',title:'Chat',layout:'workspace',icon:'message-square',description:'Start a conversation or continue ongoing work.',content:{tool:'attachment-content'},javascript:readFileSync(join(chrona.paths.module,'dist/ui.js'),'utf8'),css:readFileSync(join(chrona.paths.module,'dist/ui.css'),'utf8'),tools:['catalog','list','project','browse-directories','create','read','transcript-page','draft','edit','delete','upload','detach','execute','delivery','observation-scope']});
+ await chrona.call({moduleId,tool:'page-set'},{id:'main',title:'Chat',layout:'workspace',icon:'message-square',description:'Start a conversation or continue ongoing work.',content:{tool:'attachment-content'},javascript:readFileSync(join(chrona.paths.module,'dist/ui.js'),'utf8'),css:readFileSync(join(chrona.paths.module,'dist/ui.css'),'utf8'),tools:['catalog','list','project','browse-directories','create','read','mark-read','transcript-page','delegate-stop','draft','edit','delete','upload','detach','execute','delivery','observation-scope']});
 });

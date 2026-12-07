@@ -11,7 +11,8 @@ import type { Conversation, ProviderList } from '../view-types';
 type Args = Record<string, unknown>;
 type Target = string | { moduleId: string; tool: string };
 type Caller = { kind: 'owner' | 'kernel' } | { kind: 'module'; module: string; moduleId: string; hash: string };
-type ToolHandler = (event: { id: string; args: Args; caller: Caller; call?: { executionRunId: string } }) => Promise<{ result: unknown }>;
+type ToolCall = { executionRunId: string; id?: string; key?: string; deadlineAt?: string };
+type ToolHandler = (event: { id: string; args: Args; caller: Caller; call?: ToolCall }) => Promise<{ result: unknown }>;
 type Call = { target: Target; args: Args; options?: { key?: string } };
 
 export function runRead(runId: string, status = 'running', text?: string) {
@@ -21,14 +22,14 @@ export function runRead(runId: string, status = 'running', text?: string) {
   };
 }
 
-export async function observationChat(moduleId: string, directory = mkdtempSync(join(tmpdir(), 'chat-observation-scope-'))) {
+export async function observationChat(moduleId: string, directory = mkdtempSync(join(tmpdir(), 'chat-observation-scope-')), observe = false) {
   const moduleDir = join(import.meta.dir, '..');
   const self = { moduleId, name: 'chat', hash: 'fixture-chat-hash' };
   const mind = { kind: 'module', module: 'mind', moduleId: 'fixture-mind', hash: 'fixture-mind-hash' } as const;
   const mindTarget = { moduleId: mind.moduleId, tool: 'updates' };
   const calls: Call[] = [];
   const runReads = new Map<string, ReturnType<typeof runRead>>();
-  const providers: (ProviderList['items'][number] & { hash: string; revision: string; capabilities: { images: boolean } })[] = [
+  const providers: (ProviderList['items'][number] & { hash: string; revision: string; capabilities: { images: boolean; restrictedDelegation?: true } })[] = [
     { id: 'pi', name: 'Pi', moduleId: 'fixture-pi', hash: 'provider-hash', revision: 'v1', available: true, capabilities: { conversation: true, images: true } },
   ];
   const inspections = new Map<string, (args: Args) => unknown>();
@@ -71,7 +72,10 @@ export async function observationChat(moduleId: string, directory = mkdtempSync(
           case 'agent.inspect': return { data: inspections.get(`${args.providerId}:${args.query}`)?.(args.args as Args ?? {}) };
           case 'modules.list':
           case 'modules.tools': return directoryPages.get(address)?.(args) ?? { items: [], nextCursor: null };
-          case 'agent.run': return { runId: `${moduleId}:run:${options?.key}`, contextId: args.contextId ?? `${moduleId}:context:${options?.key}`, status: 'running', active: true };
+          case 'agent.run': {
+            const key = args.parentRunId ? options?.key?.slice(-64) : options?.key;
+            return { runId: `${moduleId}:run:${key}`, contextId: args.contextId ?? `${moduleId}:context:${key}`, status: 'running', active: true };
+          }
           case 'agent.read': return runReads.get(String(args.runId)) ?? runRead(String(args.runId));
           case 'fixture-web.page-set': return { id: 'main', revision: 'fixture-page' };
           case 'fixture-web.publish': return { subscribers: 0 };
@@ -97,20 +101,21 @@ export async function observationChat(moduleId: string, directory = mkdtempSync(
     writeFileSync(entry, await build.outputs[0]!.text());
     await import(pathToFileURL(entry).href);
     // Drive reconciliation through tools so race tests control every Agent read.
-    for (const handler of disconnect.splice(0)) handler();
+    if (!observe) for (const handler of disconnect.splice(0)) handler();
   } catch (error) { close(); throw error; }
   finally { Reflect.deleteProperty(globalThis, binding); }
 
-  async function tool(id: string, args: Args = {}, caller: Caller = { kind: 'owner' }, call?: { executionRunId: string }) {
+  async function tool(id: string, args: Args = {}, caller: Caller = { kind: 'owner' }, call?: ToolCall) {
     return (await handlers.tool!({ id, args, caller, call })).result;
   }
-  async function json<T>(id: string, args?: Args, caller?: Caller): Promise<T> {
-    const envelope = await tool(id, args, caller) as { json: string };
+  async function json<T>(id: string, args?: Args, caller?: Caller, call?: ToolCall): Promise<T> {
+    const envelope = await tool(id, args, caller, call) as { json: string };
     expect(envelope).toEqual({ json: expect.any(String) });
     return JSON.parse(envelope.json);
   }
   return {
     self, mind, mindTarget, calls, runReads, providers, inspections, directoryPages, close, stop, tool, json, directory, contentDir: sdk.chrona.paths.content,
+    get store() { return store!; },
     activate: () => handlers.activated!(),
     create: (key: string) => json<Conversation>('create', { requestKey: key, providerId: 'pi', emptyTools: true }),
     async send(conversation: Conversation, key: string, text: string) {

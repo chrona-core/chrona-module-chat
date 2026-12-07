@@ -15,8 +15,8 @@ export async function runRegistrationChecks() {
     assert.ok('moduleId' in page && 'hash' in page && 'revision' in page);
     assert.ok('tools' in page && Array.isArray(page.tools));
     assert.deepEqual([...page.tools].sort(), [
-      'browse-directories', 'catalog', 'create', 'delete', 'delivery', 'detach', 'draft', 'edit',
-      'execute', 'list', 'observation-scope', 'project', 'read', 'transcript-page', 'upload',
+      'browse-directories', 'catalog', 'create', 'delegate-stop', 'delete', 'delivery', 'detach', 'draft', 'edit',
+      'execute', 'list', 'mark-read', 'observation-scope', 'project', 'read', 'transcript-page', 'upload',
     ]);
     return { page:'main', layout:'workspace' };
   } finally { await h.close(); }

@@ -13,7 +13,7 @@
 
 ## 1. 职责范围与非目标
 
-- **职责范围**：管理 Chat 私有会话、工作目录和项目、草稿、图片、模型偏好、工具选择、执行与恢复、交付回执、渠道会话和经授权的观察事实；以 Web 注册的 `chat/main` 工作区提供交互。27 个工具的公开合同见 [module.json](../module.json)，入口见 [index.ts](../index.ts)。除 `settings`、`agent-hook-scope`、`attachment-content` 直接返回合同对象，其余成功工具结果以 `{json: string}` 携带业务数据。
+- **职责范围**：管理 Chat 私有会话、工作目录和项目、草稿、图片、模型偏好、工具选择、执行与恢复、交付回执、渠道会话和经授权的观察事实；以 Web 注册的 `chat/main` 工作区提供交互。31 个工具的公开合同见 [module.json](../module.json)，入口见 [index.ts](../index.ts)。除 `settings`、`agent-hook-scope`、`attachment-content` 直接返回合同对象，其余成功工具结果以 `{json: string}` 携带业务数据。
 - **明确非目标（Out of Scope）**：内核 Agent 准入、队列、配额、权限、Provider 执行及审批由内核和 Provider 负责；Web 负责鉴权、外壳和注册页面资源；Mind 负责学习和反馈产生，QQ 负责实际消息投递，Author 管理应用材料与提交。Chat 保留可核对事实与交互入口。
 - **工作树事实**：私有存储默认学习关闭；当前激活入口对尚无任何范围选择的安装开启后续事实观察，保留已有显式选择。`[CHAT-039]` 已验证实际激活行为。`module.json` 的工具说明仍写「默认关闭」，未说明激活前后的区别。当前 `observation-scope` 工具声明了 `readOnly: true`，入口实际也接受范围修改；此合同差异需后续核对宿主行为。
 
@@ -77,9 +77,16 @@
 | CHAT-052 | 执行包含工具调用、结果或交互问题 | 阅读消息轨迹、展开详情、回答 | 每调用 ID 一条轨迹，标题直接显示工具名及单行摘要，展开仅输出或错误；交互问题显示待决定动作，历史图片可预览 | 缺失结果仍保留调用；工具错误可辨识，内联扩展缺失时保持原显示；未知答复避免重复操作 | Browser 局部 `../chrona-module-web/chat-viewport.browser-test.ts` — `Chat preserves viewport, inline renderer, preview and conversation behavior`；`../chrona-module-web/integration/chat-recovery.browser-test.ts`（`[JOURNEY-004]`，真实 Run 工具轨迹展开、交互问题、原 Run 回复及附件）；完整配对/截断及异常状态待补 | `implemented` |
 | CHAT-053 | 新会话、加载、失败、执行中/待决定、终态 | 打开和操作真实 Chat 页面 | 五态及主要操作符合第 4.1 节 | 读失败可重试，等待决定与后台执行可区分，终态显示真实结果 | Browser/Manual 待完整五态验收；现有页面实现见 [ui/workbench.tsx](../ui/workbench.tsx) | `implemented` |
 | CHAT-054 | 已登记页面，桌面、平板、手机 | 按第 4.2 节在三视口操作 | 主操作可见且控件对齐，手机无横向滚动，侧栏可收起/打开 | 长消息、工具摘要、图片、弹窗、键盘交互及两种语言均保持可用 | Browser 局部 `../chrona-module-web/chat-viewport.browser-test.ts` — `Chat preserves viewport, inline renderer, preview and conversation behavior`；全状态三视口及截图待完整验收 | `implemented` |
-
 | CHAT-055 | 两个独立会话，其中一个存在未知效果或未确认停止 | 在另一会话提交合法的新任务 | 未知占用仅保留原会话，其他会话在内核配额和准入允许时继续推进 | 原会话不能因重复操作突破占用；真实终态释放后可继续其下一轮，跨会话公平及硬预算由内核保证 | `API` `observation-scope.bun.test.ts`（`[CHAT-055]`，未知发送保留原占用、另一会话独立获准、原请求核对和终态后继续）。内核定向断言见 `../Chrona/packages/kernel/src/execution/v3-runtime.bun.test.ts`（独立上下文、队尾进度） | `tested` |
 | CHAT-056 | 未授权会话已提交或原请求仍未知 | 后续启用学习、恢复原请求及补充指令 | 原提交身份与范围严格保持，后续新提交可按新范围观察，补充文本保持完整 | 原未授权请求不得因后续同意获得历史授权；已撤回范围不得重新加入旧事实 | Unit `context-admission.bun.test.ts` — `learning disabled by default never transmits submitted text or session to Mind`、`an admitted send binds its scope while running supplements keep their exact text`；参数化 `pending recovery cannot gain admission through later opt-in (initially false)`、`pending recovery cannot gain admission through later opt-in (initially true)`；API `observation-scope.bun.test.ts` — `consent applies only to fresh submissions; no-op and stale mutations leave the feed unchanged` | `tested` |
+| CHAT-057 | owner 或已获准的 Agent 查询 Chat 历史 | `list` 传入一个或多个搜索参数 | 对标题、已存用户文本和已归档助手可见文本做大小写不敏感的子串匹配，支持中文；状态任选其一，其他条件同时满足。按更新时间或最后一个有文字的归档回复时间排序，时间相同按会话 ID 升序，返回有界分页 | 搜索不纳入草稿、活动输出或工具内容；无参数仍返回全部摘要，置顶优先。游标绑定有效查询，可变历史不提供快照；无效输入拒绝 | `API` `conversation-list.bun.test.ts`（`[CHAT-057]`，组合筛选、边界、分页、历史列表兼容） | `tested` |
+| CHAT-058 | 会话有归档助手回复，或已有历史在升级后首次使用 | 查询列表或读取会话，已选对话在浏览器可见且最新输出进入视口时调用 `mark-read` | 有可见文字的归档回复产生未读，旧历史初始已读；只推进到请求所指的已归档输出，持久化且跨窗口不回退。已读事件刷新多个窗口的摘要，不改变更新时间和顺序 | 活动部分输出、仅工具、空回复、空失败和渠道通知不产生未读。读取、列表和后台核对不改变已读进度；隐藏窗口、弹窗遮挡的对话及滚动范围外输出不自动确认 | `API` `conversation-list.bun.test.ts`（`[CHAT-058]`，旧历史、归档、并发、重开数据库与调用权限）；`Browser` 真实 Web 切换可见状态、滚动、重载和登记的工具路由 | `tested` |
+| CHAT-059 | 对话记录包含子代理投影 | 展开子代理并查看详情 | 同一批次的连续子代理聚合，调用结果更新既有卡片；详情可切换同批任务，展示状态、任务目标、步骤及摘要 | 待审批优先提示；普通工具保留原轨迹；仅有对应能力的 Chrona 子代理提供会话和停止操作 | Unit `ui/thread/subagent.bun.test.ts`，三视口浏览器验收 | `tested` |
+| CHAT-060 | 当前 Chat 父 Run 获得 `delegate` | 提交子任务，可指定工具子集和执行提供方 | 新后台会话继承原执行目录，默认继承提供方。内核按父 Run 实际工具绑定求交集并继承确认策略。默认深度上限 1，第一层去掉 `chat.delegate` | 缺少可信执行身份、Provider 未声明受限委派能力、子代理尝试再委派、工作节点不符或自选项目时拒绝 | `Integration` `host-agent.integration.test.ts`、`API` `delegation.bun.test.ts` | `tested` |
+| CHAT-061 | 父 Run 多次或并发委派 | 调用 `delegate`，或重试同一调用 | 原调用保留同一持久回执。每父 Run 最多 6 个子代理，每父会话同时最多 4 个 | 配额不会因删除历史子会话而退回；改动原请求时拒绝 | `API` `delegation.bun.test.ts` | `tested` |
+| CHAT-062 | 存在活动子 Run 或未确认的委派 | 停止原父 Run 或子 Run，或达到执行时限 | 按原身份保存并确认停止，后台恢复级联和超时停止。执行时限默认 300 秒，取值 300 至 1800 秒 | 传输中断后核对原受理结果；未知停止保留占用 | `API` `delegation.bun.test.ts` | `tested` |
+| CHAT-063 | 已创建子会话 | 查询列表或历史，或按会话 ID 读取 | 列表和搜索隐藏子会话，按 ID 可独立打开。父 Run 可核对或停止自己的子代理，已绑定 Web 可停止指定子代理 | 父 Run 查询其他任务的子代理时不返回信息 | `API` `delegation.bun.test.ts` | `tested` |
+| CHAT-064 | 子 Run 等待审批 | 有界同步委派、读取父会话或其执行轨迹 | 返回等待状态和审批句柄，刷新父会话；父侧栏显示等待，步骤和文本有界 | 回调等待与后台执行时限独立，等待用尽可按句柄继续查状态 | `API` `delegation.bun.test.ts` | `tested` |
 
 ---
 
@@ -117,3 +124,4 @@
 | 日期 | 涉及 ID | 变更说明 |
 | :--- | :--- | :--- |
 | 2026-12-05 | CHAT-001～CHAT-056 | 初版建立，按 HEAD 和已有工作树静态映射；待执行测试及独立浏览器验收 |
+| 2026-12-06 | CHAT-057、CHAT-058 | 增加历史检索、过滤和游标分页，保存按归档回复推进的已读进度。Bun 套件和指定 Chromium 的浏览器检查通过。 |

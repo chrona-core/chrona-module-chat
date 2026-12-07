@@ -125,7 +125,7 @@ export class Observations {
     if (!this.allowed(after.id)) return;
     const meta = this.meta(), priorMessages = new Map((before?.messages ?? []).map((m: any) => [m.id, m]));
     for (const m of after.messages) {
-      if (!m.id || m.channelNotice || !['user', 'assistant'].includes(m.role)) continue;
+      if (!m.id || m.channelNotice || m.id === after.delegation?.requestKey || !['user', 'assistant'].includes(m.role)) continue;
       const ref = { kind: 'message', id: objectId(after.id, m.id) };
       const exists = this.db.query('SELECT id FROM observation_objects WHERE kind=? AND id=?').get(ref.kind, ref.id);
       if (priorMessages.has(m.id) && !exists) continue;

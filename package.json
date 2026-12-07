@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "build": "bun run build.ts",
-    "test": "bun test ./state.test.ts ./context-admission.bun.test.ts ./reconcile.bun.test.ts ./web-registration.bun.test.ts ./observations.bun.test.ts ./observation-scope.bun.test.ts ./mind-updates.bun.test.ts ./file-links.bun.test.ts ./provider-telemetry.bun.test.ts"
+    "test": "bun test ./state.test.ts ./context-admission.bun.test.ts ./reconcile.bun.test.ts ./web-registration.bun.test.ts ./observations.bun.test.ts ./observation-scope.bun.test.ts ./mind-updates.bun.test.ts ./file-links.bun.test.ts ./provider-telemetry.bun.test.ts ./conversation-list.bun.test.ts ./delegation.bun.test.ts ./ui/thread/run-transcript.bun.test.ts ./ui/thread/tool-batch.bun.test.ts ./ui/thread/subagent.bun.test.ts"
   },
   "dependencies": {
     "lucide-react": "1.75.0",

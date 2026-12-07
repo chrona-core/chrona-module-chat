@@ -1,28 +1,15 @@
-import { useEffect, useState, type ComponentProps, type ReactNode } from 'react';
-import { Button, CodeBlock, Collapsible, InlineRenderer, Markdown } from '@chrona/web-ui';
-import { ChevronRight, Terminal } from 'lucide-react';
+import { Fragment, useEffect, useState, type ReactNode } from 'react';
+import { Button, CodeBlock, InlineRenderer, Markdown, type MarkdownTableInput } from '@chrona/web-ui';
+import { Terminal } from 'lucide-react';
 import { readImagePath } from '../../file-links';
 import { useTranslation } from '../../locale';
-import type { Run } from '../../view-types';
+import type { Run, SubagentProjection, TranscriptItem } from '../../view-types';
+import { CopyReplyButton } from './message-footer';
+import { runTranscriptBlocks } from './run-transcript';
+import { readToolBatch } from './tool-batch';
 
-// shadcn Base UI Trace, with the shared Web Collapsible primitives and Chat styles.
-function Trace(props: ComponentProps<'div'>) {
-  return <div data-slot="trace" className="chat-trace" {...props} />;
-}
-function TraceLine({ status, ...props }: ComponentProps<'span'> & { status?: 'running' | 'error' }) {
-  return <span data-slot="trace-line" data-status={status} className="chat-trace-line" {...props} />;
-}
-function TraceCollapsible(props: ComponentProps<typeof Collapsible.Root>) {
-  return <Collapsible.Root data-slot="trace-collapsible" {...props} />;
-}
-function TraceCollapsibleTrigger({ children, ...props }: ComponentProps<typeof Collapsible.Trigger>) {
-  return <Collapsible.Trigger data-slot="trace-collapsible-trigger" className="chat-trace-trigger" {...props}>
-    {children}<ChevronRight aria-hidden="true" />
-  </Collapsible.Trigger>;
-}
-function TraceCollapsibleContent(props: ComponentProps<typeof Collapsible.Panel>) {
-  return <Collapsible.Panel data-slot="trace-collapsible-content" {...props} />;
-}
+import { SubagentCard } from './subagent-card';
+import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceLine } from './trace';
 
 function summarizeToolArgs(raw?: string) {
   if (!raw) return '';
@@ -46,6 +33,33 @@ function summarizeToolArgs(raw?: string) {
 
 export function renderInlineCode(language: string, source: string, fallback: ReactNode) {
   return <InlineRenderer input={{ slot: 'chat.markdown-code', language, source }} fallback={fallback} />;
+}
+
+export function renderInlineTable(input: MarkdownTableInput, fallback: ReactNode) {
+  return <InlineRenderer input={input} fallback={fallback} />;
+}
+
+function ToolBatchOutput({ result, raw }: { result: Extract<TranscriptItem, { kind: 'result' }>; raw: string }) {
+  const t = useTranslation();
+  const batch = readToolBatch(result.text, result.batchDetails, result.error);
+  if (!batch) return <CodeBlock code={raw} />;
+  return <div className="chat-tool-batch">
+    <p>{t('批次成功 {0}/{1}', batch.succeeded, batch.total)}</p>
+    <Trace>
+      {batch.items.map(item => <div key={item.index}>
+        <TraceCollapsible>
+          <TraceCollapsibleTrigger>
+            <TraceLine status={item.isError ? 'error' : undefined}>
+              <strong>{item.index + 1}. {item.toolName}</strong>
+              <span className={item.isError ? 'chat-run-error' : undefined}>{t(item.isError ? '失败' : '已完成')}</span>
+              {item.truncated && <span>{t('输出已截断')}</span>}
+            </TraceLine>
+          </TraceCollapsibleTrigger>
+          <TraceCollapsibleContent><CodeBlock code={item.resultText || t('无输出')} /></TraceCollapsibleContent>
+        </TraceCollapsible>
+      </div>)}
+    </Trace>
+  </div>;
 }
 
 export type FileLinkClick = (href: string, providerId?: string) => boolean;
@@ -82,65 +96,59 @@ export function ToolImage({ path, providerId, baseDir, onFileLink }: {
     onClick={() => onFileLink(`file://${href.startsWith('/') ? '' : '/'}${href}`, providerId)}>{thumbnail}</Button>;
 }
 
-export function RunContent({ run, fallback, openHistory, onFileLink, baseDir }: {run: Run; fallback?: string; openHistory(runId: string): void; onFileLink?: FileLinkClick; baseDir?: string}) {
+export function RunContent({ run, conversationId, fallback, openHistory, onFileLink, baseDir, unread, onInspectSubagent, openConversation }: {
+  run: Run; conversationId?: string; fallback?: string; openHistory(runId: string): void; onFileLink?: FileLinkClick; baseDir?: string; unread?: boolean;
+  onInspectSubagent?(items: SubagentProjection[], selectedId: string, runId?: string): void;
+  openConversation?(id: string): void;
+}) {
   const t = useTranslation();
-  const transcript = run.transcript ?? [];
-  type ToolPart = Exclude<(typeof transcript)[number], {kind: 'text'}>;
-  type ToolStep = { call?: ToolPart; result?: ToolPart };
-  const blocks: ({kind: 'text'; text: string} | {kind: 'tools'; steps: ToolStep[]})[] = [];
-  const calls = new Map<string, ToolStep>();
-  const callsByTool = new Map<string, ToolStep[]>();
-  for (const part of transcript) {
-    const last = blocks.at(-1);
-    if (part.kind === 'text') {
-      if (last?.kind === 'text') last.text += part.text;
-      else blocks.push({kind: 'text', text: part.text});
-      continue;
-    }
-    const steps = last?.kind === 'tools' ? last.steps : [];
-    if (part.kind === 'result') {
-      const exact = part.callId ? calls.get(part.callId) : undefined;
-      const existing = exact ?? (part.tool ? callsByTool.get(part.tool)?.find(step =>
-        !step.result && (!part.callId || !step.call?.callId),
-      ) : undefined);
-      if (existing) { existing.result = part; continue; }
-    }
-    const step: ToolStep = part.kind === 'tool' ? {call: part} : {result: part};
-    if (part.kind === 'tool') {
-      if (part.callId) calls.set(part.callId, step);
-      if (part.tool) {
-        const queue = callsByTool.get(part.tool) ?? [];
-        queue.push(step);
-        callsByTool.set(part.tool, queue);
-      }
-    }
-    if (last?.kind !== 'tools') blocks.push({kind: 'tools', steps});
-    steps.push(step);
-  }
+  const blocks = runTranscriptBlocks((run.transcript ?? []).filter(part => part.kind !== 'text' || !part.partial));
+  const markdown = {
+    renderTable: renderInlineTable,
+    onLinkClick: onFileLink ? (href: string) => onFileLink(href, run.providerId) : undefined,
+  };
+  const renderCode = run.ended ? renderInlineCode : undefined;
+  const renderText = (content: string) => <div data-chat-unread-output={unread && content.trim() ? '' : undefined}>
+    <Markdown content={content} renderCode={renderCode} {...markdown} />
+  </div>;
   return <>
-    {blocks.map((block, index) => block.kind === 'text' ? <Markdown key={index} content={block.text} renderCode={run.ended ? renderInlineCode : undefined} onLinkClick={onFileLink ? href => onFileLink(href, run.providerId) : undefined} /> : <Trace key={index}>
-      {block.steps.map(({call, result}, i) => {
-        const key = call?.callId ?? result?.callId ?? i;
-        const toolName = call?.tool || result?.tool || t('工具执行');
-        const summary = summarizeToolArgs(call?.args).replace(/\r\n?|\n/g, ' ↵ ').trim();
-        const hasError = result?.error || (!result && run.ended);
-        const imagePath = run.providerId && (result || run.ended) && !result?.error ? readImagePath(call?.tool, call?.args) : undefined;
-        const output = result?.text || (imagePath ? undefined : hasError ? t('未收到工具结果') : result ? t('无输出') : undefined);
-        const line = <TraceLine status={hasError ? 'error' : !result ? 'running' : undefined}><Terminal aria-hidden="true" /><strong>{toolName}</strong>{summary && <code title={summary}>{summary}</code>}{(hasError || !result) && <span className={hasError ? 'chat-run-error' : undefined}>{hasError ? t('失败') : t('执行中')}</span>}</TraceLine>;
-        return <div key={key}>{output === undefined && !imagePath ? line : <TraceCollapsible>
-          <TraceCollapsibleTrigger>{line}</TraceCollapsibleTrigger>
-          <TraceCollapsibleContent>
-            {output !== undefined && (result?.tool && typeof result.text === 'string'
-              ? <InlineRenderer input={{ slot: 'chat.tool-result', tool: result.tool, callId: result.callId ?? call?.callId,
-                text: result.text, error: result.error === true }} fallback={<CodeBlock code={output} />} />
-              : <CodeBlock code={output} />)}
-            {imagePath && run.providerId && <ToolImage path={imagePath} providerId={run.providerId} baseDir={baseDir} onFileLink={onFileLink} />}
-          </TraceCollapsibleContent>
-        </TraceCollapsible>}</div>;
-      })}
-    </Trace>)}
-    {run.liveReply && <Markdown content={run.liveReply} onLinkClick={onFileLink ? href => onFileLink(href, run.providerId) : undefined} />}
-    {!blocks.some(b => b.kind === 'text') && fallback && <Markdown content={fallback} renderCode={run.ended ? renderInlineCode : undefined} onLinkClick={onFileLink ? href => onFileLink(href, run.providerId) : undefined} />}
+    {blocks.map((block, index) => <Fragment key={index}>
+      {block.kind === 'text' ? renderText(block.text) : block.kind === 'subagents' ? <SubagentCard items={block.items}
+        inspect={onInspectSubagent && (id => onInspectSubagent(block.items, id, run.runId))} openConversation={openConversation} /> : <Trace>
+        {block.steps.map(({call, result}, i) => {
+          const key = call?.callId ?? result?.callId ?? i;
+          const toolName = call?.tool || result?.tool || t('工具执行');
+          const summary = summarizeToolArgs(call?.args).replace(/\r\n?|\n/g, ' ↵ ').trim();
+          const hasError = result?.error || (!result && run.ended);
+          const imagePath = run.providerId && (result || run.ended) && !result?.error ? readImagePath(call?.tool, call?.args) : undefined;
+          const output = result?.text || (imagePath ? undefined : hasError ? t('未收到工具结果') : result ? t('无输出') : undefined);
+          const line = <TraceLine status={hasError ? 'error' : !result ? 'running' : undefined}><Terminal aria-hidden="true" /><strong>{toolName}</strong>{summary && <code title={summary}>{summary}</code>}{(hasError || !result) && <span className={hasError ? 'chat-run-error' : undefined}>{hasError ? t('失败') : t('执行中')}</span>}</TraceLine>;
+          let details: ReactNode;
+          if (output !== undefined) {
+            const tool = result?.tool || call?.tool;
+            const fallback = result && tool === 'tool_batch' ? <ToolBatchOutput result={result} raw={output} /> : <CodeBlock code={output} />;
+            details = tool && typeof result?.text === 'string'
+              ? <InlineRenderer input={{ slot: 'chat.tool-result', tool, callId: result.callId ?? call?.callId,
+                text: result.text, error: result.error === true }} fallback={fallback} />
+              : fallback;
+          }
+          return <div key={key}>{output === undefined && !imagePath ? line : <TraceCollapsible>
+            <TraceCollapsibleTrigger>{line}</TraceCollapsibleTrigger>
+            <TraceCollapsibleContent>
+              {details}
+              {imagePath && run.providerId && <ToolImage path={imagePath} providerId={run.providerId} baseDir={baseDir} onFileLink={onFileLink} />}
+            </TraceCollapsibleContent>
+          </TraceCollapsible>}</div>;
+        })}
+      </Trace>}
+      {block.output && run.runId && <div className="chat-model-output-footer chat-actions">
+        <CopyReplyButton key={block.output.id} text={block.output.text} label="复制本次输出" />
+        <InlineRenderer input={{ slot: 'chat.model-output-footer', conversationId, runId: run.runId,
+          outputId: block.output.id, text: block.output.text }} />
+      </div>}
+    </Fragment>)}
+    {run.liveReply && <Markdown content={run.liveReply} {...markdown} />}
+    {!blocks.some(b => b.kind === 'text') && fallback && renderText(fallback)}
     {run.executionError && <p className="chat-run-error">{run.executionError === '执行已中断' ? t('执行已中断') :
       run.executionError === '执行未完成' ? t('执行未完成') : run.executionError}</p>}
     {run.error && <p className="chat-run-error">{run.error}</p>}

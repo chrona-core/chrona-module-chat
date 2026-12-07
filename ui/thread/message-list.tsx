@@ -1,12 +1,11 @@
-import { useState, type ReactNode } from 'react';
+import { useEffect, useRef, type ComponentProps, type ReactNode } from 'react';
 import { useTranslation } from '../../locale';
-import { Button, ConversationKit, DecisionCard, Input, Markdown, Textarea } from '@chrona/web-ui';
-import { Check, Copy } from 'lucide-react';
+import { Button, ConversationKit, DecisionCard, InlineRenderer, Input, Markdown, Textarea } from '@chrona/web-ui';
 import type { Attachment, Conversation, Run } from '../../view-types';
 
 import { latestUsage } from '../../controller/provider-telemetry';
-import { MessageFooter } from './message-footer';
-import { renderInlineCode, RunContent, type FileLinkClick } from './tool-trace';
+import { CopyReplyButton, MessageFooter } from './message-footer';
+import { renderInlineCode, renderInlineTable, RunContent, type FileLinkClick } from './tool-trace';
 
 const { MessageScroller, MessageItem, UserBubble } = ConversationKit;
 function runPlainText(run?: Run, fallback?: string) {
@@ -16,20 +15,6 @@ function runPlainText(run?: Run, fallback?: string) {
     .map(item => item.text)
     .join('');
   return (transcriptText + (run.liveReply ?? '')) || fallback || '';
-}
-
-function CopyReplyButton({ text }: { text: string }) {
-  const t = useTranslation();
-  const [copied, setCopied] = useState(false);
-  if (!text.trim()) return null;
-  return <span className="message-actions" data-copied={copied || undefined}>
-    <Button type="button" variant="ghost" size="icon-sm" aria-label={t(copied ? '已复制' : '复制消息')} title={t(copied ? '已复制' : '复制消息')} onClick={() => {
-      void navigator.clipboard?.writeText(text).then(() => {
-        setCopied(true);
-        setTimeout(() => setCopied(false), 1600);
-      });
-    }}>{copied ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}</Button>
-  </span>;
 }
 
 function Question({ item, disabled, answer }: { item: NonNullable<Run['interactions']>[number]; disabled: boolean; answer(input: unknown): void }) {
@@ -56,29 +41,71 @@ function Question({ item, disabled, answer }: { item: NonNullable<Run['interacti
 }
 
 type Message = Conversation['messages'][number];
-export function Thread({ conversation, previews, contentUrl, showImage, answer, answering, openHistory, receipt, onFileLink }: {
+export function Thread({ conversation, previews, contentUrl, showImage, answer, answering, openHistory, receipt, onFileLink, markRead, onInspectSubagent, openConversation }: {
   conversation?: Conversation; previews: Message[]; contentUrl(file: Attachment): string; showImage(file: Attachment): void;
   answer(id: string, value: unknown): void; answering(id: string): boolean; openHistory(runId: string): void;
   receipt(id: string): ReactNode;
   onFileLink?: FileLinkClick;
+  onInspectSubagent?: ComponentProps<typeof RunContent>['onInspectSubagent'];
+  openConversation?(id: string): void;
+  markRead?(id: string, replyId: string): Promise<void>;
 }) {
   const t = useTranslation();
+  const thread = useRef<HTMLDivElement>(null);
+  const id = conversation?.id;
+  const unreadReplyId = conversation?.unread ? conversation.latestCompletedReply?.id : undefined;
+  useEffect(() => {
+    if (!thread.current || !id || !unreadReplyId || !markRead) return;
+    const outputs = thread.current.querySelectorAll('[data-chat-unread-output]');
+    let submitted = false;
+    let disposed = false;
+    const observer = new IntersectionObserver(entries => {
+      if (disposed || submitted || document.visibilityState !== 'visible' || !entries.some(entry =>
+        entry.isIntersecting && entry.intersectionRect.height > 0 && entry.intersectionRect.width > 0 &&
+        entry.target.isConnected && !entry.target.closest('[inert], [aria-hidden="true"]'),
+      )) return;
+      submitted = true;
+      void markRead(id, unreadReplyId).catch(error => {
+        submitted = false;
+        console.error('Could not acknowledge the viewed Chat reply', error);
+      });
+    });
+    const observeVisible = () => {
+      observer.takeRecords();
+      observer.disconnect();
+      if (document.visibilityState === 'visible') outputs.forEach(output => observer.observe(output));
+    };
+    document.addEventListener('visibilitychange', observeVisible);
+    observeVisible();
+    return () => {
+      disposed = true;
+      document.removeEventListener('visibilitychange', observeVisible);
+      observer.disconnect();
+    };
+  }, [id, unreadReplyId, markRead]);
   const active = conversation?.active;
   const recorded = conversation?.messages ?? [];
   const messages = [...recorded, ...previews.filter(preview => !recorded.some(message => message.id === preview.id))];
-  return <MessageScroller label={t('消息记录')} follow><div className="chat-column chat-thread">
+  return <MessageScroller label={t('消息记录')} follow><div ref={thread} className="chat-column chat-thread">
     {messages.map(message => {
       const Body = message.role === 'user' ? UserBubble : MessageItem;
       const copyable = message.role !== 'user' ? runPlainText(message.run, message.text) : '';
+      const unread = message.role === 'assistant' && message.id === unreadReplyId;
+      const plain = !message.run && message.role !== 'user' && <div data-chat-unread-output={unread ? '' : undefined}>
+        <Markdown content={message.text} renderCode={renderInlineCode} renderTable={renderInlineTable} onLinkClick={onFileLink ? href => onFileLink(href) : undefined} />
+      </div>;
       return <Body key={message.id} author={t(message.role === 'user' ? '你' : '助手')} time={message.at} actions={copyable ? <CopyReplyButton text={copyable} /> : undefined}>
-        {message.role === 'user' ? <p className="chat-user-text">{message.text}</p> : message.run ? <RunContent run={message.run} fallback={message.text} openHistory={openHistory} onFileLink={onFileLink} baseDir={conversation?.workspace?.path} /> : <Markdown content={message.text} renderCode={renderInlineCode} onLinkClick={onFileLink ? href => onFileLink(href) : undefined} />}
+        {message.role === 'user' ? <p className="chat-user-text">{message.text}</p> : message.run ? <RunContent run={message.run} conversationId={id} fallback={message.text} openHistory={openHistory} onFileLink={onFileLink} baseDir={conversation?.workspace?.path} unread={unread} onInspectSubagent={onInspectSubagent} openConversation={openConversation} /> : plain}
         {message.run?.interactions?.filter(item => item.source === 'tool-confirmation' && item.status !== 'pending').map(item => <Question key={item.id} item={item} disabled answer={answer.bind(null, item.id)} />)}
         {message.attachments?.map(file => <Button key={file.id} variant="outline" size="sm" className="chat-thumbnail" onClick={() => showImage(file)}><img src={contentUrl(file)} alt="" />{file.name}</Button>)}
         <MessageFooter usage={latestUsage(message.run)} />
         {receipt(message.id)}
+        {message.run?.ended && message.run.runId && <div className="chat-turn-footer chat-actions">
+          <InlineRenderer input={{ slot: 'chat.turn-footer', conversationId: conversation?.id, runId: message.run.runId }} />
+        </div>}
       </Body>;
     })}
-    {active && <MessageItem author={t('助手')} actions={<CopyReplyButton text={runPlainText(active)} />}><RunContent run={active} openHistory={openHistory} onFileLink={onFileLink} baseDir={conversation?.workspace?.path} />
+    {active && <MessageItem author={t('助手')} actions={<CopyReplyButton text={runPlainText(active)} />}><RunContent run={active} conversationId={conversation?.id} openHistory={openHistory} onFileLink={onFileLink} baseDir={conversation?.workspace?.path} onInspectSubagent={onInspectSubagent} openConversation={openConversation} />
       {!active.transcript?.length && !active.liveReply && !active.error && <p role="status">{t('正在准备回复…')}</p>}
       {active.interactions?.filter(item => item.status === 'pending' || item.source === 'tool-confirmation').map(item => <Question key={item.id} item={item} disabled={answering(item.id)} answer={value => answer(item.id, value)} />)}
     </MessageItem>}

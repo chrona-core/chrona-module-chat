@@ -13,10 +13,14 @@
     "controller/provider-telemetry.ts",
     "controller/use-chat-session.ts",
     "controller/use-draft-storage.ts",
+    "conversation-list.bun.test.ts",
     "conversation-observer.ts",
+    "delegation.bun.test.ts",
     "delivery.ts",
     "directory-picker.tsx",
     "engine/channels.ts",
+    "engine/conversation-list.ts",
+    "engine/delegations.ts",
     "engine/reconciler.ts",
     "engine/store.ts",
     "file-links.bun.test.ts",
@@ -28,6 +32,7 @@
     "mind-updates.bun.test.ts",
     "mind-updates.ts",
     "module.json",
+    "observation-scope.bun.test.ts",
     "observations.bun.test.ts",
     "observations.ts",
     "package.json",
@@ -41,6 +46,7 @@
     "state-checks.ts",
     "state.test.ts",
     "test-support/host-style.css",
+    "test-support/observation-chat.ts",
     "test-support/registration-test.mjs",
     "test.ts",
     "tool-selection.ts",
@@ -53,7 +59,15 @@
     "ui/sidebar.tsx",
     "ui/thread/message-footer.tsx",
     "ui/thread/message-list.tsx",
+    "ui/thread/run-transcript.bun.test.ts",
+    "ui/thread/run-transcript.ts",
+    "ui/thread/subagent-card.tsx",
+    "ui/thread/subagent-sheet.tsx",
+    "ui/thread/subagent.bun.test.ts",
+    "ui/thread/tool-batch.bun.test.ts",
+    "ui/thread/tool-batch.ts",
     "ui/thread/tool-trace.tsx",
+    "ui/thread/trace.tsx",
     "ui/workbench-controls.tsx",
     "ui/workbench.tsx",
     "view-types.ts",
@@ -62,11 +76,11 @@
   "artifacts": [
     {
       "path": "dist/ui.js",
-      "sha256": "865e8d8fb57373440dc71bb4d3a8259f310182384a187ce12ec44758d32ad0a2"
+      "sha256": "4d95d2688d2c715a73f5a5e58ca7ab1f02cdd8ba1162b151afa43c70cbdd739e"
     },
     {
       "path": "dist/ui.css",
-      "sha256": "4c20993ba11494d7d70fe01e3dbbf774dd9dcc2d0bcb205a2c099d997cb437a1"
+      "sha256": "06216b20d1acf65a276af84cc234b6332fe80b89a7427aac8eb8481ffd942afa"
     }
   ],
   "build": {
@@ -74,7 +88,7 @@
       "bun install --frozen-lockfile --ignore-scripts --backend=copyfile",
       "bun run build"
     ],
-    "toolchain": "Bun 1.4.2; TypeScript 5.9.3 (development typecheck)",
+    "toolchain": "Bun 1.4.4; TypeScript 5.9.3 (development typecheck)",
     "target": "Browser ESM for the Chrona Web import map; Chrona TypeScript host"
   }
 }

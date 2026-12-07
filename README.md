@@ -14,6 +14,37 @@ Chat 是 Chrona 的独立中文对话工作台，管理自己的会话、草稿�
 
 会话及操作记录保存在宿主提供的应用私有数据目录内的 `chat.sqlite`，图片保存在应用私有内容目录。浏览器还会保存本机草稿，以便恢复尚未完成保存的输入。应用不使用固定的工作区路径或数据目录。
 
+## 会话历史检索与未读
+
+`chat.list` 是 owner 可用的只读工具，也可在获准的 Agent 执行中调用。工具结果的 `json` 字符串包含会话摘要。`chat.list({})` 保持原来的 `{items}` 和置顶优先、更新时间降序，包含已归档会话。原摘要只在有未读回复时增加 `unread: true`。
+
+传入任意查询参数时，返回 `{items, nextCursor}`。每条摘要包含布尔值 `unread` 和 `lastCompletedReplyAt`（没有时间时为 `null`）。省略筛选项时匹配所有对应取值，多个筛选项取交集。
+
+| 参数 | 取值与行为 |
+| --- | --- |
+| `query` | 1 至 300 字符，忽略首尾空白并按大小写不敏感的子串匹配。查标题、已存用户文本和已归档助手可见文本，支持中文。不查草稿、活动回复、工具参数、工具结果或错误诊断。 |
+| `statuses` | `running`、`waiting`、`error`、`idle` 中 1 至 4 个不重复状态，匹配任一状态。待答优先于运行，运行优先于错误，其余为 `idle`，摘要省略 `runState`。 |
+| `unread`、`archived` | 布尔值，分别筛选未读或归档状态。 |
+| `projectId`、`providerId` | 1 至 128 字符的精确 ID，分别匹配会话所属项目和已保存设置中的提供方。 |
+| `updatedFrom`、`updatedTo` | 会话更新时间的闭区间，可以只传一端。 |
+| `completedFrom`、`completedTo` | 最后一个有可见文字的归档助手回复时间的闭区间，可以只传一端。缺少对应时间的会话不匹配区间。 |
+| `sortBy`、`direction` | `updatedAt`（默认）或 `lastCompletedReplyAt`，`desc`（默认）或 `asc`。同一时间按会话 ID 升序，无时间时始终排在末尾。显式查询按所选时间排序。 |
+| `limit`、`cursor` | `limit` 为 1 至 100 的整数，默认 25。下一页使用上次的 `nextCursor` 并保持筛选和排序，可改变 `limit`。`nextCursor: null` 表示已到末页。 |
+
+时间使用带时区的 ISO 8601，含时、分、秒，可带 1 至 3 位小数秒。例如 `2026-01-01T00:00:00Z` 和 `2026-01-01T08:00:00+08:00`。以下查询查找近期有未读内容的数据库话题。
+
+```json
+{"query":"数据库","statuses":["idle","error"],"unread":true,"archived":false,"completedFrom":"2026-01-01T00:00:00Z","sortBy":"lastCompletedReplyAt","direction":"desc","limit":10}
+```
+
+分页按上一页最后一项的排序位置继续，每页读取当前历史。如果会话在两页之间变更筛选值或越过排序位置，结果可能漏项或重复。需要重新核对时从第一页开始。
+
+升级前已有的回复初始为已读。之后，归档到历史中且含可见文字的助手回复会产生未读，包括仍保留实际文字的失败执行。活动部分输出、空回复、工具项和渠道通知不计入。完成时间使用该回复在 Chat 归档时保存的消息时间。`chat.read` 返回 `latestCompletedReply`（`{id, at}` 或 `null`）和 `unread`。查询、读取和后台核对均不推进已读进度。
+
+侧栏显示“未读回复”。选中对话且浏览器标签页可见、最新回复的实际文字进入消息视口时，Chat 调用 `chat.mark-read({id, replyId})`。返回的 `json` 包含 `{id, changed, unread}`。确认仅推进到该回复，重试和迟到的旧确认不会回退或清除更新的未读。确认不改变会话更新时间或顺序。
+
+`mark-read` 声明为 owner 可见并设 `agentTool: false`，因此在常规 Agent 用户工具发现中隐藏。已绑定的 Web 可通过 `/api/web/call` 的认证入口和当前 Chat 页面修订版的工具白名单调用它。Chat 接受直接 owner 或已绑定 Web 模块的调用，拒绝带 `executionRunId` 的调用和其他调用方。内核可显式授予工具目标，是否能路由取决于内核准入和调用上下文，Chat 仍会检查实际调用者和执行来源。
+
 ## 开发与构建
 
 在本目录运行，使用 Bun 和锁定依赖：

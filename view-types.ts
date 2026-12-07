@@ -32,13 +32,19 @@ export type ProviderUsage = {
   scope: 'run' | 'session'; input: number; output: number; cacheRead: number; cacheWrite: number;
   total: number; cost: number; contextTokens: number | null; contextWindow: number | null;
 };
+import type { SubagentProjection } from '../Chrona/packages/contracts/src/steward';
+export type { SubagentProjection, SubagentStatus, SubagentStepSummary } from '../Chrona/packages/contracts/src/steward';
+
+export type TranscriptItem =
+  | { kind: 'text'; text: string; messageId?: string; partial?: boolean }
+  | { kind: 'tool'; tool?: string; args?: string; callId?: string; messageId?: string; subagent?: SubagentProjection }
+  | { kind: 'result'; text?: string; tool?: string; error?: boolean; callId?: string; batchDetails?: unknown; subagent?: SubagentProjection };
 export type Run = {
   providerId?: string;
   contextId?: string; runId?: string; ended?: boolean; stopRequested?: boolean; stopConfirmed?: boolean;
   liveReply?: string | null;
   observedStatus?: string; executionError?: string | null; error?: string; gaps?: { reason?: string; message: string }[];
-  transcript?: ({ kind: 'text'; text: string } |
-    { kind: 'tool' | 'result'; text?: string; tool?: string; error?: boolean; args?: string; callId?: string })[];
+  transcript?: TranscriptItem[];
   events?: { kind: string; sequence?: number; payload?: { value?: ProviderUsage; text?: string } }[];
   interactions?: { id: string; status: string; source?: 'tool-confirmation'; expiresAt?: string; question: {
     title: string; message: string; method: string; options: string[]; prefill?: string;
@@ -65,14 +71,16 @@ export type Conversation = {
   workspace?: ConversationWorkspace | null;
   autoTools?: boolean; updatedAt?: string; attachments: Attachment[]; active: Run | null; operations: Operation[];
   settings: { providerId: string; model: string; thinking: string; tools: ToolTarget[]; confirmTools?: Record<string, string[] | false>; confirmationTimeoutSeconds?: number };
-  messages: { id: string; role: string; text: string; at?: string; attachments?: Attachment[]; run?: Run }[];
+  messages: { id: string; role: string; text: string; at?: string; attachments?: Attachment[]; run?: Run; channelNotice?: boolean }[];
+  latestCompletedReply?: { id: string; at: string | null } | null;
+  unread?: boolean;
   context?: { providerId: string; contextId?: string } | null;
   deliveries: Delivery[]; mindContextStatus?: string;
   mindUpdates?: { status: string; goal: string; waitReason?: string; nextStep?: string }[];
 };
 export type ConversationRunState = 'running' | 'waiting' | 'error';
 export type ConversationSummary = Pick<Conversation, 'id' | 'title' | 'pinned' | 'archived' | 'origin' | 'workspace' | 'updatedAt'> & {
-  messageCount?: number; runState?: ConversationRunState;
+  messageCount?: number; runState?: ConversationRunState; unread?: boolean;
 };
 export type ObservationScope = {
   revision: number; enabled: boolean; conversation?: { id: string; excluded: boolean; private: boolean };

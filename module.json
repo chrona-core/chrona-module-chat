@@ -4,28 +4,12 @@
   "entry": "index.ts",
   "keepAlive": true,
   "activated": true,
-  "scopes": ["owner:tools"],
   "content": true,
   "data": {
     "schema": 1
   },
   "effects": [],
-  "uses": [
-    "agent.providers",
-    "agent.inspect",
-    "agent.run",
-    "agent.read",
-    "agent.recover",
-    "agent.write",
-    "agent.stop",
-    "modules.tools",
-    "modules.list",
-    "modules.receipt",
-    "web.page-set",
-    "web.publish",
-    "mind.updates",
-    "mind.before-agent-start"
-  ],
+  "uses": ["*", "web.page-set", "mind.updates"],
   "tests": [
     "test.ts"
   ],
@@ -117,14 +101,29 @@
     {
       "name": "list",
       "readOnly": true,
-      "description": "读取 Chat 自己的会话列表",
+      "description": "查询 Chat 会话历史。无参数时返回原会话列表，置顶优先。指定任意参数时返回有界分页，可组合检索标题、已存用户和助手文本，按会话状态、未读、归档、时间、项目和提供方筛选。分页使用原查询与 nextCursor。",
       "visibility": [
         "owner"
       ],
       "idempotent": true,
       "parameters": {
         "type": "object",
-        "properties": {},
+        "properties": {
+          "query": {"type": "string", "description": "1 至 300 字符，大小写不敏感的子串，支持中文；不查草稿、活动回复和工具轨迹"},
+          "statuses": {"type": "array", "items": {"type": "string", "enum": ["running", "waiting", "error", "idle"]}, "description": "1 至 4 个不重复状态，匹配任一状态；与其他筛选条件取交集"},
+          "unread": {"type": "boolean"},
+          "archived": {"type": "boolean"},
+          "projectId": {"type": "string", "description": "1 至 128 字符的项目 ID"},
+          "providerId": {"type": "string", "description": "会话已保存设置中的提供方 ID，1 至 128 字符"},
+          "updatedFrom": {"type": "string", "description": "更新时间下限（含），带时区的 ISO 8601 时间"},
+          "updatedTo": {"type": "string", "description": "更新时间上限（含），带时区的 ISO 8601 时间"},
+          "completedFrom": {"type": "string", "description": "最后一个有文字的归档回复时间下限（含），带时区的 ISO 8601 时间"},
+          "completedTo": {"type": "string", "description": "最后一个有文字的归档回复时间上限（含），带时区的 ISO 8601 时间"},
+          "sortBy": {"type": "string", "enum": ["updatedAt", "lastCompletedReplyAt"], "description": "默认 updatedAt"},
+          "direction": {"type": "string", "enum": ["asc", "desc"], "description": "默认 desc；同时间按会话 ID 升序，缺时间的项始终在末尾"},
+          "limit": {"type": "integer", "minimum": 1, "maximum": 100, "description": "默认 25"},
+          "cursor": {"type": "string", "description": "上一页 nextCursor，筛选和排序保持一致"}
+        },
         "required": []
       },
       "output": {
@@ -140,11 +139,25 @@
         "additionalProperties": false
       }
     },
+    {
+      "name": "mark-read",
+      "agentTool": false,
+      "description": "将会话的未读进度推进到指定的已归档助手回复，由 Web 在用户看到实际输出时调用。",
+      "visibility": ["owner"],
+      "idempotent": true,
+      "parameters": {
+        "type": "object",
+        "properties": {"id": {"type": "string"}, "replyId": {"type": "string", "description": "chat.read 返回的归档回复 ID"}},
+        "required": ["id", "replyId"]
+      },
+      "output": {"type": "object", "properties": {"json": {"type": "string"}}, "required": ["json"], "additionalProperties": false}
+    },
     {"name": "browse-directories","agentTool": false,"description": "浏览所选执行节点上的目录","visibility": ["owner"],"readOnly": true,"idempotent": true,"parameters": {"type": "object","properties": {"providerId": {"type": "string"},"path": {"type": "string"},"includeHidden": {"type": "boolean"}},"required": ["providerId"]},"output": {"type": "object","properties": {"json": {"type": "string"}},"required": ["json"],"additionalProperties": false}},
     {"name": "project","agentTool": false,"description": "管理 Chat 项目","visibility": ["owner"],"idempotent": true,"parameters": {"type": "object","properties": {"action": {"type": "string","enum": ["list","create","update","remove"]},"id": {"type": "string"},"providerId": {"type": "string"},"path": {"type": "string"},"name": {"type": "string"},"pinned": {"type": "boolean"},"archived": {"type": "boolean"},"conversationId": {"type": "string"},"archiveConversations": {"type": "boolean"},"confirmed": {"type": "boolean"},"defaults": {"type": "object","properties": {"providerId": {"type": "string"},"model": {"type": "string"},"thinking": {"anyOf": [{"type": "string"},{"type": "null"}]},"tools": {"type": "array","items": {"type": "string"}}},"required": [],"additionalProperties": false}},"required": ["action"]},"output": {"type": "object","properties": {"json": {"type": "string"}},"required": ["json"],"additionalProperties": false}},
     {
       "name": "create",
       "agentTool": false,
+      "agentCallable": false,
       "description": "以持久requestKey幂等新建会话，重试返回同一会话；默认全部可委派工具启用，emptyTools显式关闭后手动选择",
       "visibility": [
         "owner"
@@ -422,6 +435,7 @@
     {
       "name": "execute",
       "agentTool": false,
+      "agentCallable": false,
       "description": "按稳定调用 key 发送、补充、回答、停止或撤销工具允许；不确定结果先核对原请求",
       "visibility": [
         "owner"
@@ -480,6 +494,47 @@
         ],
         "additionalProperties": false
       }
+    },
+    {
+      "name": "delegate",
+      "description": "从当前 Chat 父任务启动受限的后台子代理。wait=true 有界等待，遇到审批或等待时限即返回句柄。",
+      "visibility": ["owner"],
+      "agentTool": true,
+      "agentCallable": true,
+      "idempotent": true,
+      "retainInput": false,
+      "parameters": {"type": "object", "properties": {
+        "prompt": {"type": "string", "description": "任务指令，最多 200000 字符。"},
+        "role": {"type": "string", "description": "角色或任务标题，最多 120 字符。"},
+        "batchId": {"type": "string", "description": "同一组并行任务共用的标识，最多 128 字符。"},
+        "providerId": {"type": "string"},
+        "model": {"type": "string"},
+        "tools": {"type": "array", "items": {"type": "string"}, "description": "希望传给子代理的模块工具名，最多 200 项。内核按父任务实际绑定取交集，省略时为空。"},
+        "timeoutSeconds": {"type": "integer", "minimum": 300, "maximum": 1800, "description": "后台子任务的时限，默认 300 秒。"},
+        "wait": {"type": "boolean"}
+      }, "required": ["prompt", "role"]},
+      "output": {"type": "object", "properties": {"json": {"type": "string"}}, "required": ["json"], "additionalProperties": false}
+    },
+    {
+      "name": "delegate-status",
+      "description": "读取当前父任务的子代理状态与有界轨迹。用委派返回的 id 或 runId 查询。",
+      "visibility": ["owner"],
+      "agentTool": true,
+      "agentCallable": true,
+      "readOnly": true,
+      "idempotent": true,
+      "parameters": {"type": "object", "properties": {"id": {"type": "string"}, "runId": {"type": "string"}}, "required": []},
+      "output": {"type": "object", "properties": {"json": {"type": "string"}}, "required": ["json"], "additionalProperties": false}
+    },
+    {
+      "name": "delegate-stop",
+      "description": "停止当前父任务的指定子代理。用委派返回的 runId 或 id 定位原子任务。",
+      "visibility": ["owner"],
+      "agentTool": true,
+      "agentCallable": true,
+      "idempotent": true,
+      "parameters": {"type": "object", "properties": {"id": {"type": "string"}, "runId": {"type": "string"}}, "required": []},
+      "output": {"type": "object", "properties": {"json": {"type": "string"}}, "required": ["json"], "additionalProperties": false}
     },
     {
       "name": "transcript-page",
@@ -543,14 +598,22 @@
     {
       "name": "settings",
       "agentTool": false,
-      "description": "读取或设置新对话默认提供方",
+      "description": "读取或设置新对话默认提供方及外部渠道默认工具策略",
       "visibility": ["owner"],
       "idempotent": true,
       "parameters": {
         "type": "object",
         "properties": {
           "action": { "type": "string", "enum": ["read", "write"] },
-          "values": { "type": "object", "properties": { "defaultProvider": { "type": "string" } }, "additionalProperties": false }
+          "values": {
+            "type": "object",
+            "properties": {
+              "defaultProvider": { "type": "string" },
+              "channelToolMode": { "type": "string", "enum": ["none", "selected", "all"] },
+              "channelTools": { "type": "string" }
+            },
+            "additionalProperties": false
+          }
         }
       },
       "output": {
@@ -558,7 +621,16 @@
         "properties": {
           "version": { "type": "number", "enum": [1] },
           "sections": { "type": "array", "items": { "type": "object", "properties": { "id": { "type": "string" }, "title": { "type": "string" } }, "required": ["id", "title"], "additionalProperties": true } },
-          "values": { "type": "object", "properties": { "defaultProvider": { "type": "string" } }, "required": ["defaultProvider"], "additionalProperties": false }
+          "values": {
+            "type": "object",
+            "properties": {
+              "defaultProvider": { "type": "string" },
+              "channelToolMode": { "type": "string", "enum": ["none", "selected", "all"] },
+              "channelTools": { "type": "string" }
+            },
+            "required": ["defaultProvider", "channelToolMode", "channelTools"],
+            "additionalProperties": false
+          }
         },
         "required": ["version", "sections", "values"],
         "additionalProperties": false

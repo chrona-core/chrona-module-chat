@@ -1,0 +1,92 @@
+import type { SubagentProjection, SubagentStatus, TranscriptItem } from '../../view-types';
+
+type ToolCall = Extract<TranscriptItem, { kind: 'tool' }>;
+type ToolResult = Extract<TranscriptItem, { kind: 'result' }>;
+type ToolStep = { call?: ToolCall; result?: ToolResult };
+type ModelOutput = { id: string; text: string };
+type Group = { kind: 'subagents'; batchId?: string; items: SubagentProjection[] };
+type Timeline = { kind: 'text'; text: string } | { kind: 'tools'; steps: ToolStep[] };
+type Block = (Timeline | Group) & {
+  messageId?: string;
+  output?: ModelOutput;
+};
+
+const statusPriority = ['waiting', 'failed', 'running', 'queued', 'cancelled', 'completed'] as const;
+export function subagentGroupStatus(items: SubagentProjection[]): SubagentStatus | undefined {
+  return statusPriority.find(status => items.some(item => item.status === status));
+}
+
+export function runTranscriptBlocks(transcript: TranscriptItem[]) {
+  const timeline: (Timeline & { messageId?: string })[] = [];
+  const calls = new Map<string, ToolStep>();
+  const callsByTool = new Map<string, ToolStep[]>();
+  for (const part of transcript) {
+    const last = timeline.at(-1);
+    const messageId = part.kind === 'result' ? undefined : part.messageId || undefined;
+    if (part.kind === 'text') {
+      if (last?.kind === 'text' && last.messageId === messageId) last.text += part.text;
+      else timeline.push({ kind: 'text', text: part.text, messageId });
+      continue;
+    }
+    if (part.kind === 'result') {
+      const exact = part.callId ? calls.get(part.callId) : undefined;
+      const existing = exact ?? (part.tool ? callsByTool.get(part.tool)?.find(step =>
+        !step.result && (!part.callId || !step.call?.callId),
+      ) : undefined);
+      if (existing) { existing.result = part; continue; }
+    }
+    const step: ToolStep = part.kind === 'tool' ? { call: part } : { result: part };
+    if (part.kind === 'tool') {
+      if (part.callId) calls.set(part.callId, step);
+      if (part.tool) {
+        const queue = callsByTool.get(part.tool) ?? [];
+        queue.push(step);
+        callsByTool.set(part.tool, queue);
+      }
+    }
+    if (last?.kind === 'tools' && last.messageId === messageId) last.steps.push(step);
+    else timeline.push({ kind: 'tools', steps: [step], messageId });
+  }
+
+  const blocks: Block[] = [];
+  const projections = new Map<string, { group: Group; index: number }>();
+  for (const block of timeline) {
+    if (block.kind === 'text') { blocks.push(block); continue; }
+    const { messageId } = block;
+    for (const step of block.steps) {
+      const last = blocks.at(-1);
+      const item = step.result?.subagent ?? step.call?.subagent;
+      if (!item) {
+        if (last?.kind === 'tools' && last.messageId === messageId) last.steps.push(step);
+        else blocks.push({ kind: 'tools', steps: [step], messageId });
+        continue;
+      }
+      const key = JSON.stringify([item.batchId, item.id]);
+      const previous = projections.get(key);
+      if (previous) { previous.group.items[previous.index] = item; continue; }
+      const group = last?.kind === 'subagents' && item.batchId && last.batchId === item.batchId
+        ? last : undefined;
+      if (group) {
+        projections.set(key, { group, index: group.items.length });
+        group.items.push(item);
+      } else {
+        const next = { kind: 'subagents' as const, batchId: item.batchId, items: [item], messageId };
+        projections.set(key, { group: next, index: 0 });
+        blocks.push(next);
+      }
+    }
+  }
+
+  const outputs = new Map<string, { text: string; footer: Block }>();
+  for (const block of blocks) {
+    if (!block.messageId) continue;
+    const previous = outputs.get(block.messageId);
+    if (block.kind === 'text') {
+      outputs.set(block.messageId, { text: (previous?.text ?? '') + block.text, footer: block });
+    } else if (previous?.footer.kind !== 'text') {
+      outputs.set(block.messageId, { text: '', footer: block });
+    }
+  }
+  for (const [id, { text, footer }] of outputs) footer.output = { id, text };
+  return blocks;
+}

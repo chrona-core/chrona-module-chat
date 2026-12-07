@@ -16,6 +16,8 @@
 .chat-layout :is(.workspace-main, .workspace-sidebar) { grid-row: 1; }
 .chat-column { inline-size: min(92%, 78rem); margin-inline: auto; }
 @media (max-width: 1120px) { .chat-column { inline-size: min(96%, 64rem); } }
+.chat-sidebar .chat-row-title { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-unread-dot { display: inline-block; flex: none; inline-size: 8px; block-size: 8px; border-radius: 50%; background: var(--accent); }
 .chat-scroller { display: flex; flex-direction: column; flex: 1; min-height: 0; }
 .chat-scroller .renderer-scroll-content { padding-inline: 0; max-width: none; }
 .chat-thread { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; padding: 16px 12px 20px; }
@@ -37,6 +39,9 @@
 .chat-composer .renderer-composer-wrap { max-width: none; padding: 6px 12px 12px; border-block-start: 0; background: transparent; }
 .chat-composer[data-dragging] .renderer-composer { border-color: var(--accent); background: var(--accent-soft); }
 .chat-composer .composer-actions, .chat-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.chat-composer-footer:empty, .chat-turn-footer:empty, .chat-model-output-footer:empty, .chat-floating-actions:empty { display: none; }
+.chat-composer-footer { min-inline-size: 0; max-inline-size: 100%; }
+.chat-floating-actions { flex: none; justify-content: flex-end; max-block-size: min(25dvh, 10rem); overflow: auto; padding: 4px 12px; }
 .chat-model-button { max-width: min(32vw, 210px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-draft-files, .chat-receipt { padding: 4px 12px; }
 .chat-receipt { font-size: 13px; color: var(--muted); }
@@ -58,5 +63,36 @@
 
 .chat-trace > div + div { border-block-start: 1px solid var(--line); }
 .chat-trace-trigger[data-panel-open] > svg { transform: rotate(90deg); }
+.chat-tool-batch { padding: 6px 10px; }
+.chat-tool-batch > p { margin: 0; color: var(--muted); font-size: 0.75rem; }
+.chat-tool-batch .ui-code pre { max-block-size: 16rem; overflow: auto; }
 .chat-tool-image-button { block-size: auto; max-inline-size: 100%; padding: 0; }
 .chat-tool-image { display: block; max-inline-size: min(100%, 320px); max-block-size: 220px; object-fit: contain; }
+
+.chat-subagent-card, .chat-subagent-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; }
+.chat-subagent-card { border: 1px solid var(--line); border-radius: 8px; margin-block: 4px; padding: 4px 8px; }
+.chat-subagent-card .chat-trace-trigger { inline-size: 100%; }
+.chat-subagent-card > .chat-subagent-collapse:only-child, .chat-subagent-progress { grid-column: 1 / -1; }
+.chat-subagent-card .chat-trace-line { min-inline-size: 0; gap: 6px; display: flex; flex-wrap: wrap; align-items: center; }
+.chat-subagent-card .chat-trace-line strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-inline-size: 0; }
+.chat-subagent-progress { margin: 0; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .8125rem; }
+.chat-subagent-expanded { overflow-wrap: anywhere; }
+.chat-subagent-dot { inline-size: 8px; block-size: 8px; flex: none; border-radius: 50%; background: var(--muted); }
+.chat-subagent-dot[data-state=running] { background: var(--accent); }
+.chat-subagent-dot[data-state=waiting] { background: var(--warning, var(--accent)); }
+.chat-subagent-dot[data-state=completed] { background: var(--success, var(--accent)); }
+.chat-subagent-dot[data-state=failed] { background: var(--danger); }
+@media (prefers-reduced-motion: no-preference) {
+  .chat-subagent-dot[data-state=running] { animation: chat-subagent-running 1.6s ease-in-out infinite alternate; }
+  @keyframes chat-subagent-running { to { opacity: .35; } }
+}
+.chat-subagent-details { overflow-wrap: anywhere; min-inline-size: 0; }
+.chat-subagent-details :is(h3, h4, p) { margin: 0; }
+.chat-subagent-details h4 { margin-block-end: 6px; }
+.chat-subagent-details .ui-tabs > button { max-inline-size: 100%; overflow-wrap: anywhere; }
+.chat-subagent-select { display: none; max-inline-size: 100%; }
+@media (max-width: 767px) {
+  .ui-sheet.chat-subagent-sheet { inset: 0; block-size: 100dvh; border-radius: 0; }
+  .chat-subagent-tabs { display: none; }
+  .chat-subagent-select { display: block; }
+}

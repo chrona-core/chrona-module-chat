@@ -242,9 +242,9 @@ test('[CHAT-006] default Provider settings distinguish automatic, offline, remov
   chat.providers.push(remote, oneShot);
   const settings = (provider?: string) => chat.tool('settings', provider === undefined ? {} : { action: 'write', values: { defaultProvider: provider } });
   const create = (requestKey: string) => chat.json<Conversation>('create', { requestKey, emptyTools: true });
-  expect(await settings()).toMatchObject({ version: 1, values: { defaultProvider: '' }, sections: [{ fields: [{ options: [
+  expect(await settings()).toMatchObject({ version: 1, values: { defaultProvider: '', channelToolMode: 'none', channelTools: '' }, sections: [{ fields: [{ options: [
     { value: pi!.id, description: '当前在线' }, { value: remote.id, description: '当前离线' },
-  ] }] }] });
+  ] }] }, { id: 'channel-tools' }] });
   expect((await create('only-online')).settings.providerId).toBe(pi!.id);
   for (const invalid of ['Bad ID', 'unknown', oneShot.id]) await expect(settings(invalid)).rejects.toHaveProperty('code', 'invalid');
   await expect(chat.tool('settings', { action: 'reset' })).rejects.toHaveProperty('code', 'invalid');
@@ -255,7 +255,7 @@ test('[CHAT-006] default Provider settings distinguish automatic, offline, remov
   chat.providers.splice(chat.providers.indexOf(remote), 1);
   expect(await settings()).toMatchObject({ values: { defaultProvider: remote.id }, sections: [{ fields: [{ options: [
     { value: pi!.id }, { value: remote.id, description: '未注册' },
-  ] }] }] });
+  ] }] }, { id: 'channel-tools' }] });
   expect((await create('removed-configured')).settings.providerId).toBe('');
   expect(await settings('')).toMatchObject({ values: { defaultProvider: '' } });
   expect((await create('auto-restored')).settings.providerId).toBe(pi!.id);
@@ -950,4 +950,51 @@ test('generated feed resumes and replays preserve event identity and reject malf
   ), { numRuns: 30, examples: [[0, [1], '00'], [reference.events.length, [50], '9007199254740992']] });
   expect(chat.calls).toHaveLength(calls);
   expect((await feed(chat)).events).toEqual(reference.events);
+});
+
+test('[CHAT-032] owner channel tool settings control default tools for newly opened QQ conversations', async () => {
+  const chat = await fixture();
+  const fileTool = { moduleId: 'files-id', tool: 'read' };
+  chat.directoryPages.set('modules.list', () => ({ items: [{ id: 'files-id', name: 'files' }], nextCursor: null }));
+  chat.directoryPages.set('modules.tools', () => ({ items: [{ target: 'settings.get' }, { target: fileTool }], nextCursor: null }));
+  const qq = { kind: 'module', module: 'qq', moduleId: 'fixture-qq', hash: 'fixture-qq-version' } as const;
+  const open = (requestKey: string) => chat.json<{ id: string }>('channel-open', { requestKey }, qq);
+  const writeSettings = (values: Record<string, unknown>) => chat.tool('settings', { action: 'write', values });
+
+  // Default mode is none: no delegated tools enabled.
+  const noneConv = await open('policy-none');
+  expect(await read(chat, noneConv.id)).toMatchObject({ settings: { tools: [] }, autoTools: false });
+
+  // Invalid modes and malformed/duplicate tool names are rejected.
+  await expect(writeSettings({ channelToolMode: 'invalid' })).rejects.toHaveProperty('code', 'invalid');
+  await expect(writeSettings({ channelTools: 'not-a-tool' })).rejects.toHaveProperty('code', 'invalid');
+  await expect(writeSettings({ channelTools: 'files.read, files.read' })).rejects.toHaveProperty('code', 'invalid');
+  await expect(chat.tool('settings', { action: 'write', values: { channelToolMode: 'all' } }, { kind: 'owner' }, { executionRunId: 'delegated' }))
+    .rejects.toHaveProperty('code', 'forbidden');
+
+  // Selected mode enables only matching discovered tools and preserves existing defaultProvider.
+  const selectedView = await writeSettings({ channelToolMode: 'selected', channelTools: 'files.read\nmissing.tool' });
+  expect(selectedView).toMatchObject({ values: { defaultProvider: '', channelToolMode: 'selected', channelTools: 'files.read, missing.tool' } });
+  const selectedConv = await open('policy-selected');
+  expect(await read(chat, selectedConv.id)).toMatchObject({
+    settings: { tools: [{ moduleId: 'files-id', tool: 'read' }] },
+    autoTools: false,
+  });
+
+  // Updating only defaultProvider keeps channel tool settings intact.
+  expect(await writeSettings({ defaultProvider: 'pi' })).toMatchObject({
+    values: { defaultProvider: 'pi', channelToolMode: 'selected', channelTools: 'files.read, missing.tool' },
+  });
+
+  // All mode enables all discovered available tools and sets autoTools = true.
+  expect(await writeSettings({ channelToolMode: 'all' })).toMatchObject({
+    values: { defaultProvider: 'pi', channelToolMode: 'all', channelTools: 'files.read, missing.tool' },
+  });
+  const allConv = await open('policy-all');
+  const allRead = await read(chat, allConv.id);
+  expect(allRead.autoTools).toBe(true);
+  expect(allRead.settings.tools).toEqual(['settings.get', { moduleId: 'files-id', tool: 'read' }]);
+
+  // Previously created conversation keeps its original tool selection.
+  expect((await read(chat, noneConv.id)).settings.tools).toEqual([]);
 });
