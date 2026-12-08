@@ -2,7 +2,7 @@ export type ProjectBinding = { hostName: string; path: string } & (
   { locality: 'local'; hostId: 'local' } | { locality: 'remote'; hostId: string }
 );
 export type ConversationWorkspace = ProjectBinding & { projectId: string | null };
-export type Project = { id: string; name: string; binding: ProjectBinding; pinned?: boolean; archived?: boolean;
+export type Project = { id: string; name: string; binding: ProjectBinding; pinned?: boolean; archived?: boolean; allowDelegation?: boolean;
   defaults?: { providerId?: string; model?: string; thinking?: string | null; tools?: string[] }; createdAt: string; updatedAt: string };
 export type ProviderEnvironment = { locality: 'local' | 'remote'; hostId: string; hostName: string; driver: string; driverLabel: string;
   platform: string; homeDir: string | null; defaultCwd: string; directoryPolicy: { mode: 'unrestricted' | 'restricted'; allowedRoots: string[] } };
@@ -10,9 +10,9 @@ export type DirectoryListing = { currentPath: string; parentPath: string | null;
   entries: { name: string; path: string; isGitRepo?: boolean }[]; truncated: boolean };
 export type ToolTarget = string | { moduleId: string; tool: string };
 export type ProviderList = { items: {
-  id: string; name: string; moduleId: string; configuration?: { tool: string };
+  id: string; name: string; moduleId: string; hash?: string; revision?: string; configuration?: { tool: string };
   inspections?: { query: string; scope: "provider" | "run"; version: number }[];
-  available: boolean; capabilities: { conversation: boolean };
+  available: boolean; capabilities: { conversation: boolean; restrictedDelegation?: boolean; remote?: boolean };
 }[] };
 export type ProviderConfig = {
   models: { value: string; label: string; effort: { options: string[]; default: string | null } | null }[];
@@ -32,12 +32,22 @@ export type ProviderUsage = {
   scope: 'run' | 'session'; input: number; output: number; cacheRead: number; cacheWrite: number;
   total: number; cost: number; contextTokens: number | null; contextWindow: number | null;
 };
-import type { SubagentProjection } from '../Chrona/packages/contracts/src/steward';
-export type { SubagentProjection, SubagentStatus, SubagentStepSummary } from '../Chrona/packages/contracts/src/steward';
+export type SubagentStatus = 'queued' | 'running' | 'waiting' | 'completed' | 'failed' | 'cancelled';
+export type SubagentStepSummary = {
+  kind: 'text' | 'tool' | 'result'; at?: string; tool?: string; callId?: string;
+  argsSummary?: string; text?: string; error?: boolean;
+};
+export type SubagentProjection = {
+  version: 1; id: string; batchId?: string; title: string; prompt?: string; status: SubagentStatus;
+  runtimeLabel: string; providerId?: string; model?: string; depth: number; startedAt?: string; endedAt?: string;
+  stepCount?: number; summary?: string; error?: string; steps?: SubagentStepSummary[];
+} & ({ execution: 'provider' } | {
+  execution: 'chrona'; runId?: string; conversationId?: string; pendingApproval?: { id: string; tool: string; summary?: string };
+});
 
 export type TranscriptItem =
   | { kind: 'text'; text: string; messageId?: string; partial?: boolean }
-  | { kind: 'tool'; tool?: string; args?: string; callId?: string; messageId?: string; subagent?: SubagentProjection }
+  | { kind: 'tool'; tool?: string; args?: string; output?: string; callId?: string; messageId?: string; subagent?: SubagentProjection }
   | { kind: 'result'; text?: string; tool?: string; error?: boolean; callId?: string; batchDetails?: unknown; subagent?: SubagentProjection };
 export type Run = {
   providerId?: string;

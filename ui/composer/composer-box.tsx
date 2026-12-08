@@ -1,5 +1,5 @@
 import { useRef, useState, type ReactNode, type RefObject } from 'react';
-import { Paperclip, Send, Settings2, Square, X } from 'lucide-react';
+import { Paperclip, Send, Square, X } from 'lucide-react';
 import { Alert, Button, ConversationKit, InlineRenderer, Textarea } from '@chrona/web-ui';
 import { useTranslation } from '../../locale';
 import type { Attachment, Conversation, ProjectBinding } from '../../view-types';
@@ -10,14 +10,14 @@ type Props = {
   hud: ReactNode; id: string; conversation?: Conversation; workspace?: ProjectBinding; remoteOffline: boolean;
   offlineReason?: string; probing: boolean; retry(): void;
   composerInput: RefObject<HTMLTextAreaElement | null>; draft: string; editDraft(text: string): void;
-  pending: Record<string, boolean>; sendScope: string; sendDisabled: boolean; stopUnknown: boolean;
-  send(): void; stop(): void; chooseModel(): void; openSettings(): void; model: string; modelLabel?: string;
+  pending: Record<string, boolean>; startingSend: boolean; sendDisabled: boolean; stopUnknown: boolean;
+  send(): void; stop(): void; chooseModel(): void; model: string; modelLabel?: string;
   upload(files: File[]): void; detach(file: Attachment): void; showImage(file: Attachment): void; contentUrl(file: Attachment): string;
 };
 
 export function ChatComposer({ hud, id, conversation, workspace, remoteOffline, offlineReason, probing, retry,
-  composerInput, draft, editDraft, pending, sendScope, sendDisabled, stopUnknown, send, stop, chooseModel,
-  openSettings, model, modelLabel, upload, detach, showImage, contentUrl }: Props) {
+  composerInput, draft, editDraft, pending, startingSend, sendDisabled, stopUnknown, send, stop, chooseModel,
+  model, modelLabel, upload, detach, showImage, contentUrl }: Props) {
   const t = useTranslation();
   const uploadInput = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
@@ -41,10 +41,9 @@ export function ChatComposer({ hud, id, conversation, workspace, remoteOffline, 
       <input type="file" ref={uploadInput} accept="image/png,image/jpeg,image/gif,image/webp" hidden multiple onChange={event => { upload(Array.from(event.target.files ?? [])); event.target.value = ''; }} />
       <Button size="sm" variant="ghost" aria-label={t('附件')} disabled={!!active || pending[`upload:${id}`] || pending['upload:']} onClick={() => uploadInput.current?.click()}><Paperclip /></Button>
       <Button size="sm" variant="outline" className="chat-model-button" onClick={chooseModel}>{modelLabel ?? (model || t('选择模型'))}</Button>
-      {conversation && <Button size="sm" variant="ghost" aria-label={t('对话设置')} onClick={openSettings}><Settings2 /></Button>}
       {active?.runId && !active.ended && <Button size="sm" variant="danger" aria-label={t('停止运行')} loading={pending[`stop:${id}`]} disabled={active.stopRequested || stopUnknown} onClick={stop}><Square /></Button>}
-      <Button size="sm" variant="primary" aria-label={t('发送')} disabled={sendDisabled} loading={pending[sendScope] || pending['send:']} onClick={send}><Send /></Button>
-    </>}><Textarea ref={composerInput} aria-label={t('写下问题或拖入图片')} placeholder={t('写下问题或拖入图片')} value={draft} onChange={event => editDraft(event.target.value)} onPaste={event => {
+      <Button size="sm" variant="primary" aria-label={t('发送')} disabled={sendDisabled} loading={startingSend} onClick={send}><Send /></Button>
+    </>}><Textarea ref={composerInput} rows={1} aria-label={t('写下问题或拖入图片')} placeholder={t('写下问题或拖入图片')} value={draft} onChange={event => editDraft(event.target.value)} onPaste={event => {
       const files = Array.from(event.clipboardData.files).filter(file => file.type.startsWith('image/'));
       if (files.length) { event.preventDefault(); upload(files); }
     }} /></ComposerBox>

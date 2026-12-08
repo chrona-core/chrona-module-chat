@@ -15,7 +15,7 @@ import { SubagentSheet } from './thread/subagent-sheet';
 import { Sidebar } from './sidebar';
 import { ProviderHud } from './composer/provider-hud';
 import { ChatComposer } from './composer/composer-box';
-import { menu, workspaceLabel, type Panel } from './workbench-controls';
+import { menu, WorkspacePath, workspaceLabel, type Panel } from './workbench-controls';
 import { DirectoryPicker, ProjectSettings } from '../directory-picker';
 import type { Attachment, Conversation, SubagentProjection } from '../view-types';
 
@@ -43,7 +43,7 @@ function Workbench() {
 
   const { id, list, read, catalog, conversation, active, draft, workspace, projects, eligible, providerId, model,
     providerConfig, remoteOffline, modelLabel, telemetry, api, action, pending, error, setError,
-    unresolvedCreation, unknown, sendScope, sendDisabled, send, select, edit, editDraft, deleteConversation, resetContext,
+    unresolvedCreation, unknown, startingSend, sendDisabled, send, select, edit, editDraft, deleteConversation, resetContext,
     saveSettings, chosenModel, control, checkReceipt, checkCreation, upload, detach, changeProject, selectProject,
     setNewWorkspace, setNewModel, contentUrl, openFileLink, editProjectArchive, rows, localPreviews, markRead } = useChatSession({
     onSelect(target) { if (!target) setArchived(false); setSidebar(false); setPanel(undefined); },
@@ -78,10 +78,10 @@ function Workbench() {
   }
   const composer = <ChatComposer hud={<ProviderHud {...telemetry} />} id={id} conversation={conversation} workspace={workspace} remoteOffline={remoteOffline}
     offlineReason={providerConfig?.offlineReason ?? catalog.error?.message} probing={catalog.isFetching} retry={() => void catalog.refetch()}
-    composerInput={composerInput} draft={draft} editDraft={text => editDraft(id, text)} pending={pending} sendScope={sendScope}
+    composerInput={composerInput} draft={draft} editDraft={text => editDraft(id, text)} pending={pending} startingSend={startingSend}
     sendDisabled={sendDisabled} stopUnknown={unknown.some(receipt => receipt.args.kind === 'stop')} send={send}
     stop={() => control('stop', { runId: active?.runId }, `stop:${id}`)} chooseModel={() => setPanel({ kind: 'model' })}
-    openSettings={() => setPanel({ kind: 'settings' })} model={model} modelLabel={modelLabel}
+    model={model} modelLabel={modelLabel}
     upload={upload} detach={detach}
     showImage={file => setImage({ file, id })} contentUrl={contentUrl} />;
   const hasThread = localPreviews.length > 0 || !!(conversation?.messages.length || active || conversation?.mindUpdates?.length);
@@ -128,8 +128,8 @@ function Workbench() {
       await changeProject({ action: 'create', conversationId: conversation.id, ...(name ? { name } : {}) }); setPanel(undefined);
     });
   }}><Input name="name" maxLength={120} label={t('项目名称')} /><Button type="submit" loading={pending.project}>{t('保存')}</Button></form>;
-  if (panel?.kind === 'project-edit' && targetProject) dialog = <ProjectSettings key={targetProject.id} project={targetProject} catalog={catalog.data!} busy={!!pending.project} save={(name, defaults) => {
-    void action('project', async () => { await changeProject({ action: 'update', id: targetProject.id, name, defaults }); setPanel(undefined); });
+  if (panel?.kind === 'project-edit' && targetProject) dialog = <ProjectSettings key={targetProject.id} project={targetProject} catalog={catalog.data!} busy={!!pending.project} save={(name, defaults, allowDelegation) => {
+    void action('project', async () => { await changeProject({ action: 'update', id: targetProject.id, name, defaults, allowDelegation }); setPanel(undefined); });
   }} />;
   if (panel?.kind === 'project-remove' && targetProject) dialog = <form className="chat-stack" onSubmit={event => {
     event.preventDefault();
@@ -145,18 +145,18 @@ function Workbench() {
     <SplitWorkspace sidebar={sidebarContent} sidebarLabel={t('所有对话')} mainLabel={t('对话')} sidebarOpen={desktopSidebarOpen} onSidebarOpenChange={toggleDesktopSidebar} mobileSidebarOpen={false}>
       <div className="chat-main">
         <div className="chat-header">
-          <Button className="chat-mobile-toggle" variant="ghost" size="icon-sm" aria-label={t('所有对话')} onClick={() => setSidebar(true)}><List size={16} /></Button>
-          <Button className="chat-sidebar-toggle" variant="ghost" size="icon-sm" aria-label={t(desktopSidebarOpen ? '收起会话列表' : '展开会话列表')} title={t(desktopSidebarOpen ? '收起会话列表' : '展开会话列表')} aria-expanded={desktopSidebarOpen} onClick={() => toggleDesktopSidebar()}>{desktopSidebarOpen ? <PanelLeftClose size={16} /> : <PanelLeftOpen size={16} />}</Button>
+          <Button className="chat-mobile-toggle" variant="ghost" size="icon-sm" aria-label={t('所有对话')} onClick={() => setSidebar(true)}><List size={16} strokeWidth={1.5} /></Button>
+          <Button className="chat-sidebar-toggle" variant="ghost" size="icon-sm" aria-label={t(desktopSidebarOpen ? '收起会话列表' : '展开会话列表')} title={t(desktopSidebarOpen ? '收起会话列表' : '展开会话列表')} aria-expanded={desktopSidebarOpen} onClick={() => toggleDesktopSidebar()}>{desktopSidebarOpen ? <PanelLeftClose size={16} strokeWidth={1.5} /> : <PanelLeftOpen size={16} strokeWidth={1.5} />}</Button>
           <WorkspaceHeader title={conversation?.title || t('新对话')} status={active && !active.ended ? t('执行中') : undefined} statusTone="neutral" />
           {conversation?.workspace && <div className="chat-actions chat-workspace" data-remote={conversation.workspace.locality === 'remote'}>
             {conversation.workspace.locality === 'local' ? <Laptop size={14} /> : <Server size={14} />}
-            <span title={workspaceLabel(t, conversation.workspace)}>{workspaceLabel(t, conversation.workspace)}</span>
+            <WorkspacePath label={workspaceLabel(t, conversation.workspace)} container={surface.current} />
             {!conversation.workspace.projectId && <Button size="xs" variant="ghost" onClick={() => setPanel({ kind: 'project-save' })}><FolderPlus />{t('存为项目')}</Button>}
           </div>}
-          {conversation && menu(t('更多操作'), [
-            [t('执行记录'), () => setPanel({ kind: 'history' })], [t('学习范围'), () => setPanel({ kind: 'scope' })],
+          {conversation && menu(t('对话操作'), [
+            [t('对话设置'), () => setPanel({ kind: 'settings' })], [t('执行记录'), () => setPanel({ kind: 'history' })], [t('学习范围'), () => setPanel({ kind: 'scope' })],
             [t('交付回执'), () => { setDelivery(undefined); setPanel({ kind: 'delivery' }); }], [t('清空上下文'), () => setPanel({ kind: 'context' }), !!active],
-          ])}
+          ], true)}
         </div>
         <div className="chat-floating-actions chat-actions">
           <InlineRenderer input={{ slot: 'chat.floating-actions', conversationId: id || undefined }} />
@@ -167,7 +167,7 @@ function Workbench() {
         {displayNew ? <div className="chat-welcome">
           <h2 className="chat-column">{t('有什么想一起做？')}</h2>
           {!id && <div className="chat-actions chat-column chat-welcome-dir"><Button className="chat-workspace" variant="outline" size="sm" aria-label={t('选择工作目录')} onClick={() => setPanel({ kind: 'directories' })} disabled={!!unresolvedCreation || pending['send:'] || pending['upload:']}>
-            <FolderPlus /><span>{workspace ? workspaceLabel(t, workspace) : t('选择工作目录')}</span></Button></div>}
+            <FolderPlus /><span title={workspace ? workspaceLabel(t, workspace) : undefined}>{workspace ? workspaceLabel(t, workspace) : t('选择工作目录')}</span></Button></div>}
           {composer}
           {!id && !!unresolvedCreation && <div className="chat-receipt chat-column" role="status">{t('暂时无法确认新对话是否已创建。')} <Button variant="outline" size="xs" loading={pending.create} onClick={checkCreation}>{t('核对原请求')}</Button></div>}
           <div className="chat-actions chat-column chat-prompts">

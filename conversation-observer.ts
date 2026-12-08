@@ -4,7 +4,7 @@ import type { Store } from './engine/channels';
 import type { Conversation } from './view-types';
 
 export function observeConversations(store: Store) {
- const live = new Map<string, { runId: string; reply?: string | null }>();
+ const live = new Map<string, { runId: string; reply?: string | null; transcript?: NonNullable<Conversation['active']>['transcript'] }>();
  const pendingPublications = new Map<string, boolean>();
  const publishConversation = AsyncResource.bind(async (id: string, invalidate = false) => {
   const moduleId = chrona.dependencies.web;
@@ -44,10 +44,10 @@ export function observeConversations(store: Store) {
      const previous = live.get(row.id);
      const next = await (row.delegation ? store.reconcileDelegation(row.id) : store.reconcile(row.id, false)) as Conversation;
      const visible = next.active;
-     if (visible?.runId && !visible.ended) live.set(row.id, {runId: visible.runId, reply: visible.liveReply});
+     if (visible?.runId && !visible.ended) live.set(row.id, {runId: visible.runId, reply: visible.liveReply, transcript: visible.transcript});
      else live.delete(row.id);
      const ended = !visible || !run.ended && !!visible.ended;
-     if (ended || visibleRun(run, previous?.reply) !== visibleRun(visible, visible?.liveReply)) await publishConversation(row.id, ended);
+     if (ended || visibleRun(run && previous && previous.runId === run.runId ? { ...run, transcript: previous.transcript } : run, previous?.reply) !== visibleRun(visible, visible?.liveReply)) await publishConversation(row.id, ended);
      if (row.delegation && previous?.reply !== visible?.liveReply) await publishConversation(row.delegation.parentConversationId);
     } catch (error) {
      console.error(JSON.stringify({component:'chat',event:'foreground_observation_failed',id:row.id,error:String(error)}));

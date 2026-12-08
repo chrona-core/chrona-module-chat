@@ -48,6 +48,7 @@ export function runTranscriptBlocks(transcript: TranscriptItem[]) {
     else timeline.push({ kind: 'tools', steps: [step], messageId });
   }
 
+  const batches = new Set(transcript.flatMap(part => part.kind !== 'text' && part.subagent?.batchId ? [part.subagent.batchId] : []));
   const blocks: Block[] = [];
   const projections = new Map<string, { group: Group; index: number }>();
   for (const block of timeline) {
@@ -57,6 +58,7 @@ export function runTranscriptBlocks(transcript: TranscriptItem[]) {
       const last = blocks.at(-1);
       const item = step.result?.subagent ?? step.call?.subagent;
       if (!item) {
+        if (step.call?.callId && batches.has(step.call.callId)) continue;
         if (last?.kind === 'tools' && last.messageId === messageId) last.steps.push(step);
         else blocks.push({ kind: 'tools', steps: [step], messageId });
         continue;

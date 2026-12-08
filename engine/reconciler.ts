@@ -1,14 +1,14 @@
 import { unlinkSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, posix, win32 } from 'node:path';
 import { defaultConfirmationTimeoutSeconds, defaultTools, delegatedTools, discoverTools, targetKey, validateTools } from '../tool-selection';
-import { inspectEnvironment, sameHost } from '../projects';
-import type { ProviderEnvironment, ToolTarget } from '../view-types';
+import { browseDirectories, inspectEnvironment, sameHost } from '../projects';
+import type { ProviderEnvironment, ProviderList, ToolTarget } from '../view-types';
 import { ConversationStore, digest, now, pending, stable, type Call, type ChannelImage } from './store';
 import { DELEGATION_REQUEST_PREFIX, MAX_ACTIVE_CHILDREN, MAX_CHILDREN_PER_RUN, MAX_DELEGATION_DEPTH,
   delegationError, delegationInput, type DelegatedConversation, type Delegation, type DelegationInput } from './delegations';
 
 const refusalCodes = new Set(['invalid', 'forbidden', 'conflict', 'not_found', 'unavailable', 'failed']);
-type TranscriptRecord = { id?: string; [field: string]: unknown };
+export type TranscriptRecord = { id?: string; [field: string]: unknown };
 type TranscriptSnapshot = {
   baseline?: TranscriptRecord[]; transcript?: TranscriptRecord[]; rawTail?: TranscriptRecord[];
   gaps?: { reason: string; message: string }[];
@@ -70,9 +70,15 @@ export class RunReconciler extends ConversationStore {
     if (existing) return existing;
     const parent = this.delegationParent(parentRunId);
     const sourceProvider = parent.active.providerId;
-    const providerId = request.providerId ?? sourceProvider;
-    if (!providerId || !sourceProvider) throw delegationError('unavailable', '父任务的提供方不可用');
-    if (parent.workspace?.locality === 'remote' && providerId !== sourceProvider) {
+    const explicitTarget = request.projectId || request.directory || request.nodeId;
+    const authorized = explicitTarget ? this.projects().filter(item => item.allowDelegation && !item.archived &&
+      (!request.nodeId || item.binding.hostId === request.nodeId)) : [];
+    const project = request.projectId ? authorized.find(item => item.id === request.projectId) :
+      authorized.find(item => item.id === parent.workspace?.projectId) ?? (request.nodeId && authorized.length === 1 ? authorized[0] : undefined);
+    if (explicitTarget && !project) throw delegationError('forbidden', '请选择用户允许委派的项目');
+    const requestedProvider = request.providerId ?? project?.defaults?.providerId;
+    if (!sourceProvider) throw delegationError('unavailable', '父任务的提供方不可用');
+    if (!project && parent.workspace?.locality === 'remote' && requestedProvider && requestedProvider !== sourceProvider) {
       throw delegationError('forbidden', '绑定远端目录的子代理必须继承父任务的提供方');
     }
     const call: Call = (target, args) => {
@@ -81,16 +87,49 @@ export class RunReconciler extends ConversationStore {
       return this.call(target, args, { timeoutMs: remaining });
     };
     const provider = async (id: string) => {
-      const { items } = await call('agent.providers', { id });
-      const p = items.find((item: any) => item.id === id);
+      const { items }: ProviderList = await call('agent.providers', { id });
+      const p = items.find(item => item.id === id);
       if (!p?.available || !p.capabilities.conversation) throw delegationError('unavailable', '子代理的提供方不可用');
       return p;
     };
     const source = await provider(sourceProvider);
-    const selected = providerId === sourceProvider ? source : await provider(providerId);
-    if (selected.capabilities.restrictedDelegation !== true) throw delegationError('unavailable', '所选提供方尚不支持受限委派');
     if (source.hash !== parent.active.hash || source.revision !== parent.active.revision) throw delegationError('conflict', '父任务的提供方版本已改变');
-    if (parent.workspace || providerId !== sourceProvider) {
+    let selected = requestedProvider && requestedProvider !== sourceProvider ? await provider(requestedProvider) : source;
+    let environment: ProviderEnvironment | undefined;
+    if (project && !requestedProvider) {
+      const sourceEnvironment = await inspectEnvironment(call, source).catch(() => undefined);
+      if (source.capabilities.restrictedDelegation && sameHost(project.binding, sourceEnvironment)) environment = sourceEnvironment;
+      else {
+        const { items }: ProviderList = await call('agent.providers', {});
+        const candidates = await Promise.all(items.filter(item => item.id !== sourceProvider && item.available && item.capabilities.conversation &&
+          item.capabilities.restrictedDelegation && Boolean(item.capabilities.remote) === (project.binding.locality === 'remote')).map(async item => ({
+          item, environment: await inspectEnvironment(call, item).catch(() => undefined),
+        })));
+        const matches = candidates.filter(candidate => sameHost(project.binding, candidate.environment));
+        if (matches.length !== 1) throw delegationError(matches.length ? 'conflict' : 'unavailable', '请指定项目节点上可用的受限提供方');
+        ({ item: selected, environment } = matches[0]!);
+      }
+    }
+    const providerId = selected.id;
+    if (selected.capabilities.restrictedDelegation !== true) throw delegationError('unavailable', '所选提供方尚不支持受限委派');
+    let target: { root: string; path: string; locality: 'local' | 'remote'; providerRevision: string } | undefined;
+    if (project) {
+      if (!selected.revision) throw delegationError('unavailable', '所选提供方未报告版本');
+      environment ??= await inspectEnvironment(call, selected);
+      if (!sameHost(project.binding, environment) || (request.nodeId && request.nodeId !== environment.hostId)) {
+        throw delegationError('forbidden', '提供方不在获准的项目节点上');
+      }
+      const paths = environment.platform === 'win32' ? win32 : posix;
+      const root = project.binding.path;
+      const path = request.directory ?? root;
+      if (!paths.isAbsolute(path)) throw delegationError('invalid', '委派需要绝对目录');
+      const listing = await browseDirectories(call, selected, path);
+      const delta = paths.relative(root, listing.currentPath);
+      if (delta === '..' || delta.startsWith(`..${paths.sep}`) || paths.isAbsolute(delta)) {
+        throw delegationError('forbidden', '委派目录必须位于获准项目内');
+      }
+      target = { root, path: listing.currentPath, locality: project.binding.locality, providerRevision: selected.revision };
+    } else if (parent.workspace || providerId !== sourceProvider) {
       const environment = await inspectEnvironment(call, selected);
       const binding = parent.workspace ?? await inspectEnvironment(call, source);
       if (!sameHost(binding, environment) || !parent.workspace && binding.locality === 'remote' && binding.defaultCwd !== environment.defaultCwd) {
@@ -126,10 +165,12 @@ export class RunReconciler extends ConversationStore {
       if (count >= MAX_CHILDREN_PER_RUN) throw delegationError('conflict', `每个父任务最多可委派 ${MAX_CHILDREN_PER_RUN} 个子代理`);
       const active = this.delegatedChildren(current.id).filter(child => (child.active as any)?.key === child.delegation.requestKey);
       if (active.length >= MAX_ACTIVE_CHILDREN) throw delegationError('conflict', `每个父会话最多可同时运行 ${MAX_ACTIVE_CHILDREN} 个子代理`);
+      if (project && stable(this.project(project.id)) !== stable(project)) throw delegationError('conflict', '项目授权在委派期间已变更');
       const model = request.model ?? (providerId === sourceProvider ? current.active.settings?.model : undefined);
       const thinking = providerId === sourceProvider ? current.active.settings?.thinking : undefined;
       const c = this.create(providerId, [], key, true, false);
-      if (current.workspace) c.workspace = current.workspace;
+      if (project && target) c.workspace = { ...project.binding, path: target.path, projectId: project.id };
+      else if (current.workspace) c.workspace = current.workspace;
       const createdAt = now();
       c.delegation = { parentConversationId: current.id, parentRunId, parentCallId: callId, parentCallKey: callKey,
         requestKey: key, batchId: request.batchId, depth, role: request.role, providerId, model,
@@ -141,6 +182,7 @@ export class RunReconciler extends ConversationStore {
         settings: structuredClone(c.settings), cursor: '', seen: [], events: [], interactions: [], transcript: [], baseline: [] };
       const snapshot = { draft: request.prompt, revision: -1, attachments: [] };
       const args = { parentRunId, delegationTimeoutSeconds: request.timeoutSeconds, providerId, prompt: request.prompt, lane: 'background', tools, kind: 'conversation',
+        ...(target ? { delegationTarget: target } : {}),
         providerOptions: { ...(model ? { model } : {}), ...(thinking ? { thinking } : {}) } };
       c.messages.push({ id: key, role: 'user', text: request.prompt, attachments: [], at: createdAt });
       c.operations.push({ protocol: 'sync-agent-v2', applicationHash: this.version, key, kind: 'send', input: request,
@@ -157,9 +199,17 @@ export class RunReconciler extends ConversationStore {
       this.save(c);
     }
     if (!c.active.runId) {
+      const op = c.operations.find((item: any) => item.key === d.requestKey);
+      if (!d.stopReason && op?.args?.delegationTarget) {
+        const project = this.projects().find(item => item.id === c.workspace?.projectId);
+        if (!project?.allowDelegation || project.archived || project.binding.path !== op.args.delegationTarget.root ||
+            !sameHost(project.binding, c.workspace)) {
+          d.stopReason = 'requested';
+          this.save(c);
+        }
+      }
       if (!d.stopReason) await this.invoke(id, d.requestKey);
       else if (!this.invoking.has(stable([id, d.requestKey]))) {
-        const op = c.operations.find((item: any) => item.key === d.requestKey);
         await this.recoverSend(id, d.requestKey, { requestKey: d.requestKey,
           ...(op.applicationHash && op.applicationHash !== this.version ? { sourceHash: op.applicationHash } : {}) });
       }
@@ -192,7 +242,7 @@ export class RunReconciler extends ConversationStore {
     }
   }
   private async perform(id: string, key: string, kind: string, input: any,
-    providers?: Awaited<ReturnType<Call>>, catalog?: any[], channelImages?: ChannelImage[], environment?: ProviderEnvironment): Promise<ReturnType<Store['get']>> {
+    providers?: Awaited<ReturnType<Call>>, catalog?: any[], channelImages?: ChannelImage[], environment?: ProviderEnvironment): Promise<ReturnType<ConversationStore['get']>> {
     let c = this.get(id);
     if (!key || key.length > 128) throw Error('需要稳定调用 key');
     const prior = c.operations.find((o: any) => o.key === key);
@@ -201,8 +251,8 @@ export class RunReconciler extends ConversationStore {
       if (pending(prior) && !(prior.kind === 'send' && key.startsWith('channel:'))) await this.invoke(id, key);
       return this.reconcile(id, false);
     }
-    const stoppingKnownRun = kind === 'stop' && c.active?.runId;
-    if (!stoppingKnownRun && c.operations.some(pending)) throw Error('已有未确认请求，请先核对原请求');
+    const independentControl = (kind === 'stop' || kind === 'message') && c.active?.runId;
+    if (!independentControl && c.operations.some(pending)) throw Error('已有未确认请求，请先核对原请求');
     if (kind === 'send' && c.active) throw Error('已有任务或未读完记录，请先核对');
     if (kind === 'send' && c.context && this.version && c.context.applicationHash !== this.version) c.context = null;
     if (kind !== 'send' && kind !== 'revoke-tool-allowances' && !c.active?.runId) throw Error('没有可控制的已知任务');
@@ -418,6 +468,7 @@ export class RunReconciler extends ConversationStore {
     const runId = a.runId, key = a.key;
     let cursor = a.cursor ?? '';
     let liveReply: string | undefined;
+    let toolOutput: Map<string, string> | undefined;
     if (this.version && c.context?.applicationHash !== this.version) {
       await this.recoverSend(id, key, {runId, contextId:a.contextId ?? c.context?.contextId}); return this.get(id);
     }
@@ -435,7 +486,7 @@ export class RunReconciler extends ConversationStore {
         if (c.active?.runId !== runId || c.active.key !== key || (c.active.cursor ?? '') !== cursor) return c;
         a = c.active;
         if (r.run.runId !== runId) throw Error('执行身份不一致');
-        if (this.reads.get(id) !== read && r.transcript?.some((item: TranscriptRecord) => item.partial === true)) return c;
+        if (this.reads.get(id) !== read && r.transcript?.some((item: TranscriptRecord) => item.partial === true || item.kind === 'tool' && typeof item.output === 'string')) return c;
         before = stable(c);
         const seen = new Set(a.seen);
         for (const item of r.items) if (!seen.has(item.sequence)) { seen.add(item.sequence); (a.events ??= []).push(item); }
@@ -443,7 +494,13 @@ export class RunReconciler extends ConversationStore {
         if (r.transcript) {
           const partial = r.transcript.find((item: TranscriptRecord) => item.partial === true);
           if (!r.ended && typeof partial?.text === 'string') liveReply = partial.text;
-          mergeTranscript(a, r.transcript.filter((item: TranscriptRecord) => item.partial !== true));
+          toolOutput = new Map();
+          mergeTranscript(a, r.transcript.filter((item: TranscriptRecord) => item.partial !== true).map((item: TranscriptRecord) => {
+            if (item.kind !== 'tool' || typeof item.output !== 'string') return item;
+            const { output, ...call } = item;
+            if (!r.ended && item.id) toolOutput!.set(item.id, output);
+            return call;
+          }));
         }
         a.transcriptState = r.transcriptState ?? { status: r.transcript ? 'available' : 'pending', reason: '执行已结束，回复仍待读取。' };
         a.ended = r.ended; a.runActive = r.run.active; a.observedStatus = r.run.status; a.drained = r.ended && !r.nextCursor;
@@ -479,7 +536,12 @@ export class RunReconciler extends ConversationStore {
       if (this.reads.get(id) === read) this.reads.delete(id);
     }
     if (stable(c) !== before) this.save(c);
-    return c.active && liveReply ? { ...c, active: { ...c.active, liveReply } } : c;
+    if (!c.active || (!liveReply && !toolOutput?.size)) return c;
+    const transcript = c.active.transcript?.map((item: TranscriptRecord) => {
+      const output = item.id && toolOutput?.get(item.id);
+      return output ? { ...item, output } : item;
+    });
+    return { ...c, active: { ...c.active, liveReply, transcript } };
   }
   protected async recoverChannelSend(c: any, op: any) {
     if (this.invoking.has(stable([c.id, op.key]))) return;

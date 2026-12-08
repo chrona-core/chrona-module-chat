@@ -1,6 +1,6 @@
-import { useRef } from 'react';
-import { Archive, ChevronRight, FolderGit2, FolderPlus, MessageSquare, Plus, Search, Server, X } from 'lucide-react';
-import { Alert, Badge, Button, EmptyState, useLocale } from '@chrona/web-ui';
+import { useRef, useState } from 'react';
+import { Archive, ChevronDown, ChevronRight, FolderGit2, FolderPlus, MessageSquare, Plus, Search, Server, X } from 'lucide-react';
+import { Alert, Badge, Button, EmptyState } from '@chrona/web-ui';
 import { useTranslation } from '../locale';
 import { sameHost } from '../projects';
 import type { Catalog, Conversation, ConversationRunState, ConversationSummary, Project } from '../view-types';
@@ -15,6 +15,8 @@ type Props = {
   selectProject(project: Project): void; pinProject(project: Project): void; editProjectArchive(project: Project): void;
 };
 
+const conversationPageSize = 20;
+
 function channelDisplayName(name: string) {
   return name.toLowerCase() === 'qq' ? 'QQ' : name.toLowerCase() === 'mcp' ? 'MCP' : name.charAt(0).toUpperCase() + name.slice(1);
 }
@@ -23,25 +25,13 @@ function groupRunState(rows: ConversationSummary[]): 'waiting' | 'running' | und
   if (rows.some(row => row.runState === 'running')) return 'running';
   return undefined;
 }
-function shortRelativeTime(iso: string | undefined, zh: boolean) {
-  if (!iso) return '';
-  const diff = Math.max(0, Date.now() - Date.parse(iso));
-  if (Number.isNaN(diff)) return '';
-  const mins = Math.floor(diff / 60_000);
-  if (mins < 1) return zh ? '刚刚' : 'now';
-  if (mins < 60) return zh ? `${mins}分` : `${mins}m`;
-  const hours = Math.floor(mins / 60);
-  if (hours < 24) return zh ? `${hours}时` : `${hours}h`;
-  const days = Math.floor(hours / 24);
-  if (days < 30) return zh ? `${days}天` : `${days}d`;
-  return new Intl.DateTimeFormat(zh ? 'zh-CN' : 'en', { month: 'numeric', day: 'numeric' }).format(new Date(iso));
-}
 export function Sidebar({ id, active, rows, projects, catalog, search, setSearch, archived, setArchived,
   loading, failed, retry, pending, select, edit, setSidebar, setPanel, selectProject, pinProject, editProjectArchive }: Props) {
   const t = useTranslation();
-  const zh = useLocale() === 'zh-CN';
   const searchInput = useRef<HTMLInputElement>(null);
-  const filtered = rows.filter(row => row.archived === archived && `${row.title} ${row.origin?.name ?? ''}`.toLowerCase().includes(search.trim().toLowerCase()));
+  const [visibleCounts, setVisibleCounts] = useState<Record<string, number>>({});
+  const query = search.trim().toLowerCase();
+  const filtered = rows.filter(row => row.archived === archived && `${row.title} ${row.origin?.name ?? ''}`.toLowerCase().includes(query));
   function renderRunDot(state?: ConversationRunState, className?: string) {
     if (!state) return null;
     const label = state === 'waiting' ? t('需要你回复') : state === 'running' ? t('执行中') : t('执行未完成');
@@ -57,15 +47,19 @@ export function Sidebar({ id, active, rows, projects, catalog, search, setSearch
     const liveState = row.id === id && active && !active.ended
       ? (active.interactions?.some(item => item.status === 'pending') ? 'waiting' : 'running')
       : row.runState;
-    const relTime = shortRelativeTime(row.updatedAt, zh);
+    const origin = !hideOrigin && row.origin ? channelDisplayName(row.origin.name) : '';
+    const workspace = row.workspace && !row.workspace.projectId ? workspaceLabel(t, row.workspace) : '';
     return <li key={row.id} data-selected={row.id === id} data-run-state={liveState}>
       <Button variant="ghost" title={row.title} aria-current={row.id === id ? 'page' : undefined} onClick={() => select(row.id)}>
         {row.unread && renderUnreadDot()}
         {renderRunDot(liveState)}
-        <span className="chat-row-title">{row.title}</span>
-        {!hideOrigin && row.origin && <small>{channelDisplayName(row.origin.name)}</small>}
-        {row.workspace && !row.workspace.projectId && <small title={workspaceLabel(t, row.workspace)}><span>{workspaceLabel(t, row.workspace)}</span></small>}
-        {relTime && <time className="chat-row-time" dateTime={row.updatedAt}>{relTime}</time>}
+        <span className="chat-row-copy">
+          <span className="chat-row-title">{row.title}</span>
+          {(origin || workspace) && <span className="chat-row-details">
+            {origin && <small className="chat-row-meta" title={origin}>{origin}</small>}
+            {workspace && <small className="chat-row-meta" title={workspace}>{workspace}</small>}
+          </span>}
+        </span>
       </Button>
       {menu(`${row.title} · ${t('更多操作')}`, [
         [t(row.pinned ? '取消置顶' : '置顶'), () => void edit(row, { pinned: !row.pinned }), pending[`edit:${row.id}`]],
@@ -74,6 +68,19 @@ export function Sidebar({ id, active, rows, projects, catalog, search, setSearch
         [t('删除对话'), () => { setSidebar(false); setPanel({ kind: 'delete', target: row.id }); }],
       ])}
     </li>;
+  }
+
+  function renderPagedRows(group: string, groupRows: ConversationSummary[], hideOrigin = false) {
+    const key = `${archived}:${group}`;
+    const limit = visibleCounts[key] ?? conversationPageSize;
+    const visibleRows = query ? groupRows : groupRows.filter((row, index) => index < limit || row.id === id);
+    return <>
+      <ul>{visibleRows.map(row => renderRow(row, hideOrigin))}</ul>
+      {visibleRows.length < groupRows.length && <Button className="chat-show-more" variant="ghost" size="sm"
+        onClick={() => setVisibleCounts(counts => ({ ...counts, [key]: (counts[key] ?? conversationPageSize) + conversationPageSize }))}>
+        <ChevronDown data-icon="inline-start" aria-hidden="true" />{t('显示更多对话')}
+      </Button>}
+    </>;
   }
 
     const activeProjects = projects.filter(project => !!project.archived === archived);
@@ -112,7 +119,7 @@ export function Sidebar({ id, active, rows, projects, catalog, search, setSearch
           const offline = project.binding.locality === 'remote' && !catalog?.providers.some(provider => provider.available && !catalog?.configs[provider.id]?.offline && sameHost(project.binding, catalog?.configs[provider.id]?.environment));
           const aggState = groupRunState(projectRows);
           return <div className="chat-project" key={project.id}>
-            <details open={!!search.trim() || projectRows.some(row => row.id === id) || undefined}>
+            <details open={!!query || projectRows.some(row => row.id === id) || undefined}>
               <summary title={workspaceLabel(t, project.binding)}><ChevronRight size={14} aria-hidden="true" />
                 {project.binding.locality === 'local' ? <FolderGit2 size={14} aria-hidden="true" /> : <Server size={14} aria-hidden="true" />}
                 <span>{project.name}</span>
@@ -120,7 +127,7 @@ export function Sidebar({ id, active, rows, projects, catalog, search, setSearch
                 {renderRunDot(aggState, 'chat-group-state')}
                 {offline && <Badge variant="warning">{t('离线')}</Badge>}
               </summary>
-              <ul>{projectRows.map(row => renderRow(row))}</ul>
+              {renderPagedRows(`project:${project.id}`, projectRows)}
             </details>
             <div className="chat-project-actions" onClick={event => event.stopPropagation()}>
               {!project.archived && <Button variant="ghost" size="icon-sm" aria-label={t('在此项目新建对话')} title={t('在此项目新建对话')} onClick={() => selectProject(project)}><Plus size={14} /></Button>}
@@ -138,7 +145,7 @@ export function Sidebar({ id, active, rows, projects, catalog, search, setSearch
         {[...channelMap.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([channel, channelRows]) => {
           const aggState = groupRunState(channelRows);
           return <div className="chat-project chat-channel" key={channel}>
-            <details open={!!search.trim() || channelRows.some(row => row.id === id) || undefined}>
+            <details open={!!query || channelRows.some(row => row.id === id) || undefined}>
               <summary><ChevronRight size={14} aria-hidden="true" />
                 <MessageSquare size={14} aria-hidden="true" />
                 <span>{channelDisplayName(channel)}</span>
@@ -146,14 +153,14 @@ export function Sidebar({ id, active, rows, projects, catalog, search, setSearch
                 {renderRunDot(aggState, 'chat-group-state')}
                 <Badge>{channelRows.length}</Badge>
               </summary>
-              <ul>{channelRows.map(row => renderRow(row, true))}</ul>
+              {renderPagedRows(`channel:${channel}`, channelRows, true)}
             </details>
           </div>;
         })}
       </div>}
-      {recentRows.length > 0 && <div className="chat-group" data-group="recent"><h2 className="chat-group-header">{t('最近')}</h2><ul>
-        {recentRows.map(row => renderRow(row))}
-      </ul></div>}
+      {recentRows.length > 0 && <div className="chat-group" data-group="recent"><h2 className="chat-group-header">{t('最近')}</h2>
+        {renderPagedRows('recent', recentRows)}
+      </div>}
       </div>
       <div className="chat-sidebar-footer"><Button variant="ghost" size="sm" aria-pressed={archived} onClick={() => setArchived(!archived)}><Archive size={14} />{t('已归档')}</Button></div>
     </div>;

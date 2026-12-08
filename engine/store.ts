@@ -169,7 +169,7 @@ export class ConversationStore {
       return project;
     }).immediate();
   }
-  updateProject(id: string, patch: Partial<Pick<Project, 'name' | 'pinned' | 'archived' | 'defaults'>>) {
+  updateProject(id: string, patch: Partial<Pick<Project, 'name' | 'pinned' | 'archived' | 'defaults' | 'allowDelegation'>>) {
     return this.db.transaction(() => {
       const project = this.project(id);
       if (patch.archived === false && this.projects().some(other => other.id !== id && !other.archived && sameWorkspace(project.binding, other.binding))) throw Error('该目录已有项目');
@@ -276,10 +276,10 @@ export class ConversationStore {
     if (!types[args.mime]) throw Error('仅支持 PNG、JPEG、GIF、WebP；PDF 不支持自动解析');
     const bytes = Buffer.from(args.base64, 'base64');
     if (!bytes.length || bytes.length > 2 * 1024 * 1024) throw Error('单张图片须小于2MiB');
-    const magic = (args.mime === 'image/png' && bytes.subarray(0, 8).equals(Buffer.from([137,80,78,71,13,10,26,10]))) || (args.mime === 'image/jpeg' && bytes[0] === 255 && bytes[1] === 216) || (args.mime === 'image/gif' && bytes.toString('ascii', 0, 3) === 'GIF') || (args.mime === 'image/webp' && bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP');
+    const magic = (args.mime === 'image/png' && [137, 80, 78, 71, 13, 10, 26, 10].every((byte, index) => bytes[index] === byte)) || (args.mime === 'image/jpeg' && bytes[0] === 255 && bytes[1] === 216) || (args.mime === 'image/gif' && bytes.toString('ascii', 0, 3) === 'GIF') || (args.mime === 'image/webp' && bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP');
     if (!magic) throw Error('图片内容与格式不匹配');
     const file = id + '.' + types[args.mime];
-    writeFileSync(join(this.content, file), bytes, { mode: 0o600 });
+    writeFileSync(join(this.content, file), new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength), { mode: 0o600 });
     return { id, file, ref: 'chat/' + file, name: String(args.name).slice(0, 200), mime: args.mime, size: bytes.length };
   }
   upload(id: string, args: ChannelImage) {

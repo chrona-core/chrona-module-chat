@@ -10,6 +10,9 @@ export type DelegationInput = {
   role: string;
   batchId?: string;
   providerId?: string;
+  projectId?: string;
+  directory?: string;
+  nodeId?: string;
   model?: string;
   tools?: string[];
   timeoutSeconds?: number;
@@ -36,10 +39,15 @@ export function delegationError(code: string, message: string) {
 }
 
 export function delegationInput(input: DelegationInput): Omit<DelegationInput, 'wait'> & { timeoutSeconds: number; tools: string[] } {
-  if (Object.keys(input).some(key => !['prompt', 'role', 'batchId', 'providerId', 'model', 'tools', 'timeoutSeconds', 'wait'].includes(key))) {
+  if (Object.keys(input).some(key => !['prompt', 'role', 'batchId', 'providerId', 'projectId', 'directory', 'nodeId', 'model', 'tools', 'timeoutSeconds', 'wait'].includes(key))) {
     throw delegationError('invalid', '委派只接受任务和子代理配置');
   }
-  const { prompt, role, batchId, providerId, model, tools = [], timeoutSeconds = 300, wait } = input;
+  const { prompt, role, batchId, providerId, projectId, directory, nodeId, model, tools = [], timeoutSeconds = 300, wait } = input;
+  for (const [value, limit] of [[projectId, 128], [directory, 8192], [nodeId, 128]] as const) {
+    if (value !== undefined && (typeof value !== 'string' || !value.trim() || value.length > limit || value.includes('\0'))) {
+      throw delegationError('invalid', '委派项目、节点或目录无效');
+    }
+  }
   if (typeof prompt !== 'string' || !prompt.trim() || prompt.length > 200_000 || typeof role !== 'string' || !role.trim() || role.length > 120 ||
     batchId !== undefined && (typeof batchId !== 'string' || !batchId.trim() || batchId.length > 128) ||
     providerId !== undefined && (typeof providerId !== 'string' || !/^[a-z][a-z0-9-]{0,63}$/.test(providerId)) ||
@@ -48,7 +56,7 @@ export function delegationInput(input: DelegationInput): Omit<DelegationInput, '
     !Number.isInteger(timeoutSeconds) || timeoutSeconds < 300 || timeoutSeconds > 1800 || wait !== undefined && typeof wait !== 'boolean') {
     throw delegationError('invalid', '委派配置无效，执行时限须为 300 至 1800 秒');
   }
-  return { prompt, role: role.trim(), batchId, providerId, model, tools: [...new Set(tools)], timeoutSeconds };
+  return { prompt, role: role.trim(), batchId, providerId, projectId, directory, nodeId, model, tools: [...new Set(tools)], timeoutSeconds };
 }
 
 function clip(value: string, length: number) {
@@ -99,7 +107,7 @@ export function projectDelegation(c: DelegatedConversation, liveReply?: string |
 }
 
 export function attachDelegations(transcript: TranscriptItem[], children: DelegatedConversation[], liveReply: (id: string) => string | null | undefined, appendUnmatched = true) {
-  const items = transcript.map(item => {
+  const items = transcript.map<TranscriptItem>(item => {
     if (item.kind === 'text' || item.subagent?.execution !== 'chrona') return item;
     const { subagent: _, ...rest } = item;
     return rest;

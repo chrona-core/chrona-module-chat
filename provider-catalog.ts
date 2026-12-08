@@ -66,7 +66,7 @@ function readModelsPage(value: unknown): {defaultModel:string|null;nextCursor:st
  });
  return {defaultModel,nextCursor,models:items};
 }
-export async function providers(call: typeof chrona.call = chrona.call): Promise<ProviderList> {
+export async function providers(call: (target: 'agent.providers', args: { cursor?: string }) => Promise<unknown> = chrona.call): Promise<ProviderList> {
  const items: ProviderList['items'] = [];
  let cursor: string | undefined;
  do {

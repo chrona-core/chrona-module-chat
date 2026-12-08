@@ -71,6 +71,33 @@ test('[CHAT-060] dispatch is rooted in verified event scope and only forwards re
   expect(chat.calls.some(item => item.target === 'modules.tools')).toBe(false);
 });
 
+test('[CHAT-065] explicit delegation requires an authorized project on the selected node and a directory under its root', async () => {
+  const { chat, delegate, scope } = await setup();
+  const selected = { ...chat.providers[0]!, id: 'remote-target-pi', capabilities: { ...chat.providers[0]!.capabilities, remote: true }, inspections: [
+    { query: 'environment', scope: 'provider', version: 1 }, { query: 'directories', scope: 'provider', version: 1 },
+  ] } as typeof chat.providers[number];
+  chat.providers.push(selected);
+  chat.inspections.set('remote-target-pi:environment', () => ({ locality: 'remote', hostId: 'target', hostName: 'Target', platform: 'linux' }));
+  chat.inspections.set('remote-target-pi:directories', args => ({ currentPath: args.path, entries: [], roots: [] }));
+  const project = chat.store.createProject({ locality: 'remote', hostId: 'target', hostName: 'Target', path: '/project' });
+  const target = { projectId: project.id, nodeId: 'target', providerId: selected.id, directory: '/project/src', model: 'fixture/model' };
+  await expect(delegate('denied-project', target)).rejects.toMatchObject({ code: 'forbidden' });
+  await expect(chat.tool('project', { action: 'update', id: project.id, allowDelegation: true }, { kind: 'owner' }, scope('grant')).then(String))
+    .rejects.toMatchObject({ code: 'forbidden' });
+  await chat.json('project', { action: 'update', id: project.id, allowDelegation: true });
+  await expect(delegate('escaped-project', { ...target, directory: '/project-other' })).rejects.toMatchObject({ code: 'forbidden' });
+  await expect(delegate('wrong-project-node', { ...target, nodeId: 'other' })).rejects.toMatchObject({ code: 'forbidden' });
+  const child = await delegate('allowed-project', target);
+  expect(chat.store.get(child.id).workspace).toMatchObject({ projectId: project.id, path: '/project/src', hostId: 'target' });
+  expect(chat.calls.findLast(call => call.target === 'agent.run')?.args).toMatchObject({ providerId: selected.id,
+    delegationTarget: { root: '/project', path: '/project/src', locality: 'remote', providerRevision: selected.revision },
+    providerOptions: { model: 'fixture/model' }, tools: [] });
+  const atRoot = await delegate('node-project', { nodeId: target.nodeId });
+  expect(chat.store.get(atRoot.id).workspace).toMatchObject({ projectId: project.id, path: '/project' });
+  await chat.json('project', { action: 'update', id: project.id, allowDelegation: false });
+  await expect(delegate('revoked-project', target)).rejects.toMatchObject({ code: 'forbidden' });
+});
+
 test('[CHAT-060] depth is durable and the first-level tool request drops chat.delegate', async () => {
   const { chat, delegate } = await setup(false, [{ moduleId: 'delegation-chat', tool: 'delegate' }, 'modules.list']);
   const child = await delegate('first', { tools: ['chat.delegate', `${chat.self.moduleId}.delegate`, 'modules.list'] });

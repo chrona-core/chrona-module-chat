@@ -11,7 +11,7 @@ import { useDraftStorage } from './use-draft-storage';
 type Api = <T = Conversation>(tool: string, args?: Record<string, unknown>) => Promise<T>;
 type Settings = Conversation['settings'];
 type Command = { id: string; key: string; kind: string; input: Record<string, unknown> };
-type Preview = Conversation['messages'][number] & { conversationId?: string };
+type Preview = Conversation['messages'][number] & { conversationId?: string; draftEdit?: symbol };
 const settled = (status?: string) => status === 'succeeded' || status === 'rejected' || status === 'failed';
 const emptyArgs = {};
 const makeRead = (id: string) => ({ id, cached: true });
@@ -38,7 +38,16 @@ export function useChatSession({ onSelect, closePanel, chooseModel }: {
   const read = useModuleQuery<Conversation>('read', makeRead(id), { enabled: !!id, placeholderData: undefined, refetchOnWindowFocus: false, refetchOnReconnect: false });
   const conversation = read.data;
   const active = conversation?.active;
-  const { draft, editDraft, deleteDraft, storedDraft } = useDraftStorage(id, conversation?.draft);
+  const { draft: savedDraft, editDraft: saveDraft, deleteDraft, storedDraft } = useDraftStorage(id, conversation?.draft);
+  const draftEdits = useRef(new Map<string, symbol>());
+  const submittedDrafts = useRef(new Map<string, { edit?: symbol }>());
+  const hidingPreview = previews.some(preview => preview.conversationId === id && preview.draftEdit === draftEdits.current.get(id));
+  const editDraft = useCallback((target: string, text: string) => {
+    const edit = Symbol();
+    saveDraft(target, text);
+    draftEdits.current.set(target, edit);
+    return edit;
+  }, [saveDraft]);
   const sendScope = `send:${id}`;
   const workspace = conversation?.workspace ?? (!id ? newWorkspace?.binding : undefined);
   const projects = catalog.data?.projects ?? [];
@@ -113,7 +122,11 @@ export function useChatSession({ onSelect, closePanel, chooseModel }: {
       setError(failure instanceof Error ? failure.message : String(failure));
     } finally {
       locks.current.delete(scope);
-      setPending(prev => ({ ...prev, [scope]: false }));
+      setPending(prev => {
+        const next = { ...prev };
+        delete next[scope];
+        return next;
+      });
     }
   }
   async function ensureConversation() {
@@ -145,13 +158,19 @@ export function useChatSession({ onSelect, closePanel, chooseModel }: {
   }
   function receiptStatus(row: Conversation, key: string) {
     const operation = row.operations.find(item => item.key === key);
-    if (operation?.status === 'failed' || operation?.status === 'rejected') throw new Error(operation.recoveryNotice ?? operation.error ?? t('失败'));
+    if (operation?.status === 'failed' || operation?.status === 'rejected') {
+      submittedDrafts.current.delete(key);
+      throw new Error(operation.recoveryNotice ?? operation.error ?? t('失败'));
+    }
     return operation?.status;
   }
   const settleDraft = useCallback((command: Command) => {
     if (command.kind !== 'send' && command.kind !== 'message') return;
+    const submitted = submittedDrafts.current.get(command.key);
+    submittedDrafts.current.delete(command.key);
+    const current = draftEdits.current.get(command.id);
     const text = command.kind === 'send' ? (command.input.snapshot as { draft: string }).draft : command.input.text;
-    if (storedDraft(command.id) === text) editDraft(command.id, '');
+    if (submitted ? current === submitted.edit : !current && storedDraft(command.id) === text) editDraft(command.id, '');
   }, [editDraft]);
   async function executeCommand(command: Command) {
     const result = await execute.mutateAsync(command);
@@ -165,6 +184,7 @@ export function useChatSession({ onSelect, closePanel, chooseModel }: {
       const op = conversation.operations.find(operation => operation.key === receipt.requestKey);
       if (!settled(op?.status)) continue;
       if (op?.status === 'succeeded') settleDraft(receipt.args as Command);
+      else submittedDrafts.current.delete(receipt.requestKey);
       forget(receipt.requestKey);
     }
   }, [conversation, pendingReceipts, forget, settleDraft]);
@@ -176,7 +196,7 @@ export function useChatSession({ onSelect, closePanel, chooseModel }: {
   for (const operation of conversation?.operations ?? []) {
     if (!operation.input || operation.key.startsWith('channel:') || !['prepared', 'unknown', 'unconfirmed'].includes(operation.status)) continue;
     if (unknown.some(receipt => receipt.requestKey === operation.key)) continue;
-    const scope = operation.kind === 'send' || operation.kind === 'message' ? sendScope : operation.kind === 'answer' ? `answer:${operation.input.questionId}` : `${operation.kind === 'revoke-tool-allowances' ? 'revoke' : operation.kind}:${id}`;
+    const scope = operation.kind === 'send' ? sendScope : operation.kind === 'message' ? `message:${operation.key}` : operation.kind === 'answer' ? `answer:${operation.input.questionId}` : `${operation.kind === 'revoke-tool-allowances' ? 'revoke' : operation.kind}:${id}`;
     if (pending[scope] || (scope === sendScope && pending['send:'])) continue;
     unknown.push({ requestKey: operation.key, tool: 'execute', args: { id, key: operation.key, kind: operation.kind, input: operation.input } });
   }
@@ -187,28 +207,45 @@ export function useChatSession({ onSelect, closePanel, chooseModel }: {
     setError('');
   }, [id]);
   const sendUnknown = unknown.some(receipt => receipt.args.kind === 'send' || receipt.args.kind === 'message');
-  const sendDisabled = remoteOffline || (workspace?.locality === 'remote' && !catalog.data) || (!id && !!unresolvedCreation) || !!pending[sendScope] || !!pending['send:'] || !!pending[`upload:${id}`] || !!pending['upload:'] || sendUnknown || !!(id && !conversation) || (!draft.trim() && (!conversation?.attachments.length || !!active)) || !!(active && (!active.runId || active.ended));
+  const hidingReceipt = unknown.some(({ requestKey, args }) => {
+    const command = args as Command;
+    if (command.kind !== 'send' && command.kind !== 'message') return false;
+    const submitted = submittedDrafts.current.get(requestKey);
+    const edit = draftEdits.current.get(id);
+    if (submitted) return submitted.edit === edit;
+    const text = command.kind === 'send' ? (command.input.snapshot as { draft: string }).draft : command.input.text;
+    return !edit && savedDraft === text;
+  });
+  const draft = hidingPreview || hidingReceipt ? '' : savedDraft;
+  const activeRunId = active && !active.ended ? active.runId : undefined;
+  const startingSend = !activeRunId && (!!pending[sendScope] || !!pending['send:']);
+  const sendDisabled = remoteOffline || (workspace?.locality === 'remote' && !catalog.data) || (!id && !!unresolvedCreation) || startingSend || !!pending[`upload:${id}`] || !!pending['upload:'] || (!activeRunId && sendUnknown) || !!(id && !conversation) || (!draft.trim() && (!conversation?.attachments.length || !!active)) || !!(active && !activeRunId);
   function send() {
     if (sendDisabled) return;
     if (id && !providerId && !active) { chooseModel(); return; }
-    void action(sendScope, async () => {
-      const key = crypto.randomUUID();
-      setPreviews(prev => [...prev, { id: key, role: 'user', text: draft, attachments: conversation?.attachments, conversationId: id }]);
+    const key = crypto.randomUUID();
+    void action(activeRunId ? `message:${key}` : sendScope, async () => {
+      let draftEdit = draftEdits.current.get(id);
+      setPreviews(prev => [...prev, { id: key, role: 'user', text: draft, attachments: activeRunId ? undefined : conversation?.attachments, conversationId: id, draftEdit }]);
       try {
-        let target = await ensureConversation();
-        setPreviews(prev => prev.map(item => item.id === key ? { ...item, conversationId: target.id } : item));
-        if (!id) {
-          editDraft(target.id, draft);
-          if (storedDraft('') === draft) editDraft('', '');
-          if (newModel) target = await saveSettings(target, { ...target.settings, ...newModel });
+        if (activeRunId) {
+          submittedDrafts.current.set(key, { edit: draftEdit });
+          await executeCommand({ id, key, kind: 'message', input: { text: draft, runId: activeRunId } });
+          return;
         }
+        let target = await ensureConversation();
+        if (!id) {
+          if (draftEdits.current.get(id) === draftEdit) editDraft(id, '');
+          draftEdit = editDraft(target.id, draft);
+        }
+        setPreviews(prev => prev.map(item => item.id === key ? { ...item, conversationId: target.id, draftEdit } : item));
+        if (!id && newModel) target = await saveSettings(target, { ...target.settings, ...newModel });
         if (!target.settings.providerId && !target.active) {
           if (selection.current === target.id) chooseModel();
           return;
         }
-        const command = target.active ? { id: target.id, key, kind: 'message', input: { text: draft, runId: target.active.runId } } : {
-          id: target.id, key, kind: 'send', input: { snapshot: { draft, revision: target.revision, attachmentIds: target.attachments.map(file => file.id), settings: target.settings } },
-        };
+        const command = { id: target.id, key, kind: 'send', input: { snapshot: { draft, revision: target.revision, attachmentIds: target.attachments.map(file => file.id), settings: target.settings } } };
+        submittedDrafts.current.set(key, { edit: draftEdit });
         await executeCommand(command);
       } finally { setPreviews(prev => prev.filter(item => item.id !== key)); }
     });
@@ -307,7 +344,7 @@ export function useChatSession({ onSelect, closePanel, chooseModel }: {
   }
   return { id, list, read, catalog, conversation, active, draft, workspace, projects, eligible, providerId, model,
     providerConfig, remoteOffline, modelLabel, telemetry: providerTelemetry(conversation), api, action, pending, error, setError,
-    unresolvedCreation, unknown, sendScope, sendDisabled, send, select, edit, editDraft, deleteConversation, resetContext,
+    unresolvedCreation, unknown, startingSend, sendDisabled, send, select, edit, editDraft, deleteConversation, resetContext,
     saveSettings, chosenModel, control, checkReceipt, checkCreation, upload, detach, changeProject, selectProject,
     setNewWorkspace, setNewModel, contentUrl, openFileLink, editProjectArchive, rows, localPreviews, markRead };
 }

@@ -1,6 +1,6 @@
 import type { DirectoryListing, ProjectBinding, ProviderEnvironment, ProviderList } from './view-types';
 
-type Call = (target: string, args: Record<string, unknown>) => Promise<any>;
+type Call = (target: 'agent.inspect', args: Record<string, unknown>) => Promise<any>;
 type Provider = ProviderList['items'][number];
 export function supports(provider: Provider, query: string) {
   return provider.inspections?.some(item => item.scope === 'provider' && item.version === 1 && item.query === query) ?? false;

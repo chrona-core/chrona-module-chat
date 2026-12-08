@@ -39,6 +39,21 @@ export function renderInlineTable(input: MarkdownTableInput, fallback: ReactNode
   return <InlineRenderer input={input} fallback={fallback} />;
 }
 
+function ToolGroup({ total, complete, failed, children }: { total: number; complete: number; failed: number; children: ReactNode }) {
+  const t = useTranslation();
+  if (total === 1) return <Trace>{children}</Trace>;
+  const running = total - complete - failed;
+  return <details className="chat-tool-group">
+    <summary>
+      <strong>{t('{0} 次工具调用', total)}</strong>
+      {complete > 0 && <span>{t('{0} 项完成', complete)}</span>}
+      {running > 0 && <span>{t('{0} 项执行中', running)}</span>}
+      {failed > 0 && <span className="chat-run-error">{t('{0} 项失败', failed)}</span>}
+    </summary>
+    <Trace>{children}</Trace>
+  </details>;
+}
+
 function ToolBatchOutput({ result, raw }: { result: Extract<TranscriptItem, { kind: 'result' }>; raw: string }) {
   const t = useTranslation();
   const batch = readToolBatch(result.text, result.batchDetails, result.error);
@@ -114,15 +129,21 @@ export function RunContent({ run, conversationId, fallback, openHistory, onFileL
   return <>
     {blocks.map((block, index) => <Fragment key={index}>
       {block.kind === 'text' ? renderText(block.text) : block.kind === 'subagents' ? <SubagentCard items={block.items}
-        inspect={onInspectSubagent && (id => onInspectSubagent(block.items, id, run.runId))} openConversation={openConversation} /> : <Trace>
+        inspect={onInspectSubagent && (id => onInspectSubagent(block.items, id, run.runId))} openConversation={openConversation} /> : <ToolGroup total={block.steps.length}
+        complete={block.steps.filter(step => step.result && !step.result.error).length}
+        failed={block.steps.filter(step => step.result?.error || (!step.result && run.ended)).length}>
         {block.steps.map(({call, result}, i) => {
           const key = call?.callId ?? result?.callId ?? i;
           const toolName = call?.tool || result?.tool || t('工具执行');
-          const summary = summarizeToolArgs(call?.args).replace(/\r\n?|\n/g, ' ↵ ').trim();
+          const args = summarizeToolArgs(call?.args);
+          const summary = args.replace(/\s+/g, ' ').trim();
           const hasError = result?.error || (!result && run.ended);
           const imagePath = run.providerId && (result || run.ended) && !result?.error ? readImagePath(call?.tool, call?.args) : undefined;
-          const output = result?.text || (imagePath ? undefined : hasError ? t('未收到工具结果') : result ? t('无输出') : undefined);
-          const line = <TraceLine status={hasError ? 'error' : !result ? 'running' : undefined}><Terminal aria-hidden="true" /><strong>{toolName}</strong>{summary && <code title={summary}>{summary}</code>}{(hasError || !result) && <span className={hasError ? 'chat-run-error' : undefined}>{hasError ? t('失败') : t('执行中')}</span>}</TraceLine>;
+          const output = result ? result.text || (imagePath ? undefined : t('无输出')) : call?.output || (hasError ? t('未收到工具结果') : undefined);
+          const line = <TraceLine status={hasError ? 'error' : !result ? 'running' : undefined}>
+            <Terminal aria-hidden="true" /><strong>{toolName}</strong>{summary && <code title={args}>{summary}</code>}
+            <span className={hasError ? 'chat-run-error' : 'chat-tool-status'}>{t(hasError ? '失败' : result ? '已完成' : '执行中')}</span>
+          </TraceLine>;
           let details: ReactNode;
           if (output !== undefined) {
             const tool = result?.tool || call?.tool;
@@ -132,15 +153,15 @@ export function RunContent({ run, conversationId, fallback, openHistory, onFileL
                 text: result.text, error: result.error === true }} fallback={fallback} />
               : fallback;
           }
-          return <div key={key}>{output === undefined && !imagePath ? line : <TraceCollapsible>
+          return <div key={key}><TraceCollapsible>
             <TraceCollapsibleTrigger>{line}</TraceCollapsibleTrigger>
             <TraceCollapsibleContent>
-              {details}
+              {details ?? (!imagePath && <p className="chat-muted">{t('等待工具输出…')}</p>)}
               {imagePath && run.providerId && <ToolImage path={imagePath} providerId={run.providerId} baseDir={baseDir} onFileLink={onFileLink} />}
             </TraceCollapsibleContent>
-          </TraceCollapsible>}</div>;
+          </TraceCollapsible></div>;
         })}
-      </Trace>}
+      </ToolGroup>}
       {block.output && run.runId && <div className="chat-model-output-footer chat-actions">
         <CopyReplyButton key={block.output.id} text={block.output.text} label="复制本次输出" />
         <InlineRenderer input={{ slot: 'chat.model-output-footer', conversationId, runId: run.runId,

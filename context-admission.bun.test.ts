@@ -8,7 +8,7 @@ import { Store } from './engine/channels';
 
 const mindTarget = { moduleId: 'mind-context-fixture', tool: 'context' };
 const fixtures: { store: Store; dir: string }[] = [];
-function fixture() {
+function fixture(write: (args: any) => unknown = () => ({ accepted: true })) {
   let finished = false;
   const dir = mkdtempSync(join(tmpdir(), 'chat-context-admission-'));
   const calls: { target: any; args: any; options: any }[] = [];
@@ -16,7 +16,7 @@ function fixture() {
     calls.push({ target, args: structuredClone(args), options: structuredClone(options) });
     if (target === 'agent.providers') return { items: [{ id: 'pi', available: true, hash: 'provider-hash', revision: 'v1', capabilities: { conversation: true } }] };
     if (target === 'agent.run') return { runId: 'r1', contextId: 'ctx', status: 'running' };
-    if (target === 'agent.write') return { accepted: true };
+    if (target === 'agent.write') return write(args);
     if (target === 'agent.read') return { run: { runId: 'r1', active: !finished, status: finished ? 'finished' : 'running' }, items: [], transcript: [], interactions: [], ended: finished, nextCursor: null };
     throw Error(`Unexpected call: ${JSON.stringify(target)}`);
   });
@@ -130,6 +130,27 @@ test('a supplement at the Agent length limit reaches the provider intact', async
   const text = '补'.repeat(20_000);
   await f.store.operate(f.id, 'full-length', 'message', { text });
   expect(f.calls.findLast(call => call.target === 'agent.write')?.args.input.text).toBe(text);
+});
+
+test('[CHAT-023] a new supplement reaches the same Provider Run while an earlier receipt is pending or unknown', async () => {
+  const started = Promise.withResolvers<void>();
+  const receipt = Promise.withResolvers<never>();
+  const f = fixture(args => {
+    if (args.input.text === 'first') { started.resolve(); return receipt.promise; }
+    return { accepted: true };
+  });
+  await f.store.operate(f.id, 'start', 'send', {});
+  const send = (key: string, text: string) => f.store.operate(f.id, key, 'message', { runId: 'r1', text });
+  const first = send('first', 'first');
+  try {
+    await started.promise;
+    await send('second', 'second');
+    expect(f.store.get(f.id).operations.find((op: any) => op.key === 'first').status).toBe('prepared');
+  } finally { receipt.reject(Error('receipt lost')); await first; }
+  await send('third', 'second');
+  expect(f.calls.filter(call => call.target === 'agent.write').map(call => [call.args.runId, call.args.input.text, call.options.key])).toEqual([
+    ['r1', 'first', 'first'], ['r1', 'second', 'second'], ['r1', 'second', 'third'],
+  ]);
 });
 
 test('concurrent sends reserve one Run and provider preflight preserves draft edits', async () => {

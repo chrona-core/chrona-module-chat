@@ -1,7 +1,9 @@
-export function receiptWithMembers<T>(receipt: T): T {
+export function receiptWithMembers<T extends { member: unknown }>(receipt: T): Omit<T, 'member'> & { members: T['member'][] };
+export function receiptWithMembers<T>(receipt: T): T;
+export function receiptWithMembers(receipt: unknown): unknown {
   if (!receipt || typeof receipt !== 'object' || !('member' in receipt) || 'members' in receipt) return receipt;
   const { member, ...fields } = receipt;
-  return { ...fields, members: [member] } as T;
+  return { ...fields, members: [member] };
 }
 
 function exactRunReceipt(event: any, runId: string) {

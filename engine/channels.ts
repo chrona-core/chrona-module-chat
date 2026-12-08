@@ -1,4 +1,4 @@
-import { RunReconciler } from './reconciler';
+import { RunReconciler, type TranscriptRecord } from './reconciler';
 import { digest, now, pending, stable, type ChannelImage, type ConversationOrigin } from './store';
 
 export class Store extends RunReconciler {

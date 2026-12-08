@@ -153,7 +153,7 @@
       "output": {"type": "object", "properties": {"json": {"type": "string"}}, "required": ["json"], "additionalProperties": false}
     },
     {"name": "browse-directories","agentTool": false,"description": "浏览所选执行节点上的目录","visibility": ["owner"],"readOnly": true,"idempotent": true,"parameters": {"type": "object","properties": {"providerId": {"type": "string"},"path": {"type": "string"},"includeHidden": {"type": "boolean"}},"required": ["providerId"]},"output": {"type": "object","properties": {"json": {"type": "string"}},"required": ["json"],"additionalProperties": false}},
-    {"name": "project","agentTool": false,"description": "管理 Chat 项目","visibility": ["owner"],"idempotent": true,"parameters": {"type": "object","properties": {"action": {"type": "string","enum": ["list","create","update","remove"]},"id": {"type": "string"},"providerId": {"type": "string"},"path": {"type": "string"},"name": {"type": "string"},"pinned": {"type": "boolean"},"archived": {"type": "boolean"},"conversationId": {"type": "string"},"archiveConversations": {"type": "boolean"},"confirmed": {"type": "boolean"},"defaults": {"type": "object","properties": {"providerId": {"type": "string"},"model": {"type": "string"},"thinking": {"anyOf": [{"type": "string"},{"type": "null"}]},"tools": {"type": "array","items": {"type": "string"}}},"required": [],"additionalProperties": false}},"required": ["action"]},"output": {"type": "object","properties": {"json": {"type": "string"}},"required": ["json"],"additionalProperties": false}},
+    {"name": "project","agentTool": false,"description": "管理 Chat 项目","visibility": ["owner"],"idempotent": true,"parameters": {"type": "object","properties": {"action": {"type": "string","enum": ["list","create","update","remove"]},"id": {"type": "string"},"providerId": {"type": "string"},"path": {"type": "string"},"name": {"type": "string"},"pinned": {"type": "boolean"},"archived": {"type": "boolean"},"allowDelegation": {"type": "boolean"},"conversationId": {"type": "string"},"archiveConversations": {"type": "boolean"},"confirmed": {"type": "boolean"},"defaults": {"type": "object","properties": {"providerId": {"type": "string"},"model": {"type": "string"},"thinking": {"anyOf": [{"type": "string"},{"type": "null"}]},"tools": {"type": "array","items": {"type": "string"}}},"required": [],"additionalProperties": false}},"required": ["action"]},"output": {"type": "object","properties": {"json": {"type": "string"}},"required": ["json"],"additionalProperties": false}},
     {
       "name": "create",
       "agentTool": false,
@@ -507,6 +507,9 @@
         "prompt": {"type": "string", "description": "任务指令，最多 200000 字符。"},
         "role": {"type": "string", "description": "角色或任务标题，最多 120 字符。"},
         "batchId": {"type": "string", "description": "同一组并行任务共用的标识，最多 128 字符。"},
+        "projectId": {"type": "string", "description": "选择用户允许委派的项目。"},
+        "directory": {"type": "string", "description": "获准项目内的绝对路径，省略时使用项目根目录。"},
+        "nodeId": {"type": "string", "description": "目标节点须与获准项目的节点一致。"},
         "providerId": {"type": "string"},
         "model": {"type": "string"},
         "tools": {"type": "array", "items": {"type": "string"}, "description": "希望传给子代理的模块工具名，最多 200 项。内核按父任务实际绑定取交集，省略时为空。"},

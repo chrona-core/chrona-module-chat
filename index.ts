@@ -1,7 +1,9 @@
+/// <reference types="bun" />
 import { on, onDisconnect, chrona, ModelError } from 'chrona';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Store } from './engine/channels';
+import { digest, type ChannelImage } from './engine/store';
 import { replyReadState } from './engine/conversation-list';
 import { receiptWithMembers, submittedReceipts } from './delivery';
 import { readMindUpdates } from './mind-updates';
@@ -14,7 +16,7 @@ import { observeConversations } from './conversation-observer';
 type ToolArgs = { id: string; requestKey: string; requestId: string; emptyTools?: boolean; observe?: boolean; cached?: boolean; patch: string;
  key: string; kind: string; input: string; confirmed: boolean; revision: number; attachmentId: string; ref: string; pursuitId?: string; type: string; receiptId?: string; runId: string; cursor?: string;
  projectId?: string; conversationId?: string; messageId?: string; replyId: string; channelModuleId?: string; admission?: string; providerId?: string; workspace?: { path: string }; path?: string; includeHidden?: boolean;
- action?: string; values?: Record<string, unknown>; name?: string; archiveConversations?: boolean; pinned?: boolean; archived?: boolean; defaults?: Project['defaults'];
+ action?: string; values?: Record<string, unknown>; name?: string; archiveConversations?: boolean; pinned?: boolean; archived?: boolean; allowDelegation?: boolean; defaults?: Project['defaults'];
  text: string; userReply?: boolean; quote?: string; images?: {name: string; mime: string; base64: string}[] };
 const store=new Store(chrona.paths.data,chrona.paths.content,chrona.call);
 store.version=chrona.self.hash;
@@ -22,7 +24,7 @@ store.moduleId=chrona.self.moduleId;
 async function deliveries(c:Conversation){
  const receipts=submittedReceipts(c) as Delivery[];
  for(const d of receipts){try{
-  d.receipt=receiptWithMembers(await chrona.call<NonNullable<Delivery['receipt']>>('modules.receipt',{receiptId:d.receiptId}));const r=d.receipt;
+  d.receipt=receiptWithMembers(await chrona.call('modules.receipt',{receiptId:d.receiptId}));const r=d.receipt;
   d.requestKey=r.requestKey;d.approvalId=r.approvalId;d.state=({submitted:'候选已提交',pending_approval:'待批准',approved:'候选已批准',rejected:'候选已拒绝'} as Record<string,string>)[r.state]??'未知';
   const installed=await chrona.call('modules.list',{detail:true,limit:100}) as ModuleDirectory;
   d.members=[];for(const member of r.members){const m=installed.items.find(m=>m.id===member.moduleId);const activated=m?.activeHash===member.hash&&m.health?.activation?.hash===member.hash&&m.health.activation.status==='verified';d.members.push({...member,implementationCheck:member.status,activation:activated?'已安装激活':'未知或尚未激活',health:m?.health??null,pageIdentity:'未知：公开 web.pages 只返回调用应用自己的页面，未提供其他应用的版本绑定页面查询',browserAcceptance:'未知，需要独立浏览器证据'});
@@ -94,7 +96,8 @@ on('tool',async event=>{
      if (a.name !== undefined && (!a.name.trim() || a.name.length > 120)) throw new ModelError('invalid', '项目名称须为 1 至 120 字符');
      result = store.updateProject(a.id, { ...(a.name !== undefined ? { name: a.name.trim() } : {}),
       ...(a.pinned !== undefined ? { pinned: a.pinned } : {}), ...(a.archived !== undefined ? { archived: a.archived } : {}),
-      ...(a.defaults !== undefined ? { defaults: a.defaults } : {}) });
+      ...(a.defaults !== undefined ? { defaults: a.defaults } : {}),
+      ...(a.allowDelegation !== undefined ? { allowDelegation: a.allowDelegation } : {}) });
     } else if (a.action === 'remove' && a.confirmed) result = store.removeProject(a.id, a.archiveConversations);
     else throw new ModelError('invalid', '项目操作无效或尚未确认');
     break;
@@ -150,7 +153,7 @@ on('tool',async event=>{
     }
     const origin = { moduleId: caller.moduleId, name: caller.module };
     if (event.id === 'channel-open') {
-     const key = `channel:${new Bun.CryptoHasher('sha256').update(JSON.stringify([caller.moduleId, a.requestKey])).digest('hex')}`;
+     const key = `channel:${digest(JSON.stringify([caller.moduleId, a.requestKey]))}`;
      const previous = store.created(key);
      if (previous) { result = { id: previous.id }; break; }
      const [provider, policy] = await Promise.all([newConversationProvider(), channelConversationToolPolicy()]);
@@ -218,7 +221,13 @@ on('tool',async event=>{
    case 'read':{
     const conversation=a.cached===true ? {...store.get(a.id)} as Conversation : await store.reconcile(a.id,a.observe!==true) as Conversation,admission=store.observations.admission(a.id);
     const latest=live.get(a.id);
-    if(conversation.active && latest && latest.runId===conversation.active.runId && latest.reply && !conversation.active.ended) conversation.active={...conversation.active,liveReply:latest.reply};
+    if (a.cached === true && conversation.active && latest && latest.runId === conversation.active.runId && !conversation.active.ended) {
+     const outputs = new Map(latest.transcript?.flatMap(item => item.kind === 'tool' && item.callId && item.output ? [[item.callId, item.output] as const] : []));
+     conversation.active = { ...conversation.active, liveReply: latest.reply, transcript: conversation.active.transcript?.map(item => {
+      const output = item.kind === 'tool' && item.callId ? outputs.get(item.callId) : undefined;
+      return output ? { ...item, output } : item;
+     }) };
+    }
     const source=store.observations.scopeTool();
     const updates=admission?await readMindUpdates((target,args)=>chrona.call(target,args),chrona.dependencies.mind,a.id,
      {epoch:source.epoch,scopeRevision:source.revision}):[];
@@ -258,7 +267,7 @@ on('tool',async event=>{
     break;
    }
    case 'delete':result=store.delete(a.id,a.confirmed);break;
-   case 'upload':result=store.upload(a.id,a);break;
+   case 'upload':result=store.upload(a.id,a as ToolArgs & ChannelImage);break;
    case 'detach':result=store.detach(a.id,a.attachmentId);break;
    case 'attachment-content': {
     const ref = /^chat\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|[0-9a-f]{64})$/.exec(a.ref);

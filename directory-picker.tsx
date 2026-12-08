@@ -125,7 +125,7 @@ export function DirectoryPicker({ api, catalog, projectOnly, choose }: {
 
 export function ProjectSettings({ project, catalog, busy, save }: {
   project: Project; catalog: Catalog; busy: boolean;
-  save(name: string, defaults: NonNullable<Project['defaults']>): void;
+  save(name: string, defaults: NonNullable<Project['defaults']>, allowDelegation: boolean): void;
 }) {
   const t = useTranslation();
   const checkboxId = useId();
@@ -141,8 +141,9 @@ export function ProjectSettings({ project, catalog, busy, save }: {
   const filteredTools = catalog.tools.filter(tool => tool.available !== false && `${tool.module} ${tool.name} ${tool.label ?? ''}`.toLowerCase().includes(toolSearch.trim().toLowerCase()));
   return <form className="chat-stack" onSubmit={event => {
     event.preventDefault();
-    const name = String(new FormData(event.currentTarget).get('name')).trim();
-    if (name) save(name, { ...(providerId ? { providerId } : {}), ...(model ? { model } : {}), ...(thinking ? { thinking } : {}), ...(!inherit ? { tools } : {}) });
+    const fields = new FormData(event.currentTarget);
+    const name = String(fields.get('name')).trim();
+    if (name) save(name, { ...(providerId ? { providerId } : {}), ...(model ? { model } : {}), ...(thinking ? { thinking } : {}), ...(!inherit ? { tools } : {}) }, fields.has('allowDelegation'));
   }}>
     <Input name="name" label={t('项目名称')} maxLength={120} defaultValue={project.name} required />
     <Select label={t('默认提供方')} value={providerId} options={[{ value: '', label: t('提供方默认') }, ...providers.map(item => ({ value: item.id, label: item.name }))]}
@@ -166,6 +167,10 @@ export function ProjectSettings({ project, catalog, busy, save }: {
         })}
       </div>
     </div>}
+    <label className="chat-check">
+      <input name="allowDelegation" type="checkbox" defaultChecked={project.allowDelegation === true} />
+      {t('允许子代理在此项目目录内运行')}
+    </label>
     <Button type="submit" variant="primary" loading={busy}>{t('保存')}</Button>
   </form>;
 }

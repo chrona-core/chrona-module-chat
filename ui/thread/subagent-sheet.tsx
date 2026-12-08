@@ -1,4 +1,4 @@
-import { Badge, Button, CodeBlock, DecisionCard, Tabs } from '@chrona/web-ui';
+import { Badge, Button, CodeBlock, DecisionCard, Markdown, Tabs } from '@chrona/web-ui';
 import { useTranslation } from '../../locale';
 import type { SubagentProjection } from '../../view-types';
 import { statusLabels, subagentElapsed } from './subagent-card';
@@ -47,7 +47,7 @@ export function SubagentSheet({ items, selected, choose, open, stop, stopping }:
         </TraceCollapsible> : line}</div>;
       })}
     </Trace></section>}
-    {selected.summary && <section><h4>{t('结果摘要')}</h4><p>{selected.summary}</p></section>}
+    {selected.summary && <section><h4>{t(canStop || status === 'running' || status === 'queued' || status === 'waiting' ? '当前进度' : '结果摘要')}</h4><Markdown content={selected.summary} /></section>}
     {selected.error && <p className="chat-run-error">{selected.error}</p>}
   </div>;
 }

@@ -423,6 +423,23 @@ test('live text grows in the read response and leaves only the completed record 
 });
 
 
+test('[CHAT-028] live tool text stays out of storage even when its call leaves the transcript tail', async () => {
+  await fixture(async ({ store, id, reads }) => {
+    const call = { id: 'older-call', kind: 'tool', tool: 'bash', callId: 'older', args: '{}' };
+    for (const output of ['first', 'first\nsecond']) {
+      reads.push(async () => ({ ...readResult(), transcript: [{ ...call, output }] }));
+      expect((await store.reconcile(id, false)).active.transcript).toContainEqual({ ...call, output });
+      expect(store.get(id).active.transcript).toContainEqual(call);
+      expect(store.get(id).active.transcript).not.toContainEqual({ ...call, output });
+    }
+    reads.push(async () => ({ ...readResult('r1', true), transcript: [{ id: 'final', kind: 'text', text: 'Finished' }] }));
+    const final = await store.reconcile(id, false);
+    expect(final.active).toBeNull();
+    expect(final.messages.at(-1).run.transcript).toContainEqual(call);
+    expect(final.messages.at(-1).run.transcript.find((item: { id: string }) => item.id === call.id)).not.toHaveProperty('output');
+  });
+});
+
 test('an interrupted run retains its failure and available transcript on subsequent reads', async () => {
   await fixture(async ({ store, id, reads }) => {
     const transcript = [{ id: 'partial-reply', kind: 'text', at: '1', text: '中断前的回复' }];
