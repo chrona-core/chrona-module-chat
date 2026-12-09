@@ -3,14 +3,15 @@ import { on, onDisconnect, chrona, ModelError } from 'chrona';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Store } from './engine/channels';
-import { digest, type ChannelImage } from './engine/store';
+import { digest, stable, type ChannelImage } from './engine/store';
+import { attachRunUserInputs, committedTranscript } from './engine/reconciler';
 import { replyReadState } from './engine/conversation-list';
 import { receiptWithMembers, submittedReceipts } from './delivery';
 import { createMindUpdatesReader } from './mind-updates';
 import { discoverTools, defaultTools } from './tool-selection';
 import { bindDirectory, browseDirectories, inspectEnvironment, sameHost, supports } from './projects';
 import { attachDelegations, DELEGATION_REQUEST_PREFIX, projectDelegation, type DelegationInput } from './engine/delegations';
-import type { Conversation, Delivery, ModuleDirectory, Project, Run, TranscriptItem } from './view-types';
+import type { ChatMessage, Conversation, Delivery, ModuleDirectory, Project, Run, TranscriptItem } from './view-types';
 import { catalog, channelConversationToolPolicy, chatSettings, getProvider, newConversationProvider, providers } from './provider-catalog';
 import { observeConversations } from './conversation-observer';
 type ToolArgs = { id: string; requestKey: string; requestId: string; emptyTools?: boolean; observe?: boolean; cached?: boolean; patch: string;
@@ -45,12 +46,23 @@ function publishLater(id: string, invalidate = false) {
 store.onCompletedReply = id => publishLater(id, true);
 store.onDelegationChanged = id => publishLater(id, true);
 onDisconnect(close);
-function delegationView(conversation: Conversation) {
+function conversationView(conversation: Conversation) {
  const children = store.delegatedChildren(conversation.id);
+ const messagesById = new Map(conversation.messages.map(message => [message.id, message]));
+ const refused = new Set(conversation.operations.filter(operation => operation.kind === 'message' &&
+  (operation.status === 'failed' || operation.status === 'rejected')).map(operation => operation.key));
+ const supplements = new Map<string, ChatMessage[]>();
+ for (const message of conversation.messages) {
+  if (!message.runId || message.role !== 'user' || refused.has(message.id)) continue;
+  const inputs = supplements.get(message.runId) ?? [];
+  inputs.push(message);
+  supplements.set(message.runId, inputs);
+ }
  const decorate = (run: Run) => {
   const related = children.filter(child => child.delegation.parentRunId === run.runId);
   if (!run.transcript && !related.length) return run;
-  return { ...run, transcript: attachDelegations(run.transcript ?? [], related, id => live.get(id)?.reply) };
+  const view = attachRunUserInputs(run, run.key ? messagesById.get(run.key) : undefined, run.runId ? supplements.get(run.runId) ?? [] : []);
+  return { ...view, transcript: attachDelegations(view.transcript ?? [], related, id => live.get(id)?.reply) };
  };
  return { ...conversation, active: conversation.active && decorate(conversation.active),
   messages: conversation.messages.map(message => message.run ? { ...message, run: decorate(message.run) } : message) };
@@ -222,18 +234,15 @@ on('tool',async event=>{
    case 'read':{
     const conversation=a.cached===true ? {...store.get(a.id)} as Conversation : await store.reconcile(a.id,a.observe!==true) as Conversation,admission=store.observations.admission(a.id);
     const latest=live.get(a.id);
-    if (a.cached === true && conversation.active && latest && latest.runId === conversation.active.runId && !conversation.active.ended) {
-     const outputs = new Map(latest.transcript?.flatMap(item => item.kind === 'tool' && item.callId && item.output ? [[item.callId, item.output] as const] : []));
-     conversation.active = { ...conversation.active, liveReply: latest.reply, transcript: conversation.active.transcript?.map(item => {
-      const output = item.kind === 'tool' && item.callId ? outputs.get(item.callId) : undefined;
-      return output ? { ...item, output } : item;
-     }) };
+    if (a.cached === true && conversation.active && latest?.transcript && latest.runId === conversation.active.runId && !conversation.active.ended &&
+     stable(committedTranscript(latest.transcript)) === stable(conversation.active.transcript ?? [])) {
+     conversation.active = { ...conversation.active, liveReply: latest.reply, transcript: latest.transcript };
     }
     const source=store.observations.scopeTool();
     const updates=admission?await readMindUpdates(chrona.dependencies.mind,a.id,
      {epoch:source.epoch,scopeRevision:source.revision}):[];
     const current=store.observations.scopeTool();
-    result={...delegationView(conversation),...replyReadState(conversation),mindUpdates:admission&&current.epoch===source.epoch&&current.revision===source.revision?updates:[]};break;
+    result={...conversationView(conversation),...replyReadState(conversation),mindUpdates:admission&&current.epoch===source.epoch&&current.revision===source.revision?updates:[]};break;
    }
    case 'transcript-page': {
     const c = store.get(a.id) as Conversation;
@@ -277,7 +286,7 @@ on('tool',async event=>{
    }
    case 'execute': {
     if (event.call?.executionRunId) throw new ModelError('forbidden', '会话执行控制需要用户操作');
-    result=await store.operate(a.id,a.key,a.kind,typeof a.input === 'string' ? JSON.parse(a.input) : a.input);
+    result=conversationView(await store.operate(a.id,a.key,a.kind,typeof a.input === 'string' ? JSON.parse(a.input) : a.input));
     break;
    }
    case 'observations':result=store.observations.observations(a);break;

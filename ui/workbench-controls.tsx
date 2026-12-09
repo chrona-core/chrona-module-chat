@@ -1,5 +1,6 @@
 import { Button, DropdownMenu, Tooltip } from '@chrona/web-ui';
 import { MoreHorizontal } from 'lucide-react';
+import type { ReactNode } from 'react';
 import type { useTranslation } from '../locale';
 import type { ProjectBinding } from '../view-types';
 
@@ -16,11 +17,11 @@ export function WorkspacePath({ label, container }: { label: string; container: 
     </Tooltip.Positioner></Tooltip.Portal>
   </Tooltip.Root>;
 }
-export function menu(label: string, actions: [string, () => void, boolean?][], visibleLabel = false) {
-    return <DropdownMenu.Root><DropdownMenu.Trigger render={<Button variant="ghost" size="sm" aria-label={label} />}>
-      {visibleLabel ? label : <MoreHorizontal aria-hidden="true" />}
+export function menu(label: string, actions: [string, () => void, boolean?][], icon?: ReactNode) {
+    return <DropdownMenu.Root><DropdownMenu.Trigger render={<Button variant="ghost" size="sm" aria-label={label} title={label} />}>
+      {icon ?? <MoreHorizontal aria-hidden="true" />}
     </DropdownMenu.Trigger>
-      <DropdownMenu.Portal><DropdownMenu.Positioner className="ui-menu-position" sideOffset={6}><DropdownMenu.Popup className="shell-menu">
+      <DropdownMenu.Portal><DropdownMenu.Positioner className="ui-menu-position" side={icon ? 'top' : 'bottom'} sideOffset={6}><DropdownMenu.Popup className="shell-menu">
         {actions.map(([text, run, disabled]) => <DropdownMenu.Item key={text} disabled={disabled} onClick={run}>{text}</DropdownMenu.Item>)}
       </DropdownMenu.Popup></DropdownMenu.Positioner></DropdownMenu.Portal>
     </DropdownMenu.Root>;

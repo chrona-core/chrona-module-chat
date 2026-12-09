@@ -3,7 +3,7 @@ import { Button, CodeBlock, InlineRenderer, Markdown, type MarkdownTableInput } 
 import { Terminal } from 'lucide-react';
 import { readImagePath } from '../../file-links';
 import { useTranslation } from '../../locale';
-import type { Run, SubagentProjection, TranscriptItem } from '../../view-types';
+import type { Run, SubagentProjection, TranscriptItem, TranscriptUser } from '../../view-types';
 import { CopyReplyButton } from './message-footer';
 import { runTranscriptBlocks } from './run-transcript';
 import { readToolBatch } from './tool-batch';
@@ -11,14 +11,16 @@ import { readToolBatch } from './tool-batch';
 import { SubagentCard } from './subagent-card';
 import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceLine } from './trace';
 
-function summarizeToolArgs(raw?: string) {
-  if (!raw) return '';
-  let args: unknown;
-  try { args = JSON.parse(raw); }
+function parseToolArgs(raw?: string): unknown {
+  if (!raw) return undefined;
+  try { return JSON.parse(raw); }
   catch (error) {
     if (!(error instanceof SyntaxError)) throw error;
-    return /^[\s]*[\[{]/.test(raw) ? '' : raw;
+    return /^\s*[\[{]/.test(raw) ? undefined : raw;
   }
+}
+
+function summarizeToolArgs(args: unknown) {
   if (typeof args === 'string') return args;
   if (!args || typeof args !== 'object' || Array.isArray(args)) return '';
   const fields = Object.entries(args);
@@ -29,6 +31,20 @@ function summarizeToolArgs(raw?: string) {
   return fields.flatMap(([key, value]) =>
     typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean' ? [`${key}=${value}`] : [],
   ).slice(0, 3).join(' · ');
+}
+
+function editChanges(args: unknown) {
+  if (!args || typeof args !== 'object') return undefined;
+  const edits = 'edits' in args && Array.isArray(args.edits) ? args.edits : [args];
+  const blocks: string[] = [];
+  for (const edit of edits) {
+    if (!edit || typeof edit !== 'object' || typeof edit.oldText !== 'string' || typeof edit.newText !== 'string') return undefined;
+    if (edit.oldText === edit.newText) continue;
+    const before = edit.oldText === '' ? [] : edit.oldText.split('\n').map((line: string) => `- ${line}`);
+    const after = edit.newText === '' ? [] : edit.newText.split('\n').map((line: string) => `+ ${line}`);
+    blocks.push([...before, ...after].join('\n'));
+  }
+  return blocks.join('\n\n');
 }
 
 export function renderInlineCode(language: string, source: string, fallback: ReactNode) {
@@ -111,13 +127,23 @@ export function ToolImage({ path, providerId, baseDir, onFileLink }: {
     onClick={() => onFileLink(`file://${href.startsWith('/') ? '' : '/'}${href}`, providerId)}>{thumbnail}</Button>;
 }
 
-export function RunContent({ run, conversationId, fallback, openHistory, onFileLink, baseDir, unread, onInspectSubagent, openConversation }: {
+function Reasoning({ text, running }: { text: string; running: boolean }) {
+  const t = useTranslation();
+  return <Trace><TraceCollapsible>
+    <TraceCollapsibleTrigger><TraceLine status={running ? 'running' : undefined}>{t(running ? '正在思考…' : '思考过程')}</TraceLine></TraceCollapsibleTrigger>
+    <TraceCollapsibleContent><p className="chat-user-text chat-reasoning">{text}</p></TraceCollapsibleContent>
+  </TraceCollapsible></Trace>;
+}
+
+export function RunContent({ run, conversationId, fallback, openHistory, onFileLink, baseDir, unread, onInspectSubagent, openConversation, renderUser }: {
   run: Run; conversationId?: string; fallback?: string; openHistory(runId: string): void; onFileLink?: FileLinkClick; baseDir?: string; unread?: boolean;
   onInspectSubagent?(items: SubagentProjection[], selectedId: string, runId?: string): void;
   openConversation?(id: string): void;
+  renderUser?(item: TranscriptUser): ReactNode;
 }) {
   const t = useTranslation();
-  const blocks = runTranscriptBlocks((run.transcript ?? []).filter(part => part.kind !== 'text' || !part.partial));
+  const blocks = runTranscriptBlocks(run.transcript ?? []);
+  const hasLiveText = blocks.some(block => block.kind === 'text' && block.partial);
   const markdown = {
     renderTable: renderInlineTable,
     onLinkClick: onFileLink ? (href: string) => onFileLink(href, run.providerId) : undefined,
@@ -128,14 +154,16 @@ export function RunContent({ run, conversationId, fallback, openHistory, onFileL
   </div>;
   return <>
     {blocks.map((block, index) => <Fragment key={index}>
-      {block.kind === 'text' ? renderText(block.text) : block.kind === 'subagents' ? <SubagentCard items={block.items}
+      {block.kind === 'text' ? renderText(block.text) : block.kind === 'thinking' ? <Reasoning text={block.text} running={!!block.partial} />
+        : block.kind === 'user' ? renderUser?.(block.item) : block.kind === 'subagents' ? <SubagentCard items={block.items}
         inspect={onInspectSubagent && (id => onInspectSubagent(block.items, id, run.runId))} openConversation={openConversation} /> : <ToolGroup total={block.steps.length}
         complete={block.steps.filter(step => step.result && !step.result.error).length}
         failed={block.steps.filter(step => step.result?.error || (!step.result && run.ended)).length}>
         {block.steps.map(({call, result}, i) => {
           const key = call?.callId ?? result?.callId ?? i;
           const toolName = call?.tool || result?.tool || t('工具执行');
-          const args = summarizeToolArgs(call?.args);
+          const parsed = parseToolArgs(call?.args);
+          const args = summarizeToolArgs(parsed);
           const summary = args.replace(/\s+/g, ' ').trim();
           const hasError = result?.error || (!result && run.ended);
           const imagePath = run.providerId && (result || run.ended) && !result?.error ? readImagePath(call?.tool, call?.args) : undefined;
@@ -148,10 +176,12 @@ export function RunContent({ run, conversationId, fallback, openHistory, onFileL
           if (output !== undefined) {
             const tool = result?.tool || call?.tool;
             const fallback = result && tool === 'tool_batch' ? <ToolBatchOutput result={result} raw={output} /> : <CodeBlock code={output} />;
+            const changes = tool === 'edit' && result && !result.error ? editChanges(parsed) : undefined;
             details = tool && typeof result?.text === 'string'
               ? <InlineRenderer input={{ slot: 'chat.tool-result', tool, callId: result.callId ?? call?.callId,
                 text: result.text, error: result.error === true }} fallback={fallback} />
               : fallback;
+            if (changes) details = <>{details}<CodeBlock code={changes} /></>;
           }
           return <div key={key}><TraceCollapsible>
             <TraceCollapsibleTrigger>{line}</TraceCollapsibleTrigger>
@@ -168,7 +198,7 @@ export function RunContent({ run, conversationId, fallback, openHistory, onFileL
           outputId: block.output.id, text: block.output.text }} />
       </div>}
     </Fragment>)}
-    {run.liveReply && <Markdown content={run.liveReply} {...markdown} />}
+    {run.liveReply && !hasLiveText && renderText(run.liveReply)}
     {!blocks.some(b => b.kind === 'text') && fallback && renderText(fallback)}
     {run.executionError && <p className="chat-run-error">{run.executionError === '执行已中断' ? t('执行已中断') :
       run.executionError === '执行未完成' ? t('执行未完成') : run.executionError}</p>}

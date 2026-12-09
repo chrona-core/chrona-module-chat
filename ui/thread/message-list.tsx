@@ -1,20 +1,20 @@
 import { useEffect, useRef, type ComponentProps, type ReactNode } from 'react';
 import { useTranslation } from '../../locale';
 import { Button, ConversationKit, DecisionCard, InlineRenderer, Input, Markdown, Textarea } from '@chrona/web-ui';
-import type { Attachment, Conversation, Run } from '../../view-types';
+import type { Attachment, ChatMessage, Conversation, Run } from '../../view-types';
 
 import { latestUsage } from '../../controller/provider-telemetry';
 import { CopyReplyButton, MessageFooter } from './message-footer';
 import { renderInlineCode, renderInlineTable, RunContent, type FileLinkClick } from './tool-trace';
+import { runTranscriptBlocks, runUserMessages } from './run-transcript';
 
 const { MessageScroller, MessageItem, UserBubble } = ConversationKit;
 function runPlainText(run?: Run, fallback?: string) {
   if (!run) return fallback ?? '';
-  const transcriptText = (run.transcript ?? [])
-    .filter((item): item is { kind: 'text'; text: string } => item.kind === 'text')
-    .map(item => item.text)
-    .join('');
-  return (transcriptText + (run.liveReply ?? '')) || fallback || '';
+  const blocks = runTranscriptBlocks(run.transcript ?? []);
+  const text = blocks.flatMap(item => item.kind === 'text' ? [item.text] : []);
+  if (run.liveReply && !blocks.some(item => item.kind === 'text' && item.partial)) text.push(run.liveReply);
+  return text.join('\n\n') || fallback || '';
 }
 
 function Question({ item, disabled, answer }: { item: NonNullable<Run['interactions']>[number]; disabled: boolean; answer(input: unknown): void }) {
@@ -40,9 +40,8 @@ function Question({ item, disabled, answer }: { item: NonNullable<Run['interacti
   </DecisionCard>;
 }
 
-type Message = Conversation['messages'][number];
-export function Thread({ conversation, previews, contentUrl, showImage, answer, answering, openHistory, receipt, onFileLink, markRead, onInspectSubagent, openConversation }: {
-  conversation?: Conversation; previews: Message[]; contentUrl(file: Attachment): string; showImage(file: Attachment): void;
+export function Thread({ conversation, messages, contentUrl, showImage, answer, answering, openHistory, receipt, onFileLink, markRead, onInspectSubagent, openConversation }: {
+  conversation?: Conversation; messages: ChatMessage[]; contentUrl(file: Attachment): string; showImage(file: Attachment): void;
   answer(id: string, value: unknown): void; answering(id: string): boolean; openHistory(runId: string): void;
   receipt(id: string): ReactNode;
   onFileLink?: FileLinkClick;
@@ -84,29 +83,43 @@ export function Thread({ conversation, previews, contentUrl, showImage, answer, 
     };
   }, [id, unreadReplyId, markRead]);
   const active = conversation?.active;
-  const recorded = conversation?.messages ?? [];
-  const messages = [...recorded, ...previews.filter(preview => !recorded.some(message => message.id === preview.id))];
+  const renderUser = (message: ChatMessage, at = message.at) => <UserBubble key={message.id} author={t('你')} time={at}>
+    {message.text && <p className="chat-user-text">{message.text}</p>}
+    {message.attachments?.map(file => <Button key={file.id} variant="outline" size="sm" className="chat-thumbnail" onClick={() => showImage(file)}><img src={contentUrl(file)} alt="" />{file.name}</Button>)}
+    {receipt(message.id)}
+  </UserBubble>;
+  const activeInputs = active && runUserMessages(active, messages);
   return <MessageScroller label={t('消息记录')} follow><div ref={thread} className="chat-column chat-thread">
-    {messages.map(message => {
-      const Body = message.role === 'user' ? UserBubble : MessageItem;
-      const copyable = message.role !== 'user' ? runPlainText(message.run, message.text) : '';
+    {messages.filter(message => message.role !== 'user' || !message.runId).map(message => {
+      if (message.role === 'user') return renderUser(message);
+      const inputs = message.run && runUserMessages(message.run, messages);
+      const copyable = runPlainText(message.run, message.text);
       const unread = message.role === 'assistant' && message.id === unreadReplyId;
       const plain = !message.run && message.role !== 'user' && <div data-chat-unread-output={unread ? '' : undefined}>
         <Markdown content={message.text} renderCode={renderInlineCode} renderTable={renderInlineTable} onLinkClick={onFileLink ? href => onFileLink(href) : undefined} />
       </div>;
-      return <Body key={message.id} author={t(message.role === 'user' ? '你' : '助手')} time={message.at} actions={copyable ? <CopyReplyButton text={copyable} /> : undefined}>
-        {message.role === 'user' ? <p className="chat-user-text">{message.text}</p> : message.run ? <RunContent run={message.run} conversationId={id} fallback={message.text} openHistory={openHistory} onFileLink={onFileLink} baseDir={conversation?.workspace?.path} unread={unread} onInspectSubagent={onInspectSubagent} openConversation={openConversation} /> : plain}
+      return <MessageItem key={message.id} author={t('助手')} time={message.at} actions={copyable ? <CopyReplyButton text={copyable} /> : undefined}>
+        {message.run ? <RunContent run={message.run} conversationId={id} fallback={message.text} openHistory={openHistory} onFileLink={onFileLink} baseDir={conversation?.workspace?.path} unread={unread} onInspectSubagent={onInspectSubagent} openConversation={openConversation}
+          renderUser={item => {
+            const input = inputs?.confirmed.get(item);
+            return input && <div className="chat-run-user">{renderUser(input, item.at || input.at)}</div>;
+          }} /> : plain}
         {message.run?.interactions?.filter(item => item.source === 'tool-confirmation' && item.status !== 'pending').map(item => <Question key={item.id} item={item} disabled answer={answer.bind(null, item.id)} />)}
         {message.attachments?.map(file => <Button key={file.id} variant="outline" size="sm" className="chat-thumbnail" onClick={() => showImage(file)}><img src={contentUrl(file)} alt="" />{file.name}</Button>)}
+        {inputs?.unconfirmed.map(input => <div key={input.id} className="chat-receipt"><strong>{t('未确认插入')}</strong> <span className="chat-user-text">{input.text}</span>{receipt(input.id)}</div>)}
         <MessageFooter usage={latestUsage(message.run)} />
         {receipt(message.id)}
         {message.run?.ended && message.run.runId && <div className="chat-turn-footer chat-actions">
           <InlineRenderer input={{ slot: 'chat.turn-footer', conversationId: conversation?.id, runId: message.run.runId }} />
         </div>}
-      </Body>;
+      </MessageItem>;
     })}
-    {active && <MessageItem author={t('助手')} actions={<CopyReplyButton text={runPlainText(active)} />}><RunContent run={active} conversationId={conversation?.id} openHistory={openHistory} onFileLink={onFileLink} baseDir={conversation?.workspace?.path} onInspectSubagent={onInspectSubagent} openConversation={openConversation} />
-      {!active.transcript?.length && !active.liveReply && !active.error && <p role="status">{t('正在准备回复…')}</p>}
+    {active && <MessageItem author={t('助手')} actions={<CopyReplyButton text={runPlainText(active)} />}><RunContent run={active} conversationId={conversation?.id} openHistory={openHistory} onFileLink={onFileLink} baseDir={conversation?.workspace?.path} onInspectSubagent={onInspectSubagent} openConversation={openConversation}
+      renderUser={item => {
+        const input = activeInputs?.confirmed.get(item);
+        return input && <div className="chat-run-user">{renderUser(input, item.at || input.at)}</div>;
+      }} />
+      {!active.transcript?.some(item => item.kind !== 'user' || item.inputId) && !active.liveReply && !active.error && <p role="status">{t('正在准备回复…')}</p>}
       {active.interactions?.filter(item => item.status === 'pending' || item.source === 'tool-confirmation').map(item => <Question key={item.id} item={item} disabled={answering(item.id)} answer={value => answer(item.id, value)} />)}
     </MessageItem>}
     {conversation?.mindUpdates?.map((item, index) => <div className="chat-mind-update" key={index} role="status"><strong>{item.goal}</strong><p>{item.nextStep || item.waitReason || item.status}</p></div>)}

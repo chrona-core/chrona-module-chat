@@ -109,7 +109,7 @@ export class ConversationStore {
       execution: runId || active ? { runId: runId ?? null, state: run?.accessBlocked ? 'unknown' : run?.observedStatus ?? run?.status ?? null,
         terminalConfirmed: !!reply && !active, stopConfirmed: run?.stopConfirmed === true } : null,
       replyGenerated: op.kind === 'send' && !!reply && (typeof reply.text === 'string' && !!reply.text.trim() ||
-        !!run?.transcript?.some((entry: TranscriptRecord) => entry.kind === 'text' && typeof entry.text === 'string' && entry.text.trim())) };
+        !!run?.transcript?.some((entry: TranscriptRecord) => entry.kind === 'text' && entry.thinking !== true && typeof entry.text === 'string' && entry.text.trim())) };
   }
   private *conversationRows() {
     const parentsWaiting = new Set(this.db.query<{ id: string }, []>(`SELECT DISTINCT json_extract(value,'$.delegation.parentConversationId') AS id

@@ -3,16 +3,14 @@ import { readImagePath } from './file-links';
 import { useTranslation } from './locale';
 import { ToolImage, type FileLinkClick } from './ui/thread/tool-trace';
 import { Alert, Badge, Button, Card, Checkbox, Collapsible, EmptyState } from '@chrona/web-ui';
-import type { Conversation, ObservationScope } from './view-types';
+import type { Conversation, ObservationScope, TranscriptItem } from './view-types';
 
 export type Api = <T = Conversation>(tool: string, args?: Record<string, unknown>) => Promise<T>;
 type Action = (fn: () => Promise<void>) => Promise<void>;
 const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
 
-type HistoryItem = { id?: string; at: string } & (
-  { kind: 'text' | 'result'; text: string; tool?: string } | { kind: 'tool'; tool: string; args: string }
-);
-type HistoryPage = { status: 'available'; items: HistoryItem[]; nextCursor: string | null; gaps: string[] }
+type HistoryItem = Exclude<TranscriptItem, { kind: 'user' }>;
+type HistoryPage = { status: 'available'; items: TranscriptItem[]; nextCursor: string | null; gaps: string[] }
   | { status: 'expired' | 'unsupported' };
 
 export function TranscriptHistory({ api, id, runId, providerId, baseDir, onFileLink }: {
@@ -35,7 +33,7 @@ export function TranscriptHistory({ api, id, runId, providerId, baseDir, onFileL
         const merged = request.cursor ? [...previous] : [];
         const seen = new Set(merged.map(item => item.id));
         for (const item of page.items) {
-          if (item.id && seen.has(item.id)) continue;
+          if (item.kind === 'user' || item.id && seen.has(item.id)) continue;
           seen.add(item.id);
           merged.push(item);
         }
@@ -56,7 +54,8 @@ export function TranscriptHistory({ api, id, runId, providerId, baseDir, onFileL
   return <div className="chat-stack">
     {!!items.length && <ol className="chat-history" aria-label={t('会话执行记录')}>
       {items.map((item, index) => <li key={item.id ?? index} className="chat-history-item">
-        {item.tool && <strong className="chat-user-text">{item.tool}</strong>}
+        {(item.kind === 'tool' || item.kind === 'result') && item.tool && <strong className="chat-user-text">{item.tool}</strong>}
+        {item.kind === 'text' && item.thinking && <strong className="chat-user-text">{t('思考过程')}</strong>}
         <p className="chat-user-text">{item.kind === 'tool' ? item.args : item.text}</p>
         {item.kind === 'tool' && providerId && (() => {
           const path = readImagePath(item.tool, item.args);

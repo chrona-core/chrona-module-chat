@@ -66,7 +66,7 @@ export class Store extends RunReconciler {
     const settled = runId && c.messages.find((row: any) => row.role === 'assistant' && row.run?.runId === runId);
     const message = op.kind === 'send' ? settled : null;
     const run = settled?.run ?? (runId && c.active?.runId === runId ? c.active : null);
-    const answer = message && (message.text || message.run.transcript?.filter((part: TranscriptRecord) => part.kind === 'text').map((part: TranscriptRecord) => part.text).join('\n'));
+    const answer = message && (message.text || message.run.transcript?.filter((part: TranscriptRecord) => part.kind === 'text' && part.thinking !== true).map((part: TranscriptRecord) => part.text).join('\n'));
     const error = op.recoveryNotice || (op.status === 'rejected' ? op.error : undefined) || run?.executionError;
     return { found: true, commandState: op.status, execution: runId ? { runId, state: run?.observedStatus ?? run?.status ?? null,
       active: run?.runActive ?? null, terminalConfirmed: !!settled, streamPending: !settled } : null,

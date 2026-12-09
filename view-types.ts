@@ -45,13 +45,17 @@ export type SubagentProjection = {
   execution: 'chrona'; runId?: string; conversationId?: string; pendingApproval?: { id: string; tool: string; summary?: string };
 });
 
-export type TranscriptItem =
-  | { kind: 'text'; text: string; messageId?: string; partial?: boolean }
+export type TranscriptUser = { kind: 'user'; inputDigest: string; inputId?: string; at?: string };
+export type TranscriptItem = { id?: string } & (
+  | { kind: 'text'; text: string; messageId?: string; partial?: boolean; thinking?: true }
+  | TranscriptUser
   | { kind: 'tool'; tool?: string; args?: string; output?: string; callId?: string; messageId?: string; subagent?: SubagentProjection }
-  | { kind: 'result'; text?: string; tool?: string; error?: boolean; callId?: string; batchDetails?: unknown; subagent?: SubagentProjection };
+  | { kind: 'result'; text?: string; tool?: string; error?: boolean; callId?: string; batchDetails?: unknown; subagent?: SubagentProjection }
+);
+export type ChatMessage = { id: string; role: string; text: string; at?: string; attachments?: Attachment[]; run?: Run; runId?: string; channelNotice?: boolean };
 export type Run = {
   providerId?: string;
-  contextId?: string; runId?: string; ended?: boolean; stopRequested?: boolean; stopConfirmed?: boolean;
+  contextId?: string; key?: string; runId?: string; ended?: boolean; stopRequested?: boolean; stopConfirmed?: boolean;
   liveReply?: string | null;
   observedStatus?: string; executionError?: string | null; error?: string; gaps?: { reason?: string; message: string }[];
   transcript?: TranscriptItem[];
@@ -81,7 +85,7 @@ export type Conversation = {
   workspace?: ConversationWorkspace | null;
   autoTools?: boolean; updatedAt?: string; attachments: Attachment[]; active: Run | null; operations: Operation[];
   settings: { providerId: string; model: string; thinking: string; tools: ToolTarget[]; confirmTools?: Record<string, string[] | false>; confirmationTimeoutSeconds?: number };
-  messages: { id: string; role: string; text: string; at?: string; attachments?: Attachment[]; run?: Run; channelNotice?: boolean }[];
+  messages: ChatMessage[];
   latestCompletedReply?: { id: string; at: string | null } | null;
   unread?: boolean;
   context?: { providerId: string; contextId?: string } | null;

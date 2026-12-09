@@ -131,7 +131,7 @@ export class Observations {
       if (priorMessages.has(m.id) && !exists) continue;
       // A pre-enable Run finishing later is historical, unless its submitted user fact was admitted.
       if (m.role === 'assistant' && m.run?.key && !this.db.query('SELECT id FROM observation_objects WHERE kind=? AND id=?').get('message', objectId(after.id, m.run.key))) continue;
-      const text = m.role === 'user' ? String(m.text ?? '') : (m.run?.transcript ?? []).filter((t: any) => t.kind === 'text').map((t: any) => t.text).join('\n') || String(m.text ?? '');
+      const text = m.role === 'user' ? String(m.text ?? '') : (m.run?.transcript ?? []).filter((t: any) => t.kind === 'text' && t.thinking !== true && t.partial !== true).map((t: any) => t.text).join('\n') || String(m.text ?? '');
       this.put(after.id, ref, { kind: m.role === 'user' ? 'message' : 'result', occurredAt: m.at ?? stamp(), actor: m.role, origin: { rootId: after.id, ...(m.runId || m.run?.runId ? { runId: m.runId ?? m.run.runId } : {}), ...(m.role === 'assistant' && m.run?.key ? { parentId: objectId(after.id, m.run.key) } : {}) }, content: { text, artifactRefs: (m.attachments ?? []).map((a: any) => `chat-attachment:${objectId(after.id, a.id)}`), truncated: false } });
     }
     for (const op of after.operations ?? []) {

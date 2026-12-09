@@ -1,11 +1,12 @@
-import type { SubagentProjection, SubagentStatus, TranscriptItem } from '../../view-types';
+import type { ChatMessage, Run, SubagentProjection, SubagentStatus, TranscriptItem, TranscriptUser } from '../../view-types';
 
 type ToolCall = Extract<TranscriptItem, { kind: 'tool' }>;
 type ToolResult = Extract<TranscriptItem, { kind: 'result' }>;
 type ToolStep = { call?: ToolCall; result?: ToolResult };
 type ModelOutput = { id: string; text: string };
 type Group = { kind: 'subagents'; batchId?: string; items: SubagentProjection[] };
-type Timeline = { kind: 'text'; text: string } | { kind: 'tools'; steps: ToolStep[] };
+type TextBlock<Kind extends 'text' | 'thinking'> = { kind: Kind; text: string; partial?: boolean };
+type Timeline = TextBlock<'text'> | TextBlock<'thinking'> | { kind: 'tools'; steps: ToolStep[] } | { kind: 'user'; item: TranscriptUser };
 type Block = (Timeline | Group) & {
   messageId?: string;
   output?: ModelOutput;
@@ -16,28 +17,47 @@ export function subagentGroupStatus(items: SubagentProjection[]): SubagentStatus
   return statusPriority.find(status => items.some(item => item.status === status));
 }
 
+export function runUserMessages(run: Run, messages: ChatMessage[]) {
+  const supplements = run.runId ? messages.filter(message => message.role === 'user' && message.runId === run.runId) : [];
+  const confirmed = new Map<TranscriptUser, ChatMessage>();
+  const matched = new Set<string>();
+  for (const item of run.transcript ?? []) {
+    if (item.kind !== 'user' || !item.inputId || matched.has(item.inputId)) continue;
+    const message = supplements.find(message => message.id === item.inputId);
+    if (!message) continue;
+    confirmed.set(item, message);
+    matched.add(message.id);
+  }
+  return { confirmed, unconfirmed: supplements.filter(message => !matched.has(message.id)) };
+}
+
 export function runTranscriptBlocks(transcript: TranscriptItem[]) {
   const timeline: (Timeline & { messageId?: string })[] = [];
   const calls = new Map<string, ToolStep>();
   const callsByTool = new Map<string, ToolStep[]>();
   for (const part of transcript) {
     const last = timeline.at(-1);
+    if (part.kind === 'user') { timeline.push({ kind: 'user', item: part }); continue; }
     const messageId = part.kind === 'result' ? undefined : part.messageId || undefined;
     if (part.kind === 'text') {
-      if (last?.kind === 'text' && last.messageId === messageId) last.text += part.text;
-      else timeline.push({ kind: 'text', text: part.text, messageId });
+      const kind = part.thinking ? 'thinking' : 'text';
+      if (last?.kind === kind && last.messageId === messageId && (messageId || !!last.partial === !!part.partial)) {
+        last.text += part.text;
+        if (part.partial) last.partial = true;
+      } else timeline.push({ kind, text: part.text, messageId, ...(part.partial ? { partial: true } : {}) });
       continue;
     }
+    const exact = part.callId ? calls.get(part.callId) : undefined;
+    if (part.kind === 'tool' && exact) { exact.call = part; continue; }
     if (part.kind === 'result') {
-      const exact = part.callId ? calls.get(part.callId) : undefined;
       const existing = exact ?? (part.tool ? callsByTool.get(part.tool)?.find(step =>
         !step.result && (!part.callId || !step.call?.callId),
       ) : undefined);
       if (existing) { existing.result = part; continue; }
     }
     const step: ToolStep = part.kind === 'tool' ? { call: part } : { result: part };
+    if (part.callId) calls.set(part.callId, step);
     if (part.kind === 'tool') {
-      if (part.callId) calls.set(part.callId, step);
       if (part.tool) {
         const queue = callsByTool.get(part.tool) ?? [];
         queue.push(step);
@@ -48,11 +68,11 @@ export function runTranscriptBlocks(transcript: TranscriptItem[]) {
     else timeline.push({ kind: 'tools', steps: [step], messageId });
   }
 
-  const batches = new Set(transcript.flatMap(part => part.kind !== 'text' && part.subagent?.batchId ? [part.subagent.batchId] : []));
+  const batches = new Set(transcript.flatMap(part => (part.kind === 'tool' || part.kind === 'result') && part.subagent?.batchId ? [part.subagent.batchId] : []));
   const blocks: Block[] = [];
   const projections = new Map<string, { group: Group; index: number }>();
   for (const block of timeline) {
-    if (block.kind === 'text') { blocks.push(block); continue; }
+    if (block.kind !== 'tools') { blocks.push(block); continue; }
     const { messageId } = block;
     for (const step of block.steps) {
       const last = blocks.at(-1);
@@ -79,16 +99,17 @@ export function runTranscriptBlocks(transcript: TranscriptItem[]) {
     }
   }
 
-  const outputs = new Map<string, { text: string; footer: Block }>();
+  const outputs = new Map<string, { text: string; footer: Block; partial: boolean }>();
   for (const block of blocks) {
     if (!block.messageId) continue;
     const previous = outputs.get(block.messageId);
-    if (block.kind === 'text') {
-      outputs.set(block.messageId, { text: (previous?.text ?? '') + block.text, footer: block });
-    } else if (previous?.footer.kind !== 'text') {
-      outputs.set(block.messageId, { text: '', footer: block });
-    }
+    const partial = (block.kind === 'text' || block.kind === 'thinking') && block.partial === true;
+    outputs.set(block.messageId, {
+      text: (previous?.text ?? '') + (block.kind === 'text' ? block.text : ''),
+      footer: block,
+      partial: partial || previous?.partial === true,
+    });
   }
-  for (const [id, { text, footer }] of outputs) footer.output = { id, text };
+  for (const [id, { text, footer, partial }] of outputs) if (!partial) footer.output = { id, text };
   return blocks;
 }

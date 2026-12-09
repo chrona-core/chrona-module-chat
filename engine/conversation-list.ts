@@ -9,8 +9,8 @@ function assistantText(message: Message): string[] {
   const blocks: string[] = [];
   let previous: (NonNullable<NonNullable<Message['run']>['transcript']>)[number] | undefined;
   for (const part of message.run?.transcript ?? []) {
-    if (part.kind === 'text' && !part.partial) {
-      if (previous?.kind === 'text' && !previous.partial && (part.messageId || '') === (previous.messageId || '')) {
+    if (part.kind === 'text' && !part.partial && !part.thinking) {
+      if (previous?.kind === 'text' && !previous.partial && !previous.thinking && (part.messageId || '') === (previous.messageId || '')) {
         blocks[blocks.length - 1] += part.text;
       } else blocks.push(part.text);
     }

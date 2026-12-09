@@ -64,7 +64,7 @@ function clip(value: string, length: number) {
   return value.length > length && /[\uD800-\uDBFF]$/u.test(text) && /[\uDC00-\uDFFF]/u.test(value[length]!) ? text.slice(0, -1) : text;
 }
 
-function step(item: TranscriptItem): SubagentStepSummary {
+function step(item: Extract<TranscriptItem, { kind: SubagentStepSummary['kind'] }>): SubagentStepSummary {
   if (item.kind === 'text') return { kind: 'text', text: clip(item.text, 640) };
   const identity = { ...(item.tool ? { tool: clip(item.tool, 200) } : {}), ...(item.callId ? { callId: clip(item.callId, 128) } : {}) };
   if (item.kind === 'tool') return { kind: 'tool', ...identity, ...(item.args ? { argsSummary: clip(item.args, 240) } : {}) };
@@ -84,7 +84,7 @@ export function projectDelegation(c: DelegatedConversation, liveReply?: string |
     !!d.stopReason && !run && operation?.status === 'rejected';
   const status = cancelled ? 'cancelled' : pending ? 'waiting' : error ? 'failed' :
     run?.ended && !run.stopRequested || archived ? 'completed' : run?.runId && (run.observedStatus ?? run.status) !== 'queued' ? 'running' : 'queued';
-  const transcript = run?.transcript ?? [];
+  const transcript = (run?.transcript ?? []).filter(item => item.kind !== 'user' && !(item.kind === 'text' && item.thinking));
   let summary = active === run ? liveReply || run?.liveReply : undefined;
   for (let index = transcript.length - 1; !summary && index >= 0; index--) {
     const item = transcript[index]!;
@@ -108,17 +108,17 @@ export function projectDelegation(c: DelegatedConversation, liveReply?: string |
 
 export function attachDelegations(transcript: TranscriptItem[], children: DelegatedConversation[], liveReply: (id: string) => string | null | undefined, appendUnmatched = true) {
   const items = transcript.map<TranscriptItem>(item => {
-    if (item.kind === 'text' || item.subagent?.execution !== 'chrona') return item;
+    if (item.kind !== 'tool' && item.kind !== 'result' || item.subagent?.execution !== 'chrona') return item;
     const { subagent: _, ...rest } = item;
     return rest;
   });
   for (const child of children) {
     const d = child.delegation;
     const subagent = projectDelegation(child, liveReply(child.id));
-    const index = items.findIndex(item => item.kind !== 'text' && item.callId &&
+    const index = items.findIndex(item => (item.kind === 'tool' || item.kind === 'result') && item.callId &&
       (item.callId === d.parentCallId || item.callId === d.parentCallKey) && ['delegate', 'chat.delegate', 'm_chat_delegate'].includes(item.tool ?? ''));
     const item = items[index];
-    if (item && item.kind !== 'text') items[index] = { ...item, subagent };
+    if (item?.kind === 'tool' || item?.kind === 'result') items[index] = { ...item, subagent };
     else if (appendUnmatched) items.push({ kind: 'tool', tool: 'chat.delegate', callId: child.id, subagent });
   }
   return items;

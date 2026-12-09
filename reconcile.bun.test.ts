@@ -5,7 +5,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { defaultTools } from './tool-selection';
 import { Store } from './engine/channels';
-import { mergeTranscript } from './engine/reconciler';
+import { attachRunUserInputs, mergeTranscript } from './engine/reconciler';
+import { digest } from './engine/store';
+import type { ChatMessage, Run, TranscriptItem } from './view-types';
 
 function deferred<T>() {
   let resolve!: (value: T) => void, reject!: (error: Error) => void;
@@ -430,6 +432,59 @@ test.each([undefined, 'pi:transcript-tail-truncated'])('preserves records when a
 
   mergeTranscript(run, [{ at: '3', kind: 'text', text: 'unidentified record' }]);
   expect(run.gaps?.map(gap => gap.reason)).toContain('missing_record_ids');
+});
+
+test('[CHAT-028] displays live thinking, reply segments and tool output in order without storing partials', async () => {
+  await fixture(async ({ store, id, reads }) => {
+    const thinking = { kind: 'text', text: 'Plan', thinking: true, partial: true, id: 'reasoning', messageId: 'model' };
+    const intro = { kind: 'text', text: 'Checking', id: 'intro', messageId: 'model' };
+    const tool = { kind: 'tool', tool: 'read', args: '{}', output: 'Reading', id: 'tool', messageId: 'model' };
+    const answer = { kind: 'text', text: 'Answer', partial: true, id: 'answer', messageId: 'next' };
+    reads.push(async () => ({ ...readResult(), transcript: [thinking, intro, tool, answer] }));
+    const live = (await store.reconcile(id, false)).active;
+    expect(live.transcript.slice(-4)).toEqual([thinking, intro, tool, answer]);
+    expect(live.liveReply).toBe('Answer');
+    const saved = store.get(id).active.transcript;
+    expect(saved.slice(-2).map((item: TranscriptItem) => item.id)).toEqual(['intro', 'tool']);
+    expect(saved.map((item: TranscriptItem) => item.id)).not.toContain('reasoning');
+    expect(saved.map((item: TranscriptItem) => item.id)).not.toContain('answer');
+    expect(saved.at(-1)).not.toHaveProperty('output');
+
+    const { partial: _thoughtPartial, ...completedThinking } = thinking;
+    const { output: _toolOutput, ...completedTool } = tool;
+    const { partial: _answerPartial, ...completedAnswer } = answer;
+    const completed = [completedThinking, intro, completedTool, completedAnswer];
+    reads.push(async () => ({ ...readResult('r1', true), transcript: completed }));
+    const archived = (await store.reconcile(id, false)).messages.at(-1).run.transcript;
+    expect(archived.slice(-4)).toEqual(completed);
+  });
+});
+
+test('[CHAT-023] matches repeated supplements at native user items and skips the initial prompt', () => {
+  const input = 'same exact message';
+  const messages: ChatMessage[] = [
+    { id: 'initial', role: 'user', text: input },
+    { id: 'same-1', role: 'user', text: input, runId: 'r1' },
+    { id: 'same-2', role: 'user', text: input, runId: 'r1' },
+    { id: 'different', role: 'user', text: 'other input', runId: 'r1' },
+    { id: 'same-3', role: 'user', text: input, runId: 'different-run' },
+  ];
+  const user = (value: string, id: string): TranscriptItem => ({ kind: 'user', id, inputDigest: digest(value) });
+  const transcript: TranscriptItem[] = [
+    user(input, 'opening'),
+    { kind: 'text', id: 'reply', text: 'before supplements' },
+    user('provider context', 'provider'), user('other input', 'other'), user(input, 'repeat-first'), user(input, 'repeat-second'),
+  ];
+  const matched = (items: TranscriptItem[], gaps?: Run['gaps']) =>
+    attachRunUserInputs({ key: 'initial', runId: 'r1', transcript: items, gaps }, messages[0], messages.slice(1)).transcript
+      ?.flatMap(item => item.kind === 'user' ? [[item.id, item.inputId]] : []);
+  expect(matched(transcript)).toEqual([
+    ['opening', undefined], ['provider', undefined], ['other', 'different'], ['repeat-first', 'same-1'], ['repeat-second', 'same-2'],
+  ]);
+  expect(matched(transcript.slice(0, -1))?.at(-1)).toEqual(['repeat-first', undefined]);
+  expect(matched(transcript.slice(-2), [{ reason: 'transcript_tail_truncated', message: 'gap' }])).toEqual([
+    ['repeat-first', undefined], ['repeat-second', undefined],
+  ]);
 });
 
 test('live text grows in the read response and leaves only the completed record in history', async () => {

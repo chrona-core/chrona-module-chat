@@ -2,7 +2,7 @@ import { unlinkSync } from 'node:fs';
 import { join, posix, win32 } from 'node:path';
 import { defaultConfirmationTimeoutSeconds, defaultTools, delegatedTools, discoverTools, targetKey, validateTools } from '../tool-selection';
 import { browseDirectories, inspectEnvironment, sameHost } from '../projects';
-import type { ProviderEnvironment, ProviderList, ToolTarget } from '../view-types';
+import type { ChatMessage, ProviderEnvironment, ProviderList, Run, ToolTarget } from '../view-types';
 import { ConversationStore, digest, now, pending, stable, type Call, type ChannelImage } from './store';
 import { DELEGATION_REQUEST_PREFIX, MAX_ACTIVE_CHILDREN, MAX_CHILDREN_PER_RUN, MAX_DELEGATION_DEPTH,
   delegationError, delegationInput, type DelegatedConversation, type Delegation, type DelegationInput } from './delegations';
@@ -27,14 +27,26 @@ export function mergeTranscript(run: TranscriptSnapshot, incoming: TranscriptRec
   }
   if (incoming.every(item => typeof item.id === 'string')) {
     const baseline = new Set((run.baseline ?? []).map(item => item.id));
-    const saved = run.transcript ??= [];
+    const saved = run.transcript ?? [];
     const positions = new Map(saved.map((item, index) => [item.id, index]));
-    for (const item of incoming) {
-      if (baseline.has(item.id)) continue;
-      const index = positions.get(item.id);
-      if (typeof index === 'number') saved[index] = item;
-      else { positions.set(item.id, saved.length); saved.push(item); }
+    const updates = new Map(incoming.filter(item => !baseline.has(item.id)).map(item => [item.id!, item]));
+    const before = new Map<string, TranscriptRecord[]>();
+    const appended: TranscriptRecord[] = [];
+    let pending: TranscriptRecord[] = [];
+    for (const [id, item] of updates) {
+      const index = positions.get(id);
+      if (index === undefined) { pending.push(item); continue; }
+      // Structured items carry a provider order. A new segment may settle before an already known tool.
+      for (const candidate of pending) {
+        if (candidate.kind === 'user' || typeof candidate.messageId === 'string') {
+          const items = before.get(id) ?? [];
+          items.push(candidate);
+          before.set(id, items);
+        } else appended.push(candidate);
+      }
+      pending = [];
     }
+    run.transcript = [...saved.flatMap(item => item.id === undefined ? [item] : [...(before.get(item.id) ?? []), updates.get(item.id) ?? item]), ...appended, ...pending];
     run.rawTail = incoming;
     return;
   }
@@ -46,6 +58,72 @@ export function mergeTranscript(run: TranscriptSnapshot, incoming: TranscriptRec
     run.gaps.push({ reason: 'missing_record_ids', message: 'Provider 未提供稳定记录标识，显示最近一次完整快照；无法确认跨次读取的历史连续性。' });
   }
 }
+export function attachRunUserInputs(run: Run, original: ChatMessage | undefined, messages: ChatMessage[]): Run {
+  const transcript = run.transcript;
+  if (!run.runId || !messages.length || !transcript?.some(item => item.kind === 'user')) return run;
+  const initialDigest = original?.role === 'user' ? digest(original.text) : undefined;
+  const pendingInputs = new Map<string, string[]>();
+  for (const message of messages) {
+    if (message.role !== 'user' || message.runId !== run.runId) continue;
+    const inputDigest = digest(message.text);
+    const queue = pendingInputs.get(inputDigest) ?? [];
+    queue.push(message.id);
+    pendingInputs.set(inputDigest, queue);
+  }
+  const startsWithInitial = !run.gaps?.length && transcript[0]?.kind === 'user' && transcript[0].inputDigest === initialDigest;
+  const observed = new Map<string, number>();
+  for (const item of startsWithInitial ? transcript.slice(1) : transcript) {
+    if (item.kind === 'user') observed.set(item.inputDigest, (observed.get(item.inputDigest) ?? 0) + 1);
+  }
+  const matched = new Map([...pendingInputs].filter(([hash, ids]) =>
+    (hash !== initialDigest || startsWithInitial) && observed.get(hash) === ids.length));
+  return { ...run, transcript: transcript.map((item, index) => {
+    if (item.kind !== 'user') return item;
+    const { id, at, inputDigest } = item;
+    const inputId = index === 0 && startsWithInitial ? undefined : matched.get(inputDigest)?.shift();
+    return { kind: 'user', id, at, inputDigest, ...(inputId ? { inputId } : {}) };
+  }) };
+}
+
+function projectLiveTranscript(run: TranscriptSnapshot, incoming: TranscriptRecord[]) {
+  const saved = run.transcript ?? [];
+  if (incoming.some(item => item.partial !== true && !item.id)) {
+    const snapshot: TranscriptSnapshot = {};
+    mergeTranscript(snapshot, incoming);
+    return snapshot.transcript;
+  }
+  const savedIds = new Set(saved.map(item => item.id));
+  const baselineIds = new Set(run.baseline?.map(item => item.id));
+  const before = new Map<string, TranscriptRecord[]>();
+  const outputs = new Map<string, string>();
+  let partials: TranscriptRecord[] = [];
+  for (const item of incoming) {
+    if (item.partial === true) {
+      if (!item.id || !savedIds.has(item.id) && !baselineIds.has(item.id)) partials.push(item);
+      continue;
+    }
+    if (!item.id || !savedIds.has(item.id)) continue;
+    if (item.kind === 'tool' && typeof item.output === 'string') outputs.set(item.id, item.output);
+    if (partials.length) {
+      before.set(item.id, partials);
+      partials = [];
+    }
+  }
+  return [...saved.flatMap(item => {
+    if (!item.id) return [item];
+    const output = outputs.get(item.id);
+    return [...(before.get(item.id) ?? []), output === undefined ? item : { ...item, output }];
+  }), ...partials];
+}
+
+export function committedTranscript<Item extends TranscriptRecord | NonNullable<Run['transcript']>[number]>(items: Item[]) {
+  return items.filter(item => !('partial' in item && item.partial === true)).map(item => {
+    if (item.kind !== 'tool' || typeof item.output !== 'string') return item;
+    const { output: _, ...call } = item;
+    return call;
+  });
+}
+
 export class RunReconciler extends ConversationStore {
   private readonly reads = new Map<string, symbol>();
   private readonly runReadRetry = new Map<string, number>();
@@ -482,8 +560,7 @@ export class RunReconciler extends ConversationStore {
     const runId = a.runId, key = a.key;
     if (this.runReadRetryAt(runId) > Date.now()) return c;
     let cursor = a.cursor ?? '';
-    let liveReply: string | undefined;
-    let toolOutput: Map<string, string> | undefined;
+    let liveTranscript: TranscriptRecord[] | undefined;
     if (this.version && c.context?.applicationHash !== this.version) {
       await this.recoverSend(id, key, {runId, contextId:a.contextId ?? c.context?.contextId}); return this.get(id);
     }
@@ -508,15 +585,11 @@ export class RunReconciler extends ConversationStore {
         for (const item of r.items) if (!seen.has(item.sequence)) { seen.add(item.sequence); (a.events ??= []).push(item); }
         a.seen = [...seen]; if (r.nextCursor) a.cursor = r.nextCursor; a.interactions = r.interactions;
         if (r.transcript) {
-          const partial = r.transcript.find((item: TranscriptRecord) => item.partial === true);
-          if (!r.ended && typeof partial?.text === 'string') liveReply = partial.text;
-          toolOutput = new Map();
-          mergeTranscript(a, r.transcript.filter((item: TranscriptRecord) => item.partial !== true).map((item: TranscriptRecord) => {
-            if (item.kind !== 'tool' || typeof item.output !== 'string') return item;
-            const { output, ...call } = item;
-            if (!r.ended && item.id) toolOutput!.set(item.id, output);
-            return call;
-          }));
+          const incoming = r.transcript as TranscriptRecord[];
+          mergeTranscript(a, committedTranscript(incoming));
+          if (!r.ended && incoming.some(item => item.partial === true || item.kind === 'tool' && typeof item.output === 'string')) {
+            liveTranscript = projectLiveTranscript(a, incoming);
+          }
         }
         a.transcriptState = r.transcriptState ?? { status: r.transcript ? 'available' : 'pending', reason: '执行已结束，回复仍待读取。' };
         a.ended = r.ended; a.runActive = r.run.active; a.observedStatus = r.run.status; a.drained = r.ended && !r.nextCursor;
@@ -557,12 +630,9 @@ export class RunReconciler extends ConversationStore {
       if (this.reads.get(id) === read) this.reads.delete(id);
     }
     if (stable(c) !== before) this.save(c);
-    if (!c.active || (!liveReply && !toolOutput?.size)) return c;
-    const transcript = c.active.transcript?.map((item: TranscriptRecord) => {
-      const output = item.id && toolOutput?.get(item.id);
-      return output ? { ...item, output } : item;
-    });
-    return { ...c, active: { ...c.active, liveReply, transcript } };
+    if (!c.active || !liveTranscript) return c;
+    const liveReply = liveTranscript.filter(item => item.kind === 'text' && item.partial === true && item.thinking !== true).map(item => item.text).join('');
+    return { ...c, active: { ...c.active, liveReply: liveReply || undefined, transcript: liveTranscript } };
   }
   protected async recoverChannelSend(c: any, op: any) {
     if (this.invoking.has(stable([c.id, op.key]))) return;

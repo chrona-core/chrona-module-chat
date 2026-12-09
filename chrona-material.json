@@ -54,6 +54,7 @@
     "ui.css",
     "ui/composer/composer-box.tsx",
     "ui/composer/provider-hud.tsx",
+    "ui/dialogs/image-preview.tsx",
     "ui/dialogs/model-picker.tsx",
     "ui/dialogs/settings-sheet.tsx",
     "ui/sidebar.tsx",
@@ -76,11 +77,11 @@
   "artifacts": [
     {
       "path": "dist/ui.js",
-      "sha256": "1fcaa3489aba0e73bbc5481b23b725e6c102f9c64e073a3a87b1810760863172"
+      "sha256": "f9ab680282fbda58f58037f7c69dbc86b63b2b6c0c79ef8d45df6ee20adb7dd3"
     },
     {
       "path": "dist/ui.css",
-      "sha256": "b744e8abc75da9d3abb67693a066bcbfee5c0682c7d8cb49053327aee852c4b4"
+      "sha256": "3b2296254da7d0550d782a10e88b1d07c8dab288f4fe5b561cb5e638d2d6a028"
     }
   ],
   "build": {
