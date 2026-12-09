@@ -4,7 +4,7 @@ import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {Observations} from '../observations';
-import {readMindUpdates} from '../mind-updates';
+import {createMindUpdatesReader} from '../mind-updates';
 import {CoreMindStore,evidenceId} from '../../chrona-module-mind/core-store';
 import {CoreMindService} from '../../chrona-module-mind/core-service';
 import type {CoreAccess} from '../../chrona-module-mind/core-types';
@@ -26,10 +26,11 @@ test.each(['enabled','private','excluded'] as const)('withdrawal and reauthoriza
   const read=async(onRead?:()=>void)=>{
    if(!observations.admission('conversation'))return [];
    const before=source();
-   const items=await readMindUpdates(async(_target,args)=>{
+   const readMindUpdates=createMindUpdatesReader(async(_target,args)=>{
     const result=service.conversationUpdates('chat-id','conversation',owner,{epoch:args.epoch as string,scopeRevision:args.scopeRevision as number});
     onRead?.();return {json:JSON.stringify(result)};
-   },'mind-id','conversation',before);
+   });
+   const items=await readMindUpdates('mind-id','conversation',before);
    const after=source();return after.epoch===before.epoch&&after.scopeRevision===before.scopeRevision?items:[];
   };
   ingest('withdrawn marker');expect((await read()).map(p=>p.goal)).toEqual(['withdrawn marker']);

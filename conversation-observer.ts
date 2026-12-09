@@ -30,26 +30,32 @@ export function observeConversations(store: Store) {
  let observing = false, wakeRequested = false;
  async function observe() {
   observing = true;
-  let active = false;
+  let delay = 10_000;
   try {
    await Promise.all([...pendingPublications].map(([id, invalidate]) => {
     pendingPublications.delete(id);
     return publishConversation(id, invalidate);
    }));
-   const rows = store.activeRuns();
-   active = rows.length > 0;
-   await Promise.all(rows.map(async row => {
+   await Promise.all(store.activeRuns().map(async row => {
     try {
      const run = row.active;
+     const deadline = row.delegation && !row.delegation.stopReason ? Date.parse(row.delegation.deadlineAt) : Infinity;
+     const remaining = Math.min(store.runReadRetryAt(run.runId), deadline) - Date.now();
+     if (remaining > 0) {
+      delay = Math.min(delay, Math.max(250, remaining));
+      return;
+     }
      const previous = live.get(row.id);
      const next = await (row.delegation ? store.reconcileDelegation(row.id) : store.reconcile(row.id, false)) as Conversation;
      const visible = next.active;
+     if (visible) delay = Math.min(delay, Math.max(250, Math.min(store.runReadRetryAt(visible.runId), deadline) - Date.now()));
      if (visible?.runId && !visible.ended) live.set(row.id, {runId: visible.runId, reply: visible.liveReply, transcript: visible.transcript});
      else live.delete(row.id);
      const ended = !visible || !run.ended && !!visible.ended;
      if (ended || visibleRun(run && previous && previous.runId === run.runId ? { ...run, transcript: previous.transcript } : run, previous?.reply) !== visibleRun(visible, visible?.liveReply)) await publishConversation(row.id, ended);
      if (row.delegation && previous?.reply !== visible?.liveReply) await publishConversation(row.delegation.parentConversationId);
     } catch (error) {
+     delay = Math.min(delay, 250);
      console.error(JSON.stringify({component:'chat',event:'foreground_observation_failed',id:row.id,error:String(error)}));
     }
    }));
@@ -57,7 +63,7 @@ export function observeConversations(store: Store) {
    console.error(JSON.stringify({ component: 'chat', event: 'foreground_inventory_failed', error: String(error) }));
   } finally {
    observing = false;
-   scheduleObservation(active || wakeRequested ? 250 : pendingPublications.size ? 1_000 : 10_000);
+   scheduleObservation(wakeRequested ? 250 : Math.min(delay, pendingPublications.size ? 1_000 : 10_000));
    wakeRequested = false;
   }
  }

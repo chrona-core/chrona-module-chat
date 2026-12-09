@@ -6,7 +6,7 @@ import { Store } from './engine/channels';
 import { digest, type ChannelImage } from './engine/store';
 import { replyReadState } from './engine/conversation-list';
 import { receiptWithMembers, submittedReceipts } from './delivery';
-import { readMindUpdates } from './mind-updates';
+import { createMindUpdatesReader } from './mind-updates';
 import { discoverTools, defaultTools } from './tool-selection';
 import { bindDirectory, browseDirectories, inspectEnvironment, sameHost, supports } from './projects';
 import { attachDelegations, DELEGATION_REQUEST_PREFIX, projectDelegation, type DelegationInput } from './engine/delegations';
@@ -19,6 +19,7 @@ type ToolArgs = { id: string; requestKey: string; requestId: string; emptyTools?
  action?: string; values?: Record<string, unknown>; name?: string; archiveConversations?: boolean; pinned?: boolean; archived?: boolean; allowDelegation?: boolean; defaults?: Project['defaults'];
  text: string; userReply?: boolean; quote?: string; images?: {name: string; mime: string; base64: string}[] };
 const store=new Store(chrona.paths.data,chrona.paths.content,chrona.call);
+const readMindUpdates = createMindUpdatesReader(chrona.call);
 store.version=chrona.self.hash;
 store.moduleId=chrona.self.moduleId;
 async function deliveries(c:Conversation){
@@ -229,7 +230,7 @@ on('tool',async event=>{
      }) };
     }
     const source=store.observations.scopeTool();
-    const updates=admission?await readMindUpdates((target,args)=>chrona.call(target,args),chrona.dependencies.mind,a.id,
+    const updates=admission?await readMindUpdates(chrona.dependencies.mind,a.id,
      {epoch:source.epoch,scopeRevision:source.revision}):[];
     const current=store.observations.scopeTool();
     result={...delegationView(conversation),...replyReadState(conversation),mindUpdates:admission&&current.epoch===source.epoch&&current.revision===source.revision?updates:[]};break;

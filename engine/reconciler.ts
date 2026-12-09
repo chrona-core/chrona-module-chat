@@ -8,6 +8,7 @@ import { DELEGATION_REQUEST_PREFIX, MAX_ACTIVE_CHILDREN, MAX_CHILDREN_PER_RUN, M
   delegationError, delegationInput, type DelegatedConversation, type Delegation, type DelegationInput } from './delegations';
 
 const refusalCodes = new Set(['invalid', 'forbidden', 'conflict', 'not_found', 'unavailable', 'failed']);
+const missingRunRetryMs = 10_000;
 export type TranscriptRecord = { id?: string; [field: string]: unknown };
 type TranscriptSnapshot = {
   baseline?: TranscriptRecord[]; transcript?: TranscriptRecord[]; rawTail?: TranscriptRecord[];
@@ -47,7 +48,11 @@ export function mergeTranscript(run: TranscriptSnapshot, incoming: TranscriptRec
 }
 export class RunReconciler extends ConversationStore {
   private readonly reads = new Map<string, symbol>();
+  private readonly runReadRetry = new Map<string, number>();
   private invoking = new Map<string, Promise<void>>();
+  runReadRetryAt(runId: string | undefined) {
+    return runId ? this.runReadRetry.get(runId) ?? 0 : 0;
+  }
   private delegationParent(runId: string) {
     const row = this.activeConversationForRun(runId);
     const c = row && JSON.parse(row.value);
@@ -430,9 +435,18 @@ export class RunReconciler extends ConversationStore {
   private async recoverSend(id: string, key: string, args: Record<string,string>) {
     let proof;
     try { proof = await this.call('agent.recover', args); }
-    catch (error) { console.error(JSON.stringify({component:'chat',event:'recover_send_failed',error:String(error)})); return; }
+    catch (error) {
+      const code = (error as { code?: string } | null)?.code;
+      console.error(JSON.stringify({ component: 'chat', event: 'recover_send_failed', id, runId: args.runId, code, error: String(error) }));
+      if (args.runId && code === 'not_found') {
+        const { active } = this.get(id);
+        if (active?.runId === args.runId && active.key === key) this.runReadRetry.set(args.runId, Date.now() + missingRunRetryMs);
+      }
+      return;
+    }
     const c = this.get(id), op = c.operations.find((item: any) => item.key === key);
     if (!op || c.active?.key !== key || (c.active.runId && c.active.runId !== proof.runId)) return;
+    if (args.runId) this.runReadRetry.delete(args.runId);
     if (proof.state === 'unadmitted' || (proof.state === 'stopped' && proof.effectsPending === false)) {
       op.status = proof.state === 'unadmitted' ? 'rejected' : 'succeeded';
       op.recoveryNotice = proof.state === 'unadmitted' ? '原请求未受理，可以重新发送。' : '上次执行已停止，可继续对话。';
@@ -466,6 +480,7 @@ export class RunReconciler extends ConversationStore {
     if (!c.active?.runId) return c;
     let a = c.active;
     const runId = a.runId, key = a.key;
+    if (this.runReadRetryAt(runId) > Date.now()) return c;
     let cursor = a.cursor ?? '';
     let liveReply: string | undefined;
     let toolOutput: Map<string, string> | undefined;
@@ -487,6 +502,7 @@ export class RunReconciler extends ConversationStore {
         a = c.active;
         if (r.run.runId !== runId) throw Error('执行身份不一致');
         if (this.reads.get(id) !== read && r.transcript?.some((item: TranscriptRecord) => item.partial === true || item.kind === 'tool' && typeof item.output === 'string')) return c;
+        this.runReadRetry.delete(runId);
         before = stable(c);
         const seen = new Set(a.seen);
         for (const item of r.items) if (!seen.has(item.sequence)) { seen.add(item.sequence); (a.events ??= []).push(item); }
@@ -529,7 +545,12 @@ export class RunReconciler extends ConversationStore {
       if (c.active?.runId !== runId || c.active.key !== key || (c.active.cursor ?? '') !== cursor) return c;
       a = c.active;
       before = stable(c);
-      console.error(JSON.stringify({ component: 'chat', event: 'run_read_failed', id, runId, error: e.message }));
+      console.error(JSON.stringify({ component: 'chat', event: 'run_read_failed', id, runId, code: e.code, error: e.message }));
+      if (e.code === 'not_found') {
+        if (this.reads.get(id) !== read) return c;
+        // The Run may be inaccessible while its effects remain unresolved.
+        this.runReadRetry.set(runId, Date.now() + missingRunRetryMs);
+      }
       a.error = e.message;
       a.status = a.stopRequested ? (a.stopConfirmed ? '已停止' : '停止未确认') : '状态暂不可核对';
     } finally {

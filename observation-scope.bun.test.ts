@@ -530,6 +530,44 @@ test('[CHAT-039] activation observes only new submissions and preserves an expli
   expect(await inventory(optedOut)).toMatchObject({ objects: [] });
 });
 
+test('[CHAT-025] the background observer backs off a missing Run while observing another conversation', async () => {
+  const chat = await observationChat('observer-backoff', undefined, true);
+  fixtures.push(chat);
+  const missing = await chat.send(await chat.create('missing'), 'missing', 'first task');
+  const healthy = await chat.send(await chat.create('healthy'), 'healthy', 'second task');
+  const missingRun = missing.active!.runId!;
+  const healthyRun = healthy.active!.runId!;
+  const countReads = (runId: string) => chat.calls.filter(call => call.target === 'agent.read' && call.args.runId === runId).length;
+  const counts = [countReads(missingRun), countReads(healthyRun)];
+  chat.runReads.set(missingRun, new ModelError('not_found', 'Run not found'));
+  const deadline = Date.now() + 2000;
+  while (countReads(healthyRun) < counts[1]! + 2 && Date.now() < deadline) await Bun.sleep(25);
+  expect(countReads(healthyRun)).toBeGreaterThanOrEqual(counts[1]! + 2);
+  expect(countReads(missingRun)).toBe(counts[0]! + 1);
+  expect((await read(chat, missing.id)).active?.runId).toBe(missingRun);
+});
+
+test('[CHAT-036] the kernel can resolve a prepared turn before Chat receives the Run ID', async () => {
+  const chat = await fixture();
+  const conversation = await chat.create('hook-before-receipt');
+  const enabled = await scope(chat, { expectedRevision: 0, enabled: true });
+  const admission = chat.holdNext('agent.run');
+  const sending = chat.send(conversation, 'prepared', 'submitted turn');
+  try {
+    const { args } = await Promise.race([admission.started, sending.then(() => { throw Error('Expected a pending Run receipt'); })]);
+    const turn = args.turnSource as Record<string, unknown>;
+    const calls = chat.calls.length;
+    expect(await chat.tool('agent-hook-scope', turn, kernel)).toEqual({ contextModuleId: chat.mind.moduleId, epoch: enabled.epoch, scopeRevision: enabled.revision });
+    expect(await chat.tool('agent-hook-scope', { ...turn, conversationId: 'absent' }, kernel)).toEqual({});
+    await scope(chat, { expectedRevision: enabled.revision, conversationId: conversation.id, private: true });
+    expect(await chat.tool('agent-hook-scope', turn, kernel)).toEqual({});
+    expect(chat.calls).toHaveLength(calls);
+  } finally {
+    admission.release({ runId: 'prepared-run', contextId: 'prepared-context', status: 'running' });
+    await sending;
+  }
+});
+
 test('[CHAT-036] consent applies only to fresh submissions; no-op and stale mutations leave the feed unchanged', async () => {
   const chat = await fixture();
   const initial = await scope(chat);
@@ -826,7 +864,7 @@ for (const mode of ['private', 'excluded', 'disabled'] as const) {
   });
 }
 
-test('a late Mind reply only appears on the original Chat at the current scope revision', async () => {
+test('[CHAT-046] a late Mind reply only appears on the original Chat at the current scope revision', async () => {
   const chat = await fixture();
   const first = await chat.create('update-first');
   const other = await chat.create('update-other');

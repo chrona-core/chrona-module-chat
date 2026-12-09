@@ -13,6 +13,7 @@ export const now = () => new Date().toISOString();
 export const stable = (x: any): string => JSON.stringify(x);
 export const pending = (op: any) => !['succeeded', 'rejected', 'failed'].includes(op.status);
 const defaultTitle = '新会话';
+const activeRunFilter = "json_type(value,'$.active.runId')='text' OR json_extract(value,'$.active.key')=json_extract(value,'$.delegation.requestKey')";
 export type ConversationOrigin = { moduleId: string; name: string };
 export type ChannelImage = { name: string; mime: string; base64: string };
 export const digest = (value: string) => createHash('sha256').update(value).digest('hex');
@@ -36,6 +37,9 @@ export class ConversationStore {
     this.db = new Database(join(data, 'chat.sqlite'));
     this.db.run('PRAGMA journal_mode=WAL');
     this.db.run('CREATE TABLE IF NOT EXISTS conversations (id TEXT PRIMARY KEY, value TEXT NOT NULL)');
+    this.db.run(`CREATE INDEX IF NOT EXISTS conversations_active_runs ON conversations(id) WHERE ${activeRunFilter}`);
+    this.db.run(`CREATE INDEX IF NOT EXISTS conversations_delegation_parent ON conversations(json_extract(value,'$.delegation.parentConversationId'))
+      WHERE json_extract(value,'$.delegation.parentConversationId') IS NOT NULL`);
     this.db.run('CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, value TEXT NOT NULL)');
     this.db.run('CREATE TABLE IF NOT EXISTS create_requests (request_key TEXT PRIMARY KEY, empty_tools INTEGER NOT NULL, conversation_id TEXT NOT NULL)');
     this.observations = new Observations(this.db, () => ({ moduleId: this.moduleId, hash: this.version }));
@@ -186,7 +190,7 @@ export class ConversationStore {
   activeRuns() {
     return this.db.query<{ id: string; active: string; delegation: string | null }, []>(`SELECT id, json_extract(value,'$.active') AS active,
       CASE WHEN json_extract(value,'$.active.key')=json_extract(value,'$.delegation.requestKey') THEN json_extract(value,'$.delegation') END AS delegation
-      FROM conversations WHERE json_type(value,'$.active.runId')='text' OR json_extract(value,'$.active.key')=json_extract(value,'$.delegation.requestKey')`)
+      FROM conversations WHERE ${activeRunFilter}`)
       .all().map(row => ({ id: row.id, active: JSON.parse(row.active) as NonNullable<Conversation['active']>,
         delegation: row.delegation ? JSON.parse(row.delegation) as Delegation : null }));
   }

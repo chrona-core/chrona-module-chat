@@ -3,16 +3,23 @@ import { digest, now, pending, stable, type ChannelImage, type ConversationOrigi
 
 export class Store extends RunReconciler {
   hookScope(turn: { conversationId: string; messageId: string; channelModuleId?: string; admission?: string }, mindModuleId?: string) {
-    const conversation = this.get(turn.conversationId);
-    const operation = conversation.operations.find((op: any) => op.key === turn.messageId && op.kind === 'send');
-    const source = operation?.args?.turnSource;
-    if (!source || source.channelModuleId !== turn.channelModuleId || source.admission !== turn.admission) return {};
-    const channelModuleId = turn.channelModuleId === conversation.origin?.moduleId ? turn.channelModuleId : undefined;
+    // The kernel can request scope as soon as the prepared send is dispatched.
+    const operation = this.db.query<{ source: string | null; origin: string | null; quote: string | null }, [string, string]>(`
+      SELECT json_extract(op.value,'$.args.turnSource') AS source, json_extract(c.value,'$.origin.moduleId') AS origin,
+        json_extract(op.value,'$.input.quote') AS quote
+      FROM conversations c, json_each(c.value,'$.operations') op
+      WHERE c.id=? AND json_extract(op.value,'$.key')=? AND json_extract(op.value,'$.kind')='send' LIMIT 1`
+    ).get(turn.conversationId, turn.messageId);
+    if (!operation?.source) return {};
+    const source = JSON.parse(operation.source);
+    if (source.channelModuleId !== turn.channelModuleId || source.admission !== turn.admission) return {};
+    const channelModuleId = turn.channelModuleId === operation.origin ? turn.channelModuleId : undefined;
     const contextModuleId = turn.admission && turn.admission === this.observations.admission(turn.conversationId) ? mindModuleId : undefined;
+    const quote = channelModuleId ? operation.quote : undefined;
+    const channel = channelModuleId ? { channelModuleId, ...(quote ? { quote } : {}) } : {};
+    if (!contextModuleId) return channel;
     const scope = this.observations.scopeTool();
-    const quote = channelModuleId ? operation.input.quote : undefined;
-    return { ...(channelModuleId ? { channelModuleId, ...(quote ? { quote } : {}) } : {}),
-      ...(contextModuleId ? { contextModuleId, epoch: scope.epoch, scopeRevision: scope.revision } : {}) };
+    return { ...channel, contextModuleId, epoch: scope.epoch, scopeRevision: scope.revision };
   }
   channelConversation(id: string, moduleId: string) {
     const row = this.db.query<{value: string}, [string]>('SELECT value FROM conversations WHERE id=?').get(id);

@@ -28,7 +28,7 @@ export async function observationChat(moduleId: string, directory = mkdtempSync(
   const mind = { kind: 'module', module: 'mind', moduleId: 'fixture-mind', hash: 'fixture-mind-hash' } as const;
   const mindTarget = { moduleId: mind.moduleId, tool: 'updates' };
   const calls: Call[] = [];
-  const runReads = new Map<string, ReturnType<typeof runRead>>();
+  const runReads = new Map<string, ReturnType<typeof runRead> | Error>();
   const providers: (ProviderList['items'][number] & { hash: string; revision: string; capabilities: { images: boolean; restrictedDelegation?: true } })[] = [
     { id: 'pi', name: 'Pi', moduleId: 'fixture-pi', hash: 'provider-hash', revision: 'v1', available: true, capabilities: { conversation: true, images: true } },
   ];
@@ -76,7 +76,11 @@ export async function observationChat(moduleId: string, directory = mkdtempSync(
             const key = args.parentRunId ? options?.key?.slice(-64) : options?.key;
             return { runId: `${moduleId}:run:${key}`, contextId: args.contextId ?? `${moduleId}:context:${key}`, status: 'running', active: true };
           }
-          case 'agent.read': return runReads.get(String(args.runId)) ?? runRead(String(args.runId));
+          case 'agent.read': {
+            const read = runReads.get(String(args.runId));
+            if (read instanceof Error) throw read;
+            return read ?? runRead(String(args.runId));
+          }
           case 'fixture-web.page-set': return { id: 'main', revision: 'fixture-page' };
           case 'fixture-web.publish': return { subscribers: 0 };
           case 'fixture-mind.updates': return { json: '{"items":[]}' };

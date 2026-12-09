@@ -1,4 +1,4 @@
-import { expect, test } from 'bun:test';
+import { expect, spyOn, test } from 'bun:test';
 import fc from 'fast-check';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -28,7 +28,10 @@ async function fixture(fn: (f: any) => Promise<void>) {
   const store = new Store(join(dir, 'data'), join(dir, 'content'), async (target, args, options) => {
     calls.push(structuredClone({ target, args, options }));
     if (target === 'agent.providers') return { items: [{ id: 'pi', available: true, hash: 'h', revision: 'v', capabilities: { conversation: true } }] };
-    if (target === 'agent.recover') return recovered;
+    if (target === 'agent.recover') {
+      if (recovered instanceof Error) throw recovered;
+      return recovered;
+    }
     if (target === 'agent.read') return reads.length ? reads.shift()!() : readResult(args.runId);
     if (commandError) throw Object.assign(Error('reply unknown'), { code: commandError });
     if (target === 'agent.run') return { runId: `r${++runs}`, contextId: 'ctx', status: 'running' };
@@ -96,6 +99,37 @@ test('upgraded Chat releases a stopped run only after outstanding effects settle
    const next=await store.reconcile(id);expect(next.active).toBeNull();expect(next.operations.find((o:any)=>o.key==='stop1').status).toBe('succeeded');
    expect(calls.filter((c:any)=>c.target==='agent.run')).toHaveLength(1);
  });
+});
+
+test.each(['read', 'recover'])('[CHAT-025] agent.%s not_found backs off without releasing the active Run', async (method) => {
+  await fixture(async ({ store, id, reads, calls, proof }: any) => {
+    const missing = Object.assign(Error('Run not found'), { code: 'not_found' });
+    if (method === 'read') reads.push(async () => { throw missing; });
+    else {
+      store.version = 'new';
+      proof(missing);
+    }
+    const target = `agent.${method}`;
+    const count = () => calls.filter((call: any) => call.target === target).length;
+    const initial = count();
+    expect((await store.reconcile(id, false)).active.runId).toBe('r1');
+    expect(store.activeRuns().map((row: { id: string }) => row.id)).toEqual([id]);
+    expect((await store.reconcile(id, false)).active.runId).toBe('r1');
+    expect(count()).toBe(initial + 1);
+
+    const retryAt = store.runReadRetryAt('r1');
+    expect(retryAt - Date.now()).toBeGreaterThan(9000);
+    if (method === 'read') reads.push(async () => readResult('r1', true));
+    else proof({ state: 'stopped', effectsPending: false, runId: 'r1', contextId: 'ctx' });
+    const clock = spyOn(Date, 'now').mockReturnValue(retryAt);
+    try {
+      expect((await store.reconcile(id, false)).active).toBeNull();
+    } finally { clock.mockRestore(); }
+    expect(count()).toBe(initial + 2);
+    expect(store.runReadRetryAt('r1')).toBe(0);
+    expect(store.activeRuns()).toEqual([]);
+    expect(calls.filter((call: any) => call.target === 'agent.run')).toHaveLength(1);
+  });
 });
 
 test('exact request status reads persisted evidence without replay and honors the sharing boundary', async () => {
