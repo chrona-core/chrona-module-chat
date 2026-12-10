@@ -56,9 +56,9 @@ function Workbench() {
     try { localStorage.setItem(sidebarPrefKey, String(!next)); } catch {}
   };
 
-  const { id, list, read, catalog, projectList, conversation, active, draft, workspace, projects, eligible, providerId, model,
+  const { id, list, read, catalog, projectList, conversation, active, getDraft, subscribeDraft, workspace, projects, eligible, providerId, model,
     providerConfig, remoteOffline, modelLabel, effort, thinking, chooseThinking, telemetry, api, action, pending, error, setError,
-    unresolvedCreation, unknown, startingSend, sendDisabled, send, select, edit, editDraft, deleteConversation, resetContext,
+    unresolvedCreation, unknown, startingSend, sendBlocked, requiresText, send, select, edit, editDraft, deleteConversation, resetContext,
     saveSettings, chosenModel, control, checkReceipt, checkCreation, upload, detach, changeProject, selectProject,
     setNewWorkspace, setNewModel, contentUrl, openFileLink, editProjectArchive, rows, localPreviews, markRead } = useChatSession({
     onSelect(target) { if (!target) setArchived(false); setSidebar(false); setPanel(undefined); setSubagentSelection(undefined); },
@@ -153,8 +153,8 @@ function Workbench() {
     <strong>{t(active?.ended ? '未确认插入' : '待插入')}</strong> <span className="chat-user-text">{input.text}</span>{receiptText(input.id)}
   </div>)} hud={<ProviderHud {...telemetry} />} id={id} conversation={conversation} workspace={workspace} remoteOffline={remoteOffline}
     offlineReason={providerConfig?.offlineReason ?? catalog.error?.message} probing={catalog.isFetching} retry={() => void catalog.refetch()}
-    composerInput={composerInput} draft={draft} editDraft={text => editDraft(id, text)} pending={pending} startingSend={startingSend}
-    sendDisabled={sendDisabled} stopUnknown={unknown.some(receipt => receipt.args.kind === 'stop')} send={send}
+    composerInput={composerInput} getDraft={getDraft} subscribeDraft={subscribeDraft} editDraft={text => editDraft(id, text)} pending={pending} startingSend={startingSend}
+    sendBlocked={sendBlocked} requiresText={requiresText} stopUnknown={unknown.some(receipt => receipt.args.kind === 'stop')} send={send}
     stop={() => control('stop', { runId: active?.runId }, `stop:${id}`)} chooseModel={() => setPanel({ kind: 'model' })}
     model={model} modelLabel={modelLabel} thinking={thinking} effort={effort} chooseThinking={chooseThinking} conversationActions={conversationActions}
     upload={upload} detach={detach}
