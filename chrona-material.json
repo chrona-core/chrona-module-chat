@@ -84,7 +84,7 @@
     },
     {
       "path": "dist/ui.css",
-      "sha256": "daaa554f9d175940b40365273080186b75e6a265aa0f49de2beaefd1a7778b9c"
+      "sha256": "3c7da264b82081d012d3c863f032d57b7c149d838f3977bd0cb5a664835f7b49"
     }
   ],
   "build": {
