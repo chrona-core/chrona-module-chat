@@ -266,6 +266,8 @@
   "没有子目录": "No subdirectories",
   "目录列表已截断，可以输入路径跳转。": "Some directories are omitted. Enter a path to open one directly.",
   "正在读取目录…": "Loading directories…",
+  "正在读取项目…": "Loading projects…",
+  "读取项目失败": "Could not load projects",
   "显示隐藏目录": "Show hidden directories",
   "同时保存为项目": "Also save as a project",
   "项目名称": "Project name",

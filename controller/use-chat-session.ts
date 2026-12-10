@@ -14,6 +14,7 @@ type Command = { id: string; key: string; kind: string; input: Record<string, un
 type Preview = Conversation['messages'][number] & { conversationId?: string; draftEdit?: number };
 const settled = (status?: string) => status === 'succeeded' || status === 'rejected' || status === 'failed';
 const emptyArgs = {};
+const projectListArgs = { action: 'list' };
 const makeRead = (id: string) => ({ id, cached: true });
 
 export function useChatSession({ onSelect, closePanel, chooseModel }: {
@@ -34,6 +35,7 @@ export function useChatSession({ onSelect, closePanel, chooseModel }: {
   const creating = useRef<Promise<Conversation> | undefined>(undefined);
   const selection = useRef(id);
   const list = useModuleQuery<{ items: ConversationSummary[] }>('list', emptyArgs, { refetchOnWindowFocus: false, refetchOnReconnect: false });
+  const projectList = useModuleQuery<{ items: Project[] }>('project', projectListArgs);
   const catalog = useModuleQuery<Catalog>('catalog', emptyArgs, { staleTime: 60_000 });
   const read = useModuleQuery<Conversation>('read', makeRead(id), { enabled: !!id, placeholderData: undefined, refetchOnWindowFocus: false, refetchOnReconnect: false });
   const conversation = read.data;
@@ -52,7 +54,7 @@ export function useChatSession({ onSelect, closePanel, chooseModel }: {
   }, [saveDraft]);
   const sendScope = `send:${id}`;
   const workspace = conversation?.workspace ?? (!id ? newWorkspace?.binding : undefined);
-  const projects = catalog.data?.projects ?? [];
+  const projects = projectList.data?.items ?? [];
   const eligible = catalog.data?.providers.filter(provider => !workspace || sameHost(workspace, catalog.data?.configs[provider.id]?.environment)) ?? [];
   const available = eligible.filter(provider => provider.available && provider.capabilities.conversation && !catalog.data?.configs[provider.id]?.offline);
   const activeProvider = newModel?.providerId ?? newWorkspace?.providerId ?? (available.length === 1 ? available[0]?.id : undefined);
@@ -338,9 +340,10 @@ export function useChatSession({ onSelect, closePanel, chooseModel }: {
   const rows = list.data?.items ?? [];
   async function changeProject(args: Record<string, unknown>) {
     const project = await api<Project>('project', args);
-    await catalog.refetch();
     void query.invalidateQueries({ queryKey: [...base, 'list'] });
     void query.invalidateQueries({ queryKey: [...base, 'read'] });
+    await query.cancelQueries({ queryKey: [...base, 'project', projectListArgs], exact: true });
+    await projectList.refetch();
     return project;
   }
   function selectProject(project: Project) {
@@ -371,7 +374,7 @@ export function useChatSession({ onSelect, closePanel, chooseModel }: {
       localPreviews.push({ id: command.key, role: 'user', text: snapshot?.draft ?? String(command.input.text), runId, attachments: conversation?.attachments.filter(file => snapshot?.attachmentIds.includes(file.id)) });
     }
   }
-  return { id, list, read, catalog, conversation: visibleConversation, active, draft, workspace, projects, eligible, providerId, model,
+  return { id, list, read, catalog, projectList, conversation: visibleConversation, active, draft, workspace, projects, eligible, providerId, model,
     providerConfig, remoteOffline, modelLabel: modelOption?.label, effort: modelOption?.effort, thinking, chooseThinking,
     telemetry: providerTelemetry(conversation), api, action, pending, error, setError,
     unresolvedCreation, unknown, startingSend, sendDisabled, send, select, edit, editDraft, deleteConversation, resetContext,

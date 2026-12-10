@@ -8,6 +8,7 @@ import { menu, workspaceLabel, type Panel } from './workbench-controls';
 
 type Props = {
   id: string; active?: Conversation['active']; rows: ConversationSummary[]; projects: Project[]; catalog?: Catalog;
+  projectsLoading: boolean; projectsFailed: boolean; retryProjects(): void;
   search: string; setSearch(value: string): void; archived: boolean; setArchived(value: boolean): void;
   loading: boolean; failed: boolean; retry(): void; pending: Record<string, boolean>;
   select(id?: string): void; edit(row: ConversationSummary, patch: Partial<ConversationSummary>): void;
@@ -26,7 +27,7 @@ function groupRunState(rows: ConversationSummary[]): 'waiting' | 'running' | und
   return undefined;
 }
 export function Sidebar({ id, active, rows, projects, catalog, search, setSearch, archived, setArchived,
-  loading, failed, retry, pending, select, edit, setSidebar, setPanel, selectProject, pinProject, editProjectArchive }: Props) {
+  loading, failed, retry, projectsLoading, projectsFailed, retryProjects, pending, select, edit, setSidebar, setPanel, selectProject, pinProject, editProjectArchive }: Props) {
   const t = useTranslation();
   const searchInput = useRef<HTMLInputElement>(null);
   const [visibleCounts, setVisibleCounts] = useState<Record<string, number>>({});
@@ -108,14 +109,16 @@ export function Sidebar({ id, active, rows, projects, catalog, search, setSearch
       <div className="chat-sidebar-scroll">
       {loading && <p role="status">{t('正在读取对话…')}</p>}
       {failed && <Alert>{t('读取对话失败')} <Button variant="ghost" onClick={() => void retry()}>{t('重试')}</Button></Alert>}
-      {!loading && !failed && !filtered.length && !activeProjects.length && <EmptyState title={t('没有匹配的对话')} />}
+      {projectsLoading && <p role="status">{t('正在读取项目…')}</p>}
+      {projectsFailed && <Alert>{t('读取项目失败')} <Button variant="ghost" onClick={retryProjects}>{t('重试')}</Button></Alert>}
+      {!loading && !failed && !projectsLoading && !projectsFailed && !filtered.length && !activeProjects.length && <EmptyState title={t('没有匹配的对话')} />}
       {pinnedRows.length > 0 && <div className="chat-group" data-group="pinned"><h2 className="chat-group-header">{t('已置顶')}</h2><ul>
         {pinnedRows.map(row => renderRow(row))}
       </ul></div>}
       {activeProjects.length > 0 && <div className="chat-group" data-group="projects"><h2 className="chat-group-header">{t('项目')}</h2>
         {activeProjects.map(project => {
           const projectRows = filtered.filter(row => !row.pinned && row.workspace?.projectId === project.id);
-          const offline = project.binding.locality === 'remote' && !catalog?.providers.some(provider => provider.available && !catalog?.configs[provider.id]?.offline && sameHost(project.binding, catalog?.configs[provider.id]?.environment));
+          const offline = project.binding.locality === 'remote' && catalog && !catalog.providers.some(provider => provider.available && !catalog.configs[provider.id]?.offline && sameHost(project.binding, catalog.configs[provider.id]?.environment));
           const aggState = groupRunState(projectRows);
           return <div className="chat-project" key={project.id}>
             <details open={!!query || projectRows.some(row => row.id === id) || undefined}>
