@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "title": "Chat",
+  "titleZh": "对话",
+  "description": "使用已配置的提供方聊天并继续私有会话。",
+  "descriptionEn": "Chat with configured providers and continue private conversations.",
+  "category": "Core",
+  "categoryZh": "核心组件",
+  "icon": "message-square"
+}
