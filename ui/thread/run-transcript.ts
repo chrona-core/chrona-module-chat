@@ -86,8 +86,8 @@ export function runTranscriptBlocks(transcript: TranscriptItem[]) {
       const key = JSON.stringify([item.batchId, item.id]);
       const previous = projections.get(key);
       if (previous) { previous.group.items[previous.index] = item; continue; }
-      const group = last?.kind === 'subagents' && item.batchId && last.batchId === item.batchId
-        ? last : undefined;
+      const group = last?.kind === 'subagents' && last.batchId === item.batchId &&
+        (item.batchId || last.messageId === messageId) ? last : undefined;
       if (group) {
         projections.set(key, { group, index: group.items.length });
         group.items.push(item);

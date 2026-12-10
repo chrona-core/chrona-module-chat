@@ -1,3 +1,4 @@
+import { toolArgsSummary } from '../tool-arguments';
 import type { Conversation, Run, SubagentProjection, SubagentStepSummary, TranscriptItem } from '../view-types';
 
 export const MAX_DELEGATION_DEPTH = 1;
@@ -67,7 +68,10 @@ function clip(value: string, length: number) {
 function step(item: Extract<TranscriptItem, { kind: SubagentStepSummary['kind'] }>): SubagentStepSummary {
   if (item.kind === 'text') return { kind: 'text', text: clip(item.text, 640) };
   const identity = { ...(item.tool ? { tool: clip(item.tool, 200) } : {}), ...(item.callId ? { callId: clip(item.callId, 128) } : {}) };
-  if (item.kind === 'tool') return { kind: 'tool', ...identity, ...(item.args ? { argsSummary: clip(item.args, 240) } : {}) };
+  if (item.kind === 'tool') {
+    const argsSummary = toolArgsSummary(item.args);
+    return { kind: 'tool', ...identity, ...(argsSummary ? { argsSummary: clip(argsSummary, 240) } : {}) };
+  }
   return { kind: 'result', ...identity, ...(item.text ? { text: clip(item.text, 640) } : {}), ...(item.error ? { error: true } : {}) };
 }
 

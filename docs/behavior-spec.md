@@ -88,6 +88,10 @@
 | CHAT-063 | 已创建子会话 | 查询列表或历史，或按会话 ID 读取 | 列表和搜索隐藏子会话，按 ID 可独立打开。父 Run 可核对或停止自己的子代理，已绑定 Web 可停止指定子代理 | 父 Run 查询其他任务的子代理时不返回信息 | `API` `delegation.bun.test.ts` | `tested` |
 | CHAT-065 | 用户在项目设置开启委派 | 父 Run 使用 `projectId`、`directory`、`nodeId`、`providerId` 或 `model` 指定目标 | 默认继承父节点与实际目录。同一 Provider 默认沿用父模型，切换 Provider 时使用目标默认模型。显式项目可选用其节点上的受限 Provider，项目内目录省略时使用项目根 | 未授权或归档项目、节点与 Provider 冲突、目录越界及不支持受限启动时拒绝。授权只能经用户项目设置修改 | `API` `delegation.bun.test.ts`（`[CHAT-065]`） | `tested` |
 | CHAT-064 | 子 Run 等待审批 | 有界同步委派、读取父会话或其执行轨迹 | 返回等待状态和审批句柄，刷新父会话；父侧栏显示等待，步骤和文本有界 | 回调等待与后台执行时限独立，等待用尽可按句柄继续查状态 | `API` `delegation.bun.test.ts` | `tested` |
+| CHAT-066 | 当前对话存在后台运行、排队、待审批或刚结束的子代理（含早期轮次异步子代理） | 主代理继续输出、滚动消息流或展开后台任务托盘 | 输入框正上方显示脱离滚动流的单行常驻后台任务托盘，顶部标题栏显示状态胶囊；托盘可向上展开查看实时进度、计时并执行停止、审批或定位到原消息；全部完成后转为可关闭完成提示 | 无活跃或未关闭完成提示时不占位；待审批置顶高亮并外露入口；计时器在终态或卸载时停止 | 详设见 [subagent-display-spec.md](subagent-display-spec.md)；Unit `ui/thread/subagent.bun.test.ts`，Browser `chrona-module-web/chat-viewport.browser-test.ts` | `tested` |
+| CHAT-067 | 对话消息流包含单子代理或同轮连续派发的多个子代理 | 观察子代理从执行中、待审批到完成或失败的状态切换 | 同轮连续子代理（即使无 `batchId`）自动成组；运行中与待审批默认展开轻量实时进度与紧凑状态板，耗时实时更新；完成后自动收敛为单行结论，失败保留错误摘要；点击行直接打开详情，无双入口割裂 | 待审批按钮直接暴露在卡片外层；长标题与长进度不撑破窄屏布局 | 详设见 [subagent-display-spec.md](subagent-display-spec.md)；Unit `ui/thread/subagent.bun.test.ts`，Browser `chrona-module-web/chat-viewport.browser-test.ts` | `tested` |
+| CHAT-068 | 用户查看子代理详情 | 在桌面端（`>=1024px`）或窄屏（`<1024px`）打开并切换子代理详情 | 桌面端以右侧非遮罩分栏并排展示（左侧主对话保持可滚动与输入），窄屏退化为覆盖 Sheet；支持顶部 Tab 切换同组/对话内后台任务；按「头部操作 → 待审批 → Markdown 摘要 → 按 `callId` 配对的执行轨迹 → 默认折叠的任务目标」展示 | `text` 步骤按 Markdown 渲染；缺失 `callId` 或流式未返回结果时仍安全展示单行工具状态 | 详设见 [subagent-display-spec.md](subagent-display-spec.md)；Unit `ui/thread/subagent.bun.test.ts`，Browser `chrona-module-web/chat-viewport.browser-test.ts` | `tested` |
+| CHAT-069 | 用户独立打开子代理会话，或从存在后台子代理的父对话切换至其他对话 | 打开子会话或浏览左侧对话列表 | 独立子会话顶部显示「返回父对话」导航横幅并可一键返回；父对话自身空闲但仍有后台子代理处于 `running`/`waiting` 时，侧边栏父对话行保持对应运行或待审批状态指示 | 父对话已删除或不可访问时给出明确提示；子会话仍在侧栏列表中保持隐藏（遵循 `CHAT-063`） | 详设见 [subagent-display-spec.md](subagent-display-spec.md)；API `delegation.bun.test.ts`，Browser `chrona-module-web/chat-viewport.browser-test.ts` | `tested` |
 
 ---
 
@@ -126,3 +130,4 @@
 | :--- | :--- | :--- |
 | 2026-12-05 | CHAT-001～CHAT-056 | 初版建立，按 HEAD 和已有工作树静态映射；待执行测试及独立浏览器验收 |
 | 2026-12-06 | CHAT-057、CHAT-058 | 增加历史检索、过滤和游标分页，保存按归档回复推进的已读进度。Bun 套件和指定 Chromium 的浏览器检查通过。 |
+| 2026-12-10 | CHAT-066～CHAT-069 | 新增子代理与后台任务展示功能清单（[subagent-display-spec.md](subagent-display-spec.md)），规划输入框上方常驻后台任务托盘、顶部锚点、卡片生命周期自适应、桌面端右侧 Inspector 分栏、轨迹配对及子会话返回父对话导航。 |

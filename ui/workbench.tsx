@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { FolderPlus, Laptop, List, PanelLeftClose, PanelLeftOpen, Server, Settings } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { FolderPlus, Laptop, List, PanelLeftClose, PanelLeftOpen, Server, Settings, X } from 'lucide-react';
 import {
-  Alert, AlertDialog, Button, Dialog, InlineRenderer, Input,
+  Alert, AlertDialog, Badge, Button, Dialog, InlineRenderer, Input,
   Sheet, SplitWorkspace, WorkspaceHeader, defineChronaPage,
-  useLocale,
+  useLocale, useModuleQuery,
 } from '@chrona/web-ui';
 import { ChatLocale, useTranslation } from '../locale';
 import { Delivery, Scope, TranscriptHistory } from '../panels';
@@ -11,8 +11,10 @@ import { ModelPicker } from './dialogs/model-picker';
 import { ChatImagePreview } from './dialogs/image-preview';
 import { ConversationSettingsForm } from './dialogs/settings-sheet';
 import { Thread } from './thread/message-list';
-import { runTranscriptBlocks, runUserMessages } from './thread/run-transcript';
-import { SubagentSheet } from './thread/subagent-sheet';
+import { runUserMessages, subagentGroupStatus } from './thread/run-transcript';
+import { TaskApproval, TaskDock, type TaskActions } from './thread/subagent-card';
+import { SubagentDetails } from './thread/subagent-sheet';
+import { conversationTasks, isActiveTask, orderTasks } from './thread/subagent-tasks';
 import { Sidebar } from './sidebar';
 import { ProviderHud } from './composer/provider-hud';
 import { ChatComposer } from './composer/composer-box';
@@ -23,6 +25,13 @@ import type { Attachment, Conversation, SubagentProjection } from '../view-types
 import { useChatSession } from '../controller/use-chat-session';
 
 const sidebarPrefKey = 'chrona.chat.sidebarCollapsed';
+const inspectorQuery = '(min-width: 1024px)';
+const isDesktop = () => window.matchMedia(inspectorQuery).matches;
+function subscribeDesktop(notify: () => void) {
+  const media = window.matchMedia(inspectorQuery);
+  media.addEventListener('change', notify);
+  return () => media.removeEventListener('change', notify);
+}
 
 function Workbench() {
   const t = useTranslation();
@@ -31,7 +40,12 @@ function Workbench() {
   const [search, setSearch] = useState('');
   const [archived, setArchived] = useState(false);
   const [panel, setPanel] = useState<{ kind: Panel; target?: string }>();
-  const [subagentSelection, setSubagentSelection] = useState<{ items: SubagentProjection[]; runId?: string }>();
+  const [subagentSelection, setSubagentSelection] = useState<{ conversationId: string; taskId: string }>();
+  const [finished, setFinished] = useState<{ id: string; tasks: string[] }>();
+  const previousTasks = useRef<{ id: string; tasks: SubagentProjection[] } | undefined>(undefined);
+  const inspectorClose = useRef<HTMLButtonElement>(null);
+  const inspectorOpener = useRef<HTMLElement | null>(null);
+  const desktop = useSyncExternalStore(subscribeDesktop, isDesktop);
   const [image, setImage] = useState<{ file: Attachment; id: string }>();
   const [delivery, setDelivery] = useState<Conversation>();
   const composerInput = useRef<HTMLTextAreaElement>(null);
@@ -47,7 +61,7 @@ function Workbench() {
     unresolvedCreation, unknown, startingSend, sendDisabled, send, select, edit, editDraft, deleteConversation, resetContext,
     saveSettings, chosenModel, control, checkReceipt, checkCreation, upload, detach, changeProject, selectProject,
     setNewWorkspace, setNewModel, contentUrl, openFileLink, editProjectArchive, rows, localPreviews, markRead } = useChatSession({
-    onSelect(target) { if (!target) setArchived(false); setSidebar(false); setPanel(undefined); },
+    onSelect(target) { if (!target) setArchived(false); setSidebar(false); setPanel(undefined); setSubagentSelection(undefined); },
     closePanel() { setPanel(undefined); },
     chooseModel() { setPanel({ kind: 'model' }); },
   });
@@ -56,13 +70,61 @@ function Workbench() {
     const frame = requestAnimationFrame(() => composerInput.current?.focus({ preventScroll: true }));
     return () => cancelAnimationFrame(frame);
   }, [id, panel, sidebar]);
-  const subagentRun = panel?.kind === 'subagent' && subagentSelection?.runId
-    ? (active?.runId === subagentSelection.runId ? active : conversation?.messages.find(message => message.run?.runId === subagentSelection.runId)?.run)
-    : undefined;
-  const liveGroup = subagentRun && runTranscriptBlocks(subagentRun.transcript ?? [])
-    .find(block => block.kind === 'subagents' && block.items.some(item => item.id === panel?.target));
-  const subagents = liveGroup?.kind === 'subagents' ? liveGroup.items : subagentSelection?.items ?? [];
-  const selectedSubagent = subagents.find(item => item.id === panel?.target);
+  const tasks = useMemo(() => conversationTasks(conversation), [conversation]);
+  const activeTasks = orderTasks(tasks.filter(isActiveTask));
+  const waitingCount = activeTasks.filter(item => item.status === 'waiting').length;
+  const waitingTask = activeTasks.find(item => item.status === 'waiting' && item.execution === 'chrona' && item.conversationId);
+  const finishedTasks = finished?.id === id ? tasks.filter(item => !isActiveTask(item) && finished.tasks.includes(item.id)) : [];
+  const selectedSubagent = subagentSelection?.conversationId === id ? tasks.find(item => item.id === subagentSelection.taskId) : undefined;
+  const parentId = conversation?.delegation?.parentConversationId;
+  const parent = useModuleQuery<Conversation>('read', { id: parentId, cached: true }, { enabled: !!parentId, retry: false });
+  useEffect(() => {
+    if (!conversation) return;
+    const before = previousTasks.current;
+    previousTasks.current = { id, tasks };
+    if (before?.id !== id) return;
+    const previousActive = new Set(before.tasks.filter(isActiveTask).map(item => item.id));
+    const ended = tasks.filter(item => !isActiveTask(item) && previousActive.has(item.id)).map(item => item.id);
+    if (ended.length) setFinished(current => ({ id, tasks: [...new Set([...(current?.id === id ? current.tasks : []), ...ended])] }));
+  }, [conversation, id, tasks]);
+  function closeInspector(restoreFocus = true) {
+    setSubagentSelection(undefined);
+    if (restoreFocus) requestAnimationFrame(() => {
+      const opener = inspectorOpener.current;
+      (opener?.isConnected ? opener : composerInput.current)?.focus({ preventScroll: true });
+    });
+  }
+  const taskActions: TaskActions = {
+    inspect(item) {
+      inspectorOpener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      setSubagentSelection({ conversationId: id, taskId: item.id });
+      if (desktop) requestAnimationFrame(() => inspectorClose.current?.focus());
+    },
+    openConversation: select,
+    stop: runId => void action(`delegate-stop:${runId}`, async () => { await api('delegate-stop', { runId }); await read.refetch(); }),
+    stopping: runId => !!pending[`delegate-stop:${runId}`],
+    locate(item) {
+      if (!desktop && selectedSubagent) closeInspector(false);
+      requestAnimationFrame(() => {
+        const selector = `[data-chat-task="${CSS.escape(item.id)}"]`;
+        const row = surface.current?.querySelector<HTMLElement>(`.chat-scroller ${selector}`);
+        const group = `[data-chat-task-group~="${CSS.escape(encodeURIComponent(item.id))}"]`;
+        const target = row ?? surface.current?.querySelector<HTMLElement>(`.chat-scroller ${group}`);
+        if (!target) return;
+        target.querySelector('button')?.focus({ preventScroll: true });
+        const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        target.scrollIntoView({ behavior: reducedMotion ? 'instant' : 'smooth', block: 'center', inline: 'nearest' });
+        target.animate([{ outline: '2px solid var(--accent)' }, { outline: '2px solid transparent' }], {
+          duration: 1_200, easing: reducedMotion ? 'steps(1, end)' : 'ease-out',
+        });
+      });
+    },
+  };
+  const inspector = selectedSubagent && <>
+    {error && <Alert>{error}</Alert>}
+    <SubagentDetails items={tasks} selected={selectedSubagent} desktop={desktop} actions={taskActions}
+      choose={taskId => setSubagentSelection({ conversationId: id, taskId })} />
+  </>;
   const closePanel = () => { setPanel(undefined); setError(''); };
   const targetRow = rows.find(row => row.id === panel?.target);
   const targetProject = projects.find(project => project.id === panel?.target);
@@ -97,7 +159,7 @@ function Workbench() {
     upload={upload} detach={detach}
     showImage={file => setImage({ file, id })} contentUrl={contentUrl} />;
   const hasThread = localPreviews.length > 0 || !!(conversation?.messages.length || active || conversation?.mindUpdates?.length);
-  const panels: Record<Panel, Parameters<typeof t>[0]> = { model: '选择模型', settings: '对话设置', scope: '学习范围', delivery: '交付回执', history: '执行记录', subagent: '子代理详情', rename: '重命名', delete: '删除对话？', context: '清空上下文', directories: '选择工作目录', 'project-create': '新建项目', 'project-edit': '项目设置', 'project-remove': '删除项目', 'project-save': '存为项目' };
+  const panels: Record<Panel, Parameters<typeof t>[0]> = { model: '选择模型', settings: '对话设置', scope: '学习范围', delivery: '交付回执', history: '执行记录', rename: '重命名', delete: '删除对话？', context: '清空上下文', directories: '选择工作目录', 'project-create': '新建项目', 'project-edit': '项目设置', 'project-remove': '删除项目', 'project-save': '存为项目' };
   let dialog: ReactNode;
   if (panel?.kind === 'model') dialog = <div className="chat-stack">
     {catalog.isPending && <p role="status">{t('正在读取模型目录…')}</p>}
@@ -160,49 +222,69 @@ function Workbench() {
           <Button className="chat-mobile-toggle" variant="ghost" size="icon-sm" aria-label={t('所有对话')} onClick={() => setSidebar(true)}><List size={16} strokeWidth={1.5} /></Button>
           <Button className="chat-sidebar-toggle" variant="ghost" size="icon-sm" aria-label={t(desktopSidebarOpen ? '收起会话列表' : '展开会话列表')} title={t(desktopSidebarOpen ? '收起会话列表' : '展开会话列表')} aria-expanded={desktopSidebarOpen} onClick={() => toggleDesktopSidebar()}>{desktopSidebarOpen ? <PanelLeftClose size={16} strokeWidth={1.5} /> : <PanelLeftOpen size={16} strokeWidth={1.5} />}</Button>
           <WorkspaceHeader title={conversation?.title || t('新对话')} status={active && !active.ended ? t('执行中') : undefined} statusTone="neutral" />
+          {!!activeTasks.length && <div className="chat-task-header" data-waiting={waitingCount > 0}>
+            <Button size="xs" variant="outline" className="chat-task-header-pill" onClick={() => taskActions.inspect(activeTasks[0]!)}>
+              <span className="chat-subagent-dot" data-state={subagentGroupStatus(activeTasks)} aria-hidden="true" />
+              {t(waitingCount ? '{0} 待审批' : '{0} 个后台任务', waitingCount || activeTasks.length)}
+            </Button>
+            <TaskApproval item={waitingTask} open={select} />
+          </div>}
           {conversation?.workspace && <div className="chat-actions chat-workspace" data-remote={conversation.workspace.locality === 'remote'}>
             {conversation.workspace.locality === 'local' ? <Laptop size={14} /> : <Server size={14} />}
             <WorkspacePath label={workspaceLabel(t, conversation.workspace)} container={surface.current} />
           </div>}
         </div>
-        <div className="chat-floating-actions chat-actions">
-          <InlineRenderer input={{ slot: 'chat.floating-actions', conversationId: id || undefined }} />
-        </div>
-        {error && !panel && <Alert>{error}</Alert>}
-        {read.isError && <Alert>{read.error.message} <Button variant="ghost" onClick={() => void read.refetch()}>{t('重试')}</Button></Alert>}
-        {id && read.isPending && !hasThread && <p role="status" className="chat-column">{t('正在读取对话…')}</p>}
-        <div className={displayNew ? 'chat-welcome' : 'chat-conversation'}>
-          {displayNew ? <>
-            <h2 className="chat-column">{t('有什么想一起做？')}</h2>
-            {!id && <div className="chat-actions chat-column chat-welcome-dir"><Button className="chat-workspace" variant="outline" size="sm" aria-label={t('选择工作目录')} onClick={() => setPanel({ kind: 'directories' })} disabled={!!unresolvedCreation || pending['send:'] || pending['upload:']}>
-              <FolderPlus /><span title={workspace ? workspaceLabel(t, workspace) : undefined}>{workspace ? workspaceLabel(t, workspace) : t('选择工作目录')}</span></Button></div>}
-          </> : <>
-            <div className="chat-scroller"><Thread key={id} conversation={conversation} messages={messages} onFileLink={openFileLink} receipt={receiptText} contentUrl={contentUrl} showImage={file => setImage({ file, id })}
-              openConversation={select} onInspectSubagent={(items, target, runId) => { setSubagentSelection({ items, runId }); setPanel({ kind: 'subagent', target }); }}
-              markRead={!sidebar && !panel && !image && !read.isError && conversation?.id === id ? markRead : undefined}
-              openHistory={runId => setPanel({ kind: 'history', target: runId })} answering={questionId => !!pending[`answer:${questionId}`] || unknown.some(receipt => (receipt.args.input as Record<string, unknown>).questionId === questionId)}
-              answer={(questionId, answer) => control('answer', { questionId, answer, runId: active?.runId }, `answer:${questionId}`)} /></div>
-            {unknown.filter(item => item.args.kind !== 'send' && item.args.kind !== 'message').map(item => <div key={item.requestKey} className="chat-column">{receiptText(item.requestKey)}</div>)}
-          </>}
-          {composer}
-          {displayNew && <>
-            {!id && !!unresolvedCreation && <div className="chat-receipt chat-column" role="status">{t('暂时无法确认新对话是否已创建。')} <Button variant="outline" size="xs" loading={pending.create} onClick={checkCreation}>{t('核对原请求')}</Button></div>}
-            <div className="chat-actions chat-column chat-prompts">
-              <Button size="sm" variant="outline" onClick={() => editDraft(id, t('帮我排查这个问题。先列出可能的原因，再逐一验证：'))}>{t('排查问题')}</Button>
-              <Button size="sm" variant="outline" onClick={() => editDraft(id, t('帮我把这个目标拆成可执行的步骤，并标出需要我决定的事项：'))}>{t('拆解任务')}</Button>
+        <div className="chat-task-workspace">
+          <div className="chat-task-main">
+            {parentId && <div className="chat-parent-banner">
+              <Badge variant="accent">{t('子代理对话')}</Badge>
+              {parent.isError ? <Alert>{t('父对话已删除或无法访问。')}</Alert> : <Button size="xs" variant="outline"
+                disabled={!parent.data} onClick={() => select(parentId)}>{t('返回父对话')}</Button>}
+            </div>}
+            <div className="chat-floating-actions chat-actions">
+              <InlineRenderer input={{ slot: 'chat.floating-actions', conversationId: id || undefined }} />
             </div>
-          </>}
+            {error && !panel && !selectedSubagent && <Alert>{error}</Alert>}
+            {read.isError && <Alert>{read.error.message} <Button variant="ghost" onClick={() => void read.refetch()}>{t('重试')}</Button></Alert>}
+            {id && read.isPending && !hasThread && <p role="status" className="chat-column">{t('正在读取对话…')}</p>}
+            <div className={displayNew ? 'chat-welcome' : 'chat-conversation'}>
+              {displayNew ? <>
+                <h2 className="chat-column">{t('有什么想一起做？')}</h2>
+                {!id && <div className="chat-actions chat-column chat-welcome-dir"><Button className="chat-workspace" variant="outline" size="sm" aria-label={t('选择工作目录')} onClick={() => setPanel({ kind: 'directories' })} disabled={!!unresolvedCreation || pending['send:'] || pending['upload:']}>
+                  <FolderPlus /><span title={workspace ? workspaceLabel(t, workspace) : undefined}>{workspace ? workspaceLabel(t, workspace) : t('选择工作目录')}</span></Button></div>}
+              </> : <>
+                <div className="chat-scroller"><Thread key={id} conversation={conversation} messages={messages} onFileLink={openFileLink} receipt={receiptText} contentUrl={contentUrl} showImage={file => setImage({ file, id })}
+                  taskActions={taskActions}
+                  markRead={!sidebar && !panel && !image && (!selectedSubagent || desktop) && !read.isError && conversation?.id === id ? markRead : undefined}
+                  openHistory={runId => setPanel({ kind: 'history', target: runId })} answering={questionId => !!pending[`answer:${questionId}`] || unknown.some(receipt => (receipt.args.input as Record<string, unknown>).questionId === questionId)}
+                  answer={(questionId, answer) => control('answer', { questionId, answer, runId: active?.runId }, `answer:${questionId}`)} /></div>
+                {unknown.filter(item => item.args.kind !== 'send' && item.args.kind !== 'message').map(item => <div key={item.requestKey} className="chat-column">{receiptText(item.requestKey)}</div>)}
+              </>}
+              <TaskDock key={id} active={activeTasks} finished={finishedTasks} actions={taskActions} dismiss={() => setFinished(undefined)} />
+              {composer}
+              {displayNew && <>
+                {!id && !!unresolvedCreation && <div className="chat-receipt chat-column" role="status">{t('暂时无法确认新对话是否已创建。')} <Button variant="outline" size="xs" loading={pending.create} onClick={checkCreation}>{t('核对原请求')}</Button></div>}
+                <div className="chat-actions chat-column chat-prompts">
+                  <Button size="sm" variant="outline" onClick={() => editDraft(id, t('帮我排查这个问题。先列出可能的原因，再逐一验证：'))}>{t('排查问题')}</Button>
+                  <Button size="sm" variant="outline" onClick={() => editDraft(id, t('帮我把这个目标拆成可执行的步骤，并标出需要我决定的事项：'))}>{t('拆解任务')}</Button>
+                </div>
+              </>}
+            </div>
+          </div>
+          {desktop && inspector && <aside className="chat-task-inspector" aria-label={t('子代理详情')} onKeyDown={event => {
+            if (event.key === 'Escape' && !event.defaultPrevented) { event.stopPropagation(); closeInspector(); }
+          }}>
+            <header className="chat-task-inspector-header"><h2>{t('子代理详情')}</h2>
+              <Button ref={inspectorClose} size="icon-sm" variant="ghost" aria-label={t('关闭子代理详情')} onClick={() => closeInspector()}><X aria-hidden="true" /></Button>
+            </header>
+            {inspector}
+          </aside>}
         </div>
       </div>
     </SplitWorkspace>
     {sidebar && <Sheet open container={surface.current} title={t('所有对话')} className="chat-sidebar-sheet" closeLabel={t('关闭会话列表')} onClose={() => setSidebar(false)}>{sidebarContent}</Sheet>}
-    {panel?.kind === 'subagent' && selectedSubagent && <Sheet open container={surface.current} closeLabel={t('关闭弹窗')} title={t('子代理详情')} className="chat-subagent-sheet" onClose={closePanel}>
-      {error && <Alert>{error}</Alert>}
-      <SubagentSheet items={subagents} selected={selectedSubagent} choose={target => setPanel({ kind: 'subagent', target })} open={select}
-        stop={runId => void action(`delegate-stop:${runId}`, async () => { await api('delegate-stop', { runId }); await read.refetch(); })}
-        stopping={selectedSubagent.execution === 'chrona' && !!pending[`delegate-stop:${selectedSubagent.runId}`]} />
-    </Sheet>}
-    {panel && panel.kind !== 'subagent' && !confirm && <Dialog open container={surface.current} closeLabel={t('关闭弹窗')} title={t(panels[panel.kind])} onClose={closePanel}>{error && <Alert>{error}</Alert>}{dialog}</Dialog>}
+    {!desktop && inspector && <Sheet open container={surface.current} closeLabel={t('关闭子代理详情')} title={t('子代理详情')} className="chat-subagent-sheet" onClose={() => closeInspector()}>{inspector}</Sheet>}
+    {panel && !confirm && <Dialog open container={surface.current} closeLabel={t('关闭弹窗')} title={t(panels[panel.kind])} onClose={closePanel}>{error && <Alert>{error}</Alert>}{dialog}</Dialog>}
     {panel && confirm && <AlertDialog open container={surface.current} title={t(panels[panel.kind])} message={t(panel.kind === 'delete' ? '删除后无法恢复对话及其附件。' : '保留消息记录，后续消息将使用新上下文。')} initialFocus={safeFocus} onClose={() => { setPanel(undefined); setError(''); }}>
       {error && <Alert>{error}</Alert>}<div className="chat-actions"><Button ref={safeFocus} variant="outline" onClick={() => setPanel(undefined)}>{t('取消')}</Button>
       <Button variant={panel.kind === 'delete' ? 'danger' : undefined} loading={pending.confirmation} disabled={panel.kind === 'delete' && !targetRow} onClick={() => panel.kind === 'delete' ? targetRow && deleteConversation(targetRow.id) : resetContext()}>{t(panel.kind === 'delete' ? '删除对话' : '清空上下文')}</Button></div>

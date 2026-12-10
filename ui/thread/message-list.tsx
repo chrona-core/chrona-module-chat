@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ComponentProps, type ReactNode } from 'react';
+import { useEffect, useRef, type ReactNode } from 'react';
 import { useTranslation } from '../../locale';
 import { Button, ConversationKit, DecisionCard, InlineRenderer, Input, Markdown, Textarea } from '@chrona/web-ui';
 import type { Attachment, ChatMessage, Conversation, Run } from '../../view-types';
@@ -7,6 +7,7 @@ import { latestUsage } from '../../controller/provider-telemetry';
 import { CopyReplyButton, MessageFooter } from './message-footer';
 import { renderInlineCode, renderInlineTable, RunContent, type FileLinkClick } from './tool-trace';
 import { runTranscriptBlocks, runUserMessages } from './run-transcript';
+import type { TaskActions } from './subagent-card';
 
 const { MessageScroller, MessageItem, UserBubble } = ConversationKit;
 function runPlainText(run?: Run, fallback?: string) {
@@ -40,13 +41,12 @@ function Question({ item, disabled, answer }: { item: NonNullable<Run['interacti
   </DecisionCard>;
 }
 
-export function Thread({ conversation, messages, contentUrl, showImage, answer, answering, openHistory, receipt, onFileLink, markRead, onInspectSubagent, openConversation }: {
+export function Thread({ conversation, messages, contentUrl, showImage, answer, answering, openHistory, receipt, onFileLink, markRead, taskActions }: {
   conversation?: Conversation; messages: ChatMessage[]; contentUrl(file: Attachment): string; showImage(file: Attachment): void;
   answer(id: string, value: unknown): void; answering(id: string): boolean; openHistory(runId: string): void;
   receipt(id: string): ReactNode;
   onFileLink?: FileLinkClick;
-  onInspectSubagent?: ComponentProps<typeof RunContent>['onInspectSubagent'];
-  openConversation?(id: string): void;
+  taskActions: TaskActions;
   markRead?(id: string, replyId: string): Promise<void>;
 }) {
   const t = useTranslation();
@@ -99,7 +99,7 @@ export function Thread({ conversation, messages, contentUrl, showImage, answer, 
         <Markdown content={message.text} renderCode={renderInlineCode} renderTable={renderInlineTable} onLinkClick={onFileLink ? href => onFileLink(href) : undefined} />
       </div>;
       return <MessageItem key={message.id} author={t('助手')} time={message.at} actions={copyable ? <CopyReplyButton text={copyable} /> : undefined}>
-        {message.run ? <RunContent run={message.run} conversationId={id} fallback={message.text} openHistory={openHistory} onFileLink={onFileLink} baseDir={conversation?.workspace?.path} unread={unread} onInspectSubagent={onInspectSubagent} openConversation={openConversation}
+        {message.run ? <RunContent run={message.run} conversationId={id} fallback={message.text} openHistory={openHistory} onFileLink={onFileLink} baseDir={conversation?.workspace?.path} unread={unread} taskActions={taskActions}
           renderUser={item => {
             const input = inputs?.confirmed.get(item);
             return input && <div className="chat-run-user">{renderUser(input, item.at || input.at)}</div>;
@@ -114,7 +114,7 @@ export function Thread({ conversation, messages, contentUrl, showImage, answer, 
         </div>}
       </MessageItem>;
     })}
-    {active && <MessageItem author={t('助手')} actions={<CopyReplyButton text={runPlainText(active)} />}><RunContent run={active} conversationId={conversation?.id} openHistory={openHistory} onFileLink={onFileLink} baseDir={conversation?.workspace?.path} onInspectSubagent={onInspectSubagent} openConversation={openConversation}
+    {active && <MessageItem author={t('助手')} actions={<CopyReplyButton text={runPlainText(active)} />}><RunContent run={active} conversationId={conversation?.id} openHistory={openHistory} onFileLink={onFileLink} baseDir={conversation?.workspace?.path} taskActions={taskActions}
       renderUser={item => {
         const input = activeInputs?.confirmed.get(item);
         return input && <div className="chat-run-user">{renderUser(input, item.at || input.at)}</div>;

@@ -4,7 +4,7 @@ import type { ReactNode } from 'react';
 import type { useTranslation } from '../locale';
 import type { ProjectBinding } from '../view-types';
 
-export type Panel = 'model' | 'settings' | 'scope' | 'delivery' | 'history' | 'subagent' | 'rename' | 'delete' | 'context' | 'directories' | 'project-create' | 'project-edit' | 'project-remove' | 'project-save';
+export type Panel = 'model' | 'settings' | 'scope' | 'delivery' | 'history' | 'rename' | 'delete' | 'context' | 'directories' | 'project-create' | 'project-edit' | 'project-remove' | 'project-save';
 
 export function workspaceLabel(t: ReturnType<typeof useTranslation>, binding: ProjectBinding) {
     return `${binding.locality === 'local' ? t('本机') : binding.hostName} · ${binding.path}`;

@@ -82,6 +82,7 @@ export type Delivery = {
 export type Conversation = {
   id: string; title: string; pinned: boolean; archived: boolean; draft: string; revision: number;
   origin?: { moduleId: string; name: string };
+  delegation?: { parentConversationId: string };
   workspace?: ConversationWorkspace | null;
   autoTools?: boolean; updatedAt?: string; attachments: Attachment[]; active: Run | null; operations: Operation[];
   settings: { providerId: string; model: string; thinking: string; tools: ToolTarget[]; confirmTools?: Record<string, string[] | false>; confirmationTimeoutSeconds?: number };

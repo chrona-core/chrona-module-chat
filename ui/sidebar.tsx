@@ -44,9 +44,8 @@ export function Sidebar({ id, active, rows, projects, catalog, search, setSearch
     return <span className="chat-unread-dot" role="img" aria-label={label} title={label} />;
   }
   function renderRow(row: ConversationSummary, hideOrigin = false) {
-    const liveState = row.id === id && active && !active.ended
-      ? (active.interactions?.some(item => item.status === 'pending') ? 'waiting' : 'running')
-      : row.runState;
+    const liveState = row.runState === 'waiting' || row.id === id && active?.interactions?.some(item => item.status === 'pending')
+      ? 'waiting' : row.id === id && active && !active.ended && !active.error && !active.executionError ? 'running' : row.runState;
     const origin = !hideOrigin && row.origin ? channelDisplayName(row.origin.name) : '';
     const workspace = row.workspace && !row.workspace.projectId ? workspaceLabel(t, row.workspace) : '';
     return <li key={row.id} data-selected={row.id === id} data-run-state={liveState}>

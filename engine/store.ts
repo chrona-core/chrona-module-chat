@@ -5,6 +5,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { defaultConfirmationTimeoutSeconds, validateTools } from '../tool-selection';
 import { Observations } from '../observations';
 import { sameWorkspace } from '../projects';
+import { latestSubagents } from '../subagent-projections';
 import type { Conversation, ConversationWorkspace, Project, ProjectBinding } from '../view-types';
 import { hasCompletedReply, latestCompletedReply, replyReadState, searchConversations } from './conversation-list';
 import type { DelegatedConversation, Delegation } from './delegations';
@@ -112,17 +113,24 @@ export class ConversationStore {
         !!run?.transcript?.some((entry: TranscriptRecord) => entry.kind === 'text' && entry.thinking !== true && typeof entry.text === 'string' && entry.text.trim())) };
   }
   private *conversationRows() {
-    const parentsWaiting = new Set(this.db.query<{ id: string }, []>(`SELECT DISTINCT json_extract(value,'$.delegation.parentConversationId') AS id
+    const children = this.db.query<{ id: string; waiting: number; running: number }, []>(`SELECT json_extract(value,'$.delegation.parentConversationId') AS id,
+      NOT COALESCE(json_extract(value,'$.active.stopRequested'),0) AND EXISTS (
+        SELECT 1 FROM json_each(conversations.value,'$.active.interactions') WHERE json_extract(json_each.value,'$.status')='pending') AS waiting,
+      json_type(value,'$.active.runId')='text' AND COALESCE(json_extract(value,'$.active.observedStatus'),json_extract(value,'$.active.status'),'') != 'queued'
+        AND json_extract(value,'$.active.executionError') IS NULL AS running
       FROM conversations WHERE json_extract(value,'$.active.key')=json_extract(value,'$.delegation.requestKey')
-      AND NOT COALESCE(json_extract(value,'$.active.stopRequested'),0) AND NOT COALESCE(json_extract(value,'$.active.ended'),0)
-      AND EXISTS (SELECT 1 FROM json_each(conversations.value,'$.active.interactions') WHERE json_extract(json_each.value,'$.status')='pending')`).all().map(row => row.id));
+      AND NOT COALESCE(json_extract(value,'$.active.ended'),0)`).all();
+    const parentsWaiting = new Set(children.filter(child => child.waiting).map(child => child.id));
+    const parentsRunning = new Set(children.filter(child => child.running).map(child => child.id));
     for (const row of this.db.query<{ value: string }, []>("SELECT value FROM conversations WHERE json_type(value,'$.delegation') IS NULL").iterate()) {
       const conversation = JSON.parse(row.value) as Conversation & { readReplyId?: string | null };
       const { messages, operations, active, deliveries: _deliveries, context: _context, attachments: _attachments,
         draft: _draft, settings: _settings, readReplyId: _readReplyId, ...c } = conversation;
       const lastRun = messages.at(-1)?.run;
-      const waiting = parentsWaiting.has(c.id) || active?.interactions?.some(item => item.status === 'pending') === true;
-      const running = !!(active && !active.ended && !active.executionError && !active.error) || operations?.some(pending) === true;
+      const providerTasks = [...latestSubagents([...messages.map(message => message.run), active]).values()].filter(item => item.execution === 'provider');
+      const waiting = parentsWaiting.has(c.id) || active?.interactions?.some(item => item.status === 'pending') === true || providerTasks.some(item => item.status === 'waiting');
+      const running = parentsRunning.has(c.id) || !!(active && !active.ended && !active.executionError && !active.error) ||
+        operations?.some(pending) === true || providerTasks.some(item => item.status === 'running');
       const failed = !!(active?.executionError || active?.error || (!active && (lastRun?.executionError || lastRun?.error)));
       const runState = waiting ? 'waiting' as const : running ? 'running' as const : failed ? 'error' as const : undefined;
       const { latestCompletedReply, unread } = replyReadState(conversation);

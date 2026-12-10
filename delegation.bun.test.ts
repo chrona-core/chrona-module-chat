@@ -195,6 +195,24 @@ test('[CHAT-063] child is hidden from history and search, but readable and stopp
   expect(await chat.json('delegate-stop', { runId: child.runId }, { kind: 'module', module: 'web', moduleId: 'fixture-web', hash: 'web-hash' })).toMatchObject({ status: 'cancelled' });
 });
 
+test('[CHAT-069] an idle parent retains its background child status in the sidebar list', async () => {
+  const { chat, parent, delegate } = await setup();
+  const child = await delegate('background');
+  const archived = chat.store.get(parent.id);
+  archived.messages.push({ id: 'archived', role: 'assistant', text: 'Parent finished', run: { ...archived.active, ended: true, executionError: 'Parent error' } });
+  archived.active = null;
+  chat.store.save(archived);
+  expect(await chat.json('list', { statuses: ['running'] })).toMatchObject({ items: [{ id: parent.id, runState: 'running' }] });
+  const delegated = chat.store.get(child.id);
+  delegated.active.interactions = [{ id: 'approval', status: 'pending' }];
+  chat.store.save(delegated);
+  expect(await chat.json('list', { statuses: ['waiting'] })).toMatchObject({ items: [{ id: parent.id, runState: 'waiting' }] });
+  expect(await chat.json('read', { id: child.id, cached: true })).toMatchObject({ delegation: { parentConversationId: parent.id } });
+  delegated.active = null;
+  chat.store.save(delegated);
+  expect(await chat.json('list', { statuses: ['error'] })).toMatchObject({ items: [{ id: parent.id, runState: 'error' }] });
+});
+
 test('[CHAT-064] approval releases bounded callback wait and reaches parent reads, timeline and sidebar', async () => {
   const { chat, parent, parentRunId, delegate, scope } = await setup(true);
   const launch = chat.holdNext('agent.run');

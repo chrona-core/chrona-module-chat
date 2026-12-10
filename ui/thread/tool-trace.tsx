@@ -3,35 +3,14 @@ import { Button, CodeBlock, InlineRenderer, Markdown, type MarkdownTableInput } 
 import { Terminal } from 'lucide-react';
 import { readImagePath } from '../../file-links';
 import { useTranslation } from '../../locale';
-import type { Run, SubagentProjection, TranscriptItem, TranscriptUser } from '../../view-types';
+import { parseToolArgs, summarizeToolArgs } from '../../tool-arguments';
+import type { Run, TranscriptItem, TranscriptUser } from '../../view-types';
 import { CopyReplyButton } from './message-footer';
 import { runTranscriptBlocks } from './run-transcript';
 import { readToolBatch } from './tool-batch';
 
-import { SubagentCard } from './subagent-card';
+import { SubagentCard, type TaskActions } from './subagent-card';
 import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceLine } from './trace';
-
-function parseToolArgs(raw?: string): unknown {
-  if (!raw) return undefined;
-  try { return JSON.parse(raw); }
-  catch (error) {
-    if (!(error instanceof SyntaxError)) throw error;
-    return /^\s*[\[{]/.test(raw) ? undefined : raw;
-  }
-}
-
-function summarizeToolArgs(args: unknown) {
-  if (typeof args === 'string') return args;
-  if (!args || typeof args !== 'object' || Array.isArray(args)) return '';
-  const fields = Object.entries(args);
-  for (const key of ['command', 'path', 'file_path', 'filePath', 'query', 'url', 'pattern']) {
-    const value = fields.find(([name]) => name === key)?.[1];
-    if (typeof value === 'string' && value.trim()) return value;
-  }
-  return fields.flatMap(([key, value]) =>
-    typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean' ? [`${key}=${value}`] : [],
-  ).slice(0, 3).join(' · ');
-}
 
 function editChanges(args: unknown) {
   if (!args || typeof args !== 'object') return undefined;
@@ -135,10 +114,9 @@ function Reasoning({ text, running }: { text: string; running: boolean }) {
   </TraceCollapsible></Trace>;
 }
 
-export function RunContent({ run, conversationId, fallback, openHistory, onFileLink, baseDir, unread, onInspectSubagent, openConversation, renderUser }: {
+export function RunContent({ run, conversationId, fallback, openHistory, onFileLink, baseDir, unread, taskActions, renderUser }: {
   run: Run; conversationId?: string; fallback?: string; openHistory(runId: string): void; onFileLink?: FileLinkClick; baseDir?: string; unread?: boolean;
-  onInspectSubagent?(items: SubagentProjection[], selectedId: string, runId?: string): void;
-  openConversation?(id: string): void;
+  taskActions: TaskActions;
   renderUser?(item: TranscriptUser): ReactNode;
 }) {
   const t = useTranslation();
@@ -155,8 +133,7 @@ export function RunContent({ run, conversationId, fallback, openHistory, onFileL
   return <>
     {blocks.map((block, index) => <Fragment key={index}>
       {block.kind === 'text' ? renderText(block.text) : block.kind === 'thinking' ? <Reasoning text={block.text} running={!!block.partial} />
-        : block.kind === 'user' ? renderUser?.(block.item) : block.kind === 'subagents' ? <SubagentCard items={block.items}
-        inspect={onInspectSubagent && (id => onInspectSubagent(block.items, id, run.runId))} openConversation={openConversation} /> : <ToolGroup total={block.steps.length}
+        : block.kind === 'user' ? renderUser?.(block.item) : block.kind === 'subagents' ? <SubagentCard items={block.items} actions={taskActions} /> : <ToolGroup total={block.steps.length}
         complete={block.steps.filter(step => step.result && !step.result.error).length}
         failed={block.steps.filter(step => step.result?.error || (!step.result && run.ended)).length}>
         {block.steps.map(({call, result}, i) => {

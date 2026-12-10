@@ -45,10 +45,12 @@
     "registration-checks.ts",
     "state-checks.ts",
     "state.test.ts",
+    "subagent-projections.ts",
     "test-support/host-style.css",
     "test-support/observation-chat.ts",
     "test-support/registration-test.mjs",
     "test.ts",
+    "tool-arguments.ts",
     "tool-selection.ts",
     "tsconfig.json",
     "ui.css",
@@ -64,6 +66,7 @@
     "ui/thread/run-transcript.ts",
     "ui/thread/subagent-card.tsx",
     "ui/thread/subagent-sheet.tsx",
+    "ui/thread/subagent-tasks.ts",
     "ui/thread/subagent.bun.test.ts",
     "ui/thread/tool-batch.bun.test.ts",
     "ui/thread/tool-batch.ts",
@@ -77,11 +80,11 @@
   "artifacts": [
     {
       "path": "dist/ui.js",
-      "sha256": "f9ab680282fbda58f58037f7c69dbc86b63b2b6c0c79ef8d45df6ee20adb7dd3"
+      "sha256": "7885042ae6743a15b143b9e9a0ec7bc85c45150be3f008cd709c831f1a9cde3c"
     },
     {
       "path": "dist/ui.css",
-      "sha256": "3b2296254da7d0550d782a10e88b1d07c8dab288f4fe5b561cb5e638d2d6a028"
+      "sha256": "daaa554f9d175940b40365273080186b75e6a265aa0f49de2beaefd1a7778b9c"
     }
   ],
   "build": {
