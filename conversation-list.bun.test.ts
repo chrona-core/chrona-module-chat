@@ -151,7 +151,7 @@ test('[CHAT-058] reading legacy history does not mark the first newly archived o
   await Bun.sleep(5);
   const published = chat.holdNext('fixture-web.publish');
   const completed = await finish(chat, c, 'succeeded', 'first new archived reply');
-  expect((await published.started).args).toEqual({ topic: 'conversation.updated', payload: { id: c.id }, invalidate: ['runs', 'today', 'recent-chat'] });
+  expect((await published.started).args).toEqual({ topic: 'conversation.updated', payload: { id: c.id, list: true }, invalidate: ['runs', 'today', 'recent-chat'] });
   published.release({ subscribers: 0 });
   expect(completed).toMatchObject({ active: null, unread: true, latestCompletedReply: { id: runId, at: expect.any(String) } });
   expect(await read(chat, c.id, false)).toMatchObject({ unread: true });
@@ -224,7 +224,7 @@ test('[CHAT-058] a tool-only or empty failed run keeps the previous output, whil
   const empty = await chat.send(archived, 'empty', 'return no text');
   expect(await finish(chat, empty, 'succeeded')).toMatchObject({ unread: false, latestCompletedReply: { id: withTextId } });
 
-  const qq = { kind: 'module', module: 'qq', moduleId: 'fixture-qq', hash: 'qq-hash' } as const;
+  const qq = { kind: 'module', module: 'qq', moduleId: 'fixture-qq', hash: 'fixture-qq-version' } as const;
   const channel = await chat.json<{ id: string }>('channel-open', { requestKey: 'notice' }, qq);
   const notice = await chat.json<{ id: string }>('channel-record-notice', { id: channel.id, requestId: 'notification', text: 'searchable notification' }, qq);
   expect(await read(chat, channel.id)).toMatchObject({ unread: false, latestCompletedReply: null });

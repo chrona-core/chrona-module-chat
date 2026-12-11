@@ -17,6 +17,7 @@ const defaultTitle = '新会话';
 const activeRunFilter = "json_type(value,'$.active.runId')='text' OR json_extract(value,'$.active.key')=json_extract(value,'$.delegation.requestKey')";
 export type ConversationOrigin = { moduleId: string; name: string };
 export type ChannelImage = { name: string; mime: string; base64: string };
+type UploadImage = { name: string; mime: string; bytes: Buffer };
 export const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 function conversationTitle(conversation: { title: string; titleExplicit?: boolean; messages: { role: string; text?: string }[] }) {
   if (conversation.title !== defaultTitle || conversation.titleExplicit) return conversation.title;
@@ -283,10 +284,10 @@ export class ConversationStore {
       return { deleted: id };
     }).immediate();
   }
-  protected storeImage(args: ChannelImage, id: string = randomUUID()) {
+  protected storeImage(args: ChannelImage | UploadImage, id: string = randomUUID()) {
     const types: any = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp' };
     if (!types[args.mime]) throw Error('仅支持 PNG、JPEG、GIF、WebP；PDF 不支持自动解析');
-    const bytes = Buffer.from(args.base64, 'base64');
+    const bytes = 'bytes' in args ? args.bytes : Buffer.from(args.base64, 'base64');
     if (!bytes.length || bytes.length > 2 * 1024 * 1024) throw Error('单张图片须小于2MiB');
     const magic = (args.mime === 'image/png' && [137, 80, 78, 71, 13, 10, 26, 10].every((byte, index) => bytes[index] === byte)) || (args.mime === 'image/jpeg' && bytes[0] === 255 && bytes[1] === 216) || (args.mime === 'image/gif' && bytes.toString('ascii', 0, 3) === 'GIF') || (args.mime === 'image/webp' && bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP');
     if (!magic) throw Error('图片内容与格式不匹配');
@@ -294,7 +295,7 @@ export class ConversationStore {
     writeFileSync(join(this.content, file), new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength), { mode: 0o600 });
     return { id, file, ref: 'chat/' + file, name: String(args.name).slice(0, 200), mime: args.mime, size: bytes.length };
   }
-  upload(id: string, args: ChannelImage) {
+  upload(id: string, args: ChannelImage | UploadImage) {
     const c = this.get(id);
     if (c.attachments.length >= 10) throw Error('最多10个附件');
     c.attachments.push(this.storeImage(args));
@@ -309,10 +310,14 @@ export class ConversationStore {
     unlinkSync(join(this.content, a.file)); c.revision++;
     return this.save(c);
   }
-  image(id: string, attachmentId: string) {
+  imageFile(id: string, attachmentId: string) {
     const c = this.get(id), a = [...c.attachments, ...c.messages.flatMap((m: any) => m.attachments ?? [])].find((a: any) => a.id === attachmentId);
     if (!a) throw Object.assign(new Error('附件不属于此会话'), { code: 'not_found' });
-    return { mime: a.mime, base64: readFileSync(join(this.content, a.file)).toString('base64') };
+    return { mime: a.mime as string, path: join(this.content, a.file) };
+  }
+  image(id: string, attachmentId: string) {
+    const { mime, path } = this.imageFile(id, attachmentId);
+    return { mime, base64: readFileSync(path).toString('base64') };
   }
   newContext(id: string, confirmed: boolean) {
     const c = this.get(id);

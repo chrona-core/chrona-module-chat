@@ -4,9 +4,8 @@ import { digest, now, pending, stable, type ChannelImage, type ConversationOrigi
 export class Store extends RunReconciler {
   hookScope(turn: { conversationId: string; messageId: string; channelModuleId?: string; admission?: string }, mindModuleId?: string) {
     // The kernel can request scope as soon as the prepared send is dispatched.
-    const operation = this.db.query<{ source: string | null; origin: string | null; quote: string | null }, [string, string]>(`
-      SELECT json_extract(op.value,'$.args.turnSource') AS source, json_extract(c.value,'$.origin.moduleId') AS origin,
-        json_extract(op.value,'$.input.quote') AS quote
+    const operation = this.db.query<{ source: string | null; origin: string | null }, [string, string]>(`
+      SELECT json_extract(op.value,'$.args.turnSource') AS source, json_extract(c.value,'$.origin.moduleId') AS origin
       FROM conversations c, json_each(c.value,'$.operations') op
       WHERE c.id=? AND json_extract(op.value,'$.key')=? AND json_extract(op.value,'$.kind')='send' LIMIT 1`
     ).get(turn.conversationId, turn.messageId);
@@ -15,11 +14,19 @@ export class Store extends RunReconciler {
     if (source.channelModuleId !== turn.channelModuleId || source.admission !== turn.admission) return {};
     const channelModuleId = turn.channelModuleId === operation.origin ? turn.channelModuleId : undefined;
     const contextModuleId = turn.admission && turn.admission === this.observations.admission(turn.conversationId) ? mindModuleId : undefined;
-    const quote = channelModuleId ? operation.quote : undefined;
-    const channel = channelModuleId ? { channelModuleId, ...(quote ? { quote } : {}) } : {};
+    const channel = channelModuleId ? { channelModuleId } : {};
     if (!contextModuleId) return channel;
     const scope = this.observations.scopeTool();
     return { ...channel, contextModuleId, epoch: scope.epoch, scopeRevision: scope.revision };
+  }
+  channelQuote(runId: string, moduleId: string, quoteRef: string) {
+    return this.db.query<{ conversationId: string; requestId: string }, [string, string, string]>(`
+      SELECT c.id AS conversationId, json_extract(op.value,'$.input.requestId') AS requestId
+      FROM conversations c, json_each(c.value,'$.operations') op
+      WHERE json_extract(c.value,'$.active.runId')=? AND json_extract(c.value,'$.origin.moduleId')=?
+        AND NOT COALESCE(json_extract(c.value,'$.active.ended'),0)
+        AND json_extract(op.value,'$.kind')='send' AND json_extract(op.value,'$.key')=json_extract(c.value,'$.active.key')
+        AND json_extract(op.value,'$.input.quoteRef')=?`).get(runId, moduleId, quoteRef);
   }
   channelConversation(id: string, moduleId: string) {
     const row = this.db.query<{value: string}, [string]>('SELECT value FROM conversations WHERE id=?').get(id);
@@ -39,14 +46,14 @@ export class Store extends RunReconciler {
     }
     return { id: messageId, at };
   }
-  async channelMessage(id: string, origin: ConversationOrigin, requestId: string, text: string, images: ChannelImage[], quote?: string) {
+  async channelMessage(id: string, origin: ConversationOrigin, requestId: string, text: string, images: ChannelImage[], quote?: string, quoteRef?: string) {
     const c = this.channelConversation(id, origin.moduleId);
     if (!c) return null;
     const key = `channel:${digest(stable([origin.moduleId, id, requestId]))}`;
-    const input = { text, quote, images: images.map(({name, mime, base64}) => ({ name, mime, digest: digest(base64) })) };
+    const input = { text, quote, ...(quoteRef ? { quoteRef, requestId } : {}), images: images.map(({name, mime, base64}) => ({ name, mime, digest: digest(base64) })) };
     const current = await this.reconcile(id, false);
     const kind = current.operations.find((op: any) => op.key === key)?.kind ??
-      (current.active?.runActive && text.trim() && !images.length && !quote ? 'message' : 'send');
+      (current.active?.runActive && text.trim() && !images.length && !quote && !quoteRef ? 'message' : 'send');
     const result = await this.operate(id, key, kind, input, kind === 'send' ? images : undefined);
     return this.channelResult(result, key);
   }

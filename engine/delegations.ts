@@ -88,7 +88,8 @@ export function projectDelegation(c: DelegatedConversation, liveReply?: string |
     !!d.stopReason && !run && operation?.status === 'rejected';
   const status = cancelled ? 'cancelled' : pending ? 'waiting' : error ? 'failed' :
     run?.ended && !run.stopRequested || archived ? 'completed' : run?.runId && (run.observedStatus ?? run.status) !== 'queued' ? 'running' : 'queued';
-  const transcript = (run?.transcript ?? []).filter(item => item.kind !== 'user' && !(item.kind === 'text' && item.thinking));
+  const transcript = (run?.transcript ?? []).filter((item): item is Parameters<typeof step>[0] =>
+    item.kind !== 'user' && !(item.kind === 'text' && item.thinking));
   let summary = active === run ? liveReply || run?.liveReply : undefined;
   for (let index = transcript.length - 1; !summary && index >= 0; index--) {
     const item = transcript[index]!;

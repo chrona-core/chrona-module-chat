@@ -4,17 +4,21 @@ import type { Store } from './engine/channels';
 import type { Conversation } from './view-types';
 
 export function observeConversations(store: Store) {
- const live = new Map<string, { runId: string; reply?: string | null; transcript?: NonNullable<Conversation['active']>['transcript'] }>();
+ const live = new Map<string, { runId: string; sequence?: number; reply?: string | null; transcript?: NonNullable<Conversation['active']>['transcript'] }>();
  const pendingPublications = new Map<string, boolean>();
  const publishConversation = AsyncResource.bind(async (id: string, invalidate = false) => {
   const moduleId = chrona.dependencies.web;
   if (!moduleId) return;
   try {
-   await chrona.call({ moduleId, tool: 'publish' }, { topic: 'conversation.updated', payload: { id }, ...(invalidate ? { invalidate: ['runs', 'today', 'recent-chat'] } : {}) });
+   await chrona.call({ moduleId, tool: 'publish' }, { topic: 'conversation.updated', payload: { id, list: invalidate }, ...(invalidate ? { invalidate: ['runs', 'today', 'recent-chat'] } : {}) });
   } catch (error) {
    pendingPublications.set(id, (pendingPublications.get(id) ?? false) || invalidate);
    console.error(JSON.stringify({ component: 'chat', event: 'web_publish_failed', id, error: String(error) }));
   }
+ });
+ const publishOutput = AsyncResource.bind(async (payload: { id: string; runId: string; after: number; sequence: number; from: number; text: string }) => {
+  const moduleId = chrona.dependencies.web;
+  if (moduleId) await chrona.call({ moduleId, tool: 'publish' }, { topic: 'conversation.output', payload });
  });
  function visibleRun(run: Conversation['active'], reply?: string | null) {
   return JSON.stringify(run && [run.runId, run.transcript, run.events?.length, run.interactions, run.ended, run.observedStatus, run.stopRequested, run.stopConfirmed, run.executionError, run.error, reply]);
@@ -46,13 +50,21 @@ export function observeConversations(store: Store) {
       return;
      }
      const previous = live.get(row.id);
-     const next = await (row.delegation ? store.reconcileDelegation(row.id) : store.reconcile(row.id, false)) as Conversation;
+     const next = await (row.delegation ? store.reconcileDelegation(row.id) : store.reconcile(row.id, false, 8_000)) as Conversation;
      const visible = next.active;
      if (visible) delay = Math.min(delay, Math.max(250, Math.min(store.runReadRetryAt(visible.runId), deadline) - Date.now()));
-     if (visible?.runId && !visible.ended) live.set(row.id, {runId: visible.runId, reply: visible.liveReply, transcript: visible.transcript});
-     else live.delete(row.id);
      const ended = !visible || !run.ended && !!visible.ended;
-     if (ended || visibleRun(run && previous && previous.runId === run.runId ? { ...run, transcript: previous.transcript } : run, previous?.reply) !== visibleRun(visible, visible?.liveReply)) await publishConversation(row.id, ended);
+     if (visible?.runId && !visible.ended && visible.outputSequence && visible.outputSequence !== previous?.sequence) {
+      const prior = previous?.runId === visible.runId ? previous : undefined;
+      const text = visible.liveReply ?? '', before = prior?.reply ?? '';
+      let from = 0;
+      while (from < before.length && before[from] === text[from]) from++;
+      await publishOutput({ id: row.id, runId: visible.runId, after: prior?.sequence ?? 0, sequence: visible.outputSequence,
+        from, text: text.slice(from) });
+     }
+     if (visible?.runId && !visible.ended) live.set(row.id, {runId: visible.runId, reply: visible.liveReply, transcript: visible.transcript, sequence: visible.outputSequence});
+     else live.delete(row.id);
+     if (ended || visibleRun(run && previous && previous.runId === run.runId ? { ...run, transcript: previous.transcript } : run, previous?.sequence === undefined ? previous?.reply : undefined) !== visibleRun(visible, visible?.outputSequence === undefined ? visible?.liveReply : undefined)) await publishConversation(row.id, ended);
      if (row.delegation && previous?.reply !== visible?.liveReply) await publishConversation(row.delegation.parentConversationId);
     } catch (error) {
      delay = Math.min(delay, 250);
@@ -63,7 +75,7 @@ export function observeConversations(store: Store) {
    console.error(JSON.stringify({ component: 'chat', event: 'foreground_inventory_failed', error: String(error) }));
   } finally {
    observing = false;
-   scheduleObservation(wakeRequested ? 250 : Math.min(delay, pendingPublications.size ? 1_000 : 10_000));
+   if (wakeRequested || delay < 10_000 || pendingPublications.size) scheduleObservation(wakeRequested ? 0 : Math.min(delay, 1_000));
    wakeRequested = false;
   }
  }
@@ -71,10 +83,10 @@ export function observeConversations(store: Store) {
   if (disconnected) return;
   if (observing) { wakeRequested = true; return; }
   clearTimeout(observationTimer);
-  scheduleObservation(250);
+  scheduleObservation(0);
  }
  const observeDetached = AsyncResource.bind(() => void observe());
- scheduleObservation(10_000);
+ scheduleObservation(0);
  return { live, publishConversation, wakeObserver, close() { disconnected = true; clearTimeout(observationTimer); } };
 
 }

@@ -102,11 +102,11 @@ export async function runStateChecks() {
     assert.deepEqual(run.transcript,[n1,n2]);assert.equal(run.gaps?.length??0,0);
     mergeTranscript(run,[old,n1,{...n2,text:'new2 extended'}]);assert.equal(run.transcript.length,2);assert.equal(run.transcript[1].text,'new2 extended');
   });
-  await check('application upgrade retains messages and blocks old context',async f=>{
+  await check('application upgrade retains messages and submits the original context for rebind',async f=>{
     f.store.version='v1';await f.store.operate(f.id,'s','send',{});f.end();let c=await f.store.reconcile(f.id);f.store.version='v2';
     c=f.store.draft(f.id,{draft:'new'},c.revision);c=await f.store.operate(f.id,'after-upgrade','send',{});
     const runs = f.calls.filter((call:any)=>call.t==='agent.run');
-    assert.equal(runs.length,2); assert.equal(runs[1].a.contextId,undefined);
+    assert.equal(runs.length,2); assert.equal(runs[1].a.contextId,'ctx');
     assert.equal(c.messages.filter((m:any)=>m.role==='user').length,2);
   });
   await check('Pi blocks sharing timestamp retain ordered identity',async()=>{

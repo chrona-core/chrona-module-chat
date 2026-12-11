@@ -6,8 +6,8 @@ import { useTranslation } from '../../locale';
 const minZoom = 0.5;
 const maxZoom = 5;
 
-export function ChatImagePreview({ src, name, container, onClose }: {
-  src: string; name: string; container: HTMLElement | null; onClose: () => void;
+export function ChatImagePreview({ src, name, onClose }: {
+  src: string; name: string; onClose: () => void;
 }) {
   const t = useTranslation();
   const [zoom, setZoom] = useState(1);
@@ -26,7 +26,7 @@ export function ChatImagePreview({ src, name, container, onClose }: {
     viewport.addEventListener('wheel', wheel, { passive: false });
     return () => viewport.removeEventListener('wheel', wheel);
   }, [viewport]);
-  return <Dialog open container={container} closeLabel={t('关闭弹窗')} title={name} onClose={onClose}>
+  return <Dialog open closeLabel={t('关闭弹窗')} title={name} onClose={onClose}>
     <Stack row>
       <Button type="button" variant="ghost" size="icon-sm" aria-label={t('缩小')} disabled={zoom <= minZoom} onClick={() => changeZoom(-0.25)}><Minus /></Button>
       <Button type="button" variant="ghost" size="icon-sm" aria-label={t('放大')} disabled={zoom >= maxZoom} onClick={() => changeZoom(0.25)}><Plus /></Button>

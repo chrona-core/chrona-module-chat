@@ -96,8 +96,8 @@ test('channel notices stay in history and a quote travels separately from exact 
   const text = '/fixture  argument  \n';
   await store.channelMessage(id, origin, 'incoming', text, [], 'Quoted text');
   const args = calls.findLast(call => call.target === 'agent.run')!.args;
-  expect(args).toMatchObject({ prompt: text, tools: [], turnSource: { channelModuleId: origin.moduleId } });
-  expect(store.hookScope(args.turnSource, mindTarget.moduleId)).toEqual({ channelModuleId: origin.moduleId, quote: 'Quoted text' });
+  expect(args).toMatchObject({ prompt: `${text}\n\nQuoted message supplied with this input:\nQuoted text`, tools: [], turnSource: { channelModuleId: origin.moduleId } });
+  expect(store.hookScope(args.turnSource, mindTarget.moduleId)).toEqual({ channelModuleId: origin.moduleId });
   expect(store.hookScope({ ...args.turnSource, channelModuleId: 'another-channel' }, mindTarget.moduleId)).toEqual({});
   expect(store.get(id).messages).toContainEqual(expect.objectContaining({ id: saved!.id, text: notice }));
   await store.channelMessage(id, origin, 'more', '  还有呢\n', []);

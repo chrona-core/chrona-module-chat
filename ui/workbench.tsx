@@ -220,7 +220,7 @@ function Workbench() {
   const confirm = panel?.kind === 'delete' || panel?.kind === 'context';
   const displayNew = !hasThread && !read.isError && (!id || !!conversation);
   return <div ref={surface} className="chat-layout">
-    <SplitWorkspace sidebar={sidebarContent} sidebarLabel={t('所有对话')} mainLabel={t('对话')} sidebarOpen={desktopSidebarOpen} onSidebarOpenChange={toggleDesktopSidebar} mobileSidebarOpen={false}>
+    <SplitWorkspace toolbar="hidden" sidebar={sidebarContent} sidebarLabel={t('所有对话')} mainLabel={t('对话')} sidebarOpen={desktopSidebarOpen} onSidebarOpenChange={toggleDesktopSidebar} mobileSidebarOpen={false}>
       <div className="chat-main">
         <div className="chat-header">
           <Button className="chat-mobile-toggle" variant="ghost" size="icon-sm" aria-label={t('所有对话')} onClick={() => setSidebar(true)}><List size={16} strokeWidth={1.5} /></Button>
@@ -235,7 +235,7 @@ function Workbench() {
           </div>}
           {conversation?.workspace && <div className="chat-actions chat-workspace" data-remote={conversation.workspace.locality === 'remote'}>
             {conversation.workspace.locality === 'local' ? <Laptop size={14} /> : <Server size={14} />}
-            <WorkspacePath label={workspaceLabel(t, conversation.workspace)} container={surface.current} />
+            <WorkspacePath label={workspaceLabel(t, conversation.workspace)} />
           </div>}
         </div>
         <div className="chat-task-workspace">
@@ -286,14 +286,14 @@ function Workbench() {
         </div>
       </div>
     </SplitWorkspace>
-    {sidebar && <Sheet open container={surface.current} title={t('所有对话')} className="chat-sidebar-sheet" closeLabel={t('关闭会话列表')} onClose={() => setSidebar(false)}>{sidebarContent}</Sheet>}
-    {!desktop && inspector && <Sheet open container={surface.current} closeLabel={t('关闭子代理详情')} title={t('子代理详情')} className="chat-subagent-sheet" onClose={() => closeInspector()}>{inspector}</Sheet>}
-    {panel && !confirm && <Dialog open container={surface.current} closeLabel={t('关闭弹窗')} title={t(panels[panel.kind])} onClose={closePanel}>{error && <Alert>{error}</Alert>}{dialog}</Dialog>}
-    {panel && confirm && <AlertDialog open container={surface.current} title={t(panels[panel.kind])} message={t(panel.kind === 'delete' ? '删除后无法恢复对话及其附件。' : '保留消息记录，后续消息将使用新上下文。')} initialFocus={safeFocus} onClose={() => { setPanel(undefined); setError(''); }}>
+    {sidebar && <Sheet open title={t('所有对话')} className="chat-sidebar-sheet" closeLabel={t('关闭会话列表')} onClose={() => setSidebar(false)}>{sidebarContent}</Sheet>}
+    {!desktop && inspector && <Sheet open closeLabel={t('关闭子代理详情')} title={t('子代理详情')} className="chat-subagent-sheet" onClose={() => closeInspector()}>{inspector}</Sheet>}
+    {panel && !confirm && <Dialog open closeLabel={t('关闭弹窗')} title={t(panels[panel.kind])} onClose={closePanel}>{error && <Alert>{error}</Alert>}{dialog}</Dialog>}
+    {panel && confirm && <AlertDialog open title={t(panels[panel.kind])} message={t(panel.kind === 'delete' ? '删除后无法恢复对话及其附件。' : '保留消息记录，后续消息将使用新上下文。')} initialFocus={safeFocus} onClose={() => { setPanel(undefined); setError(''); }}>
       {error && <Alert>{error}</Alert>}<div className="chat-actions"><Button ref={safeFocus} variant="outline" onClick={() => setPanel(undefined)}>{t('取消')}</Button>
       <Button variant={panel.kind === 'delete' ? 'danger' : undefined} loading={pending.confirmation} disabled={panel.kind === 'delete' && !targetRow} onClick={() => panel.kind === 'delete' ? targetRow && deleteConversation(targetRow.id) : resetContext()}>{t(panel.kind === 'delete' ? '删除对话' : '清空上下文')}</Button></div>
     </AlertDialog>}
-    {image && <ChatImagePreview key={`${image.id}:${image.file.id}`} container={surface.current} name={image.file.name}
+    {image && <ChatImagePreview key={`${image.id}:${image.file.id}`} name={image.file.name}
       src={contentUrl(image.file, image.id)} onClose={() => setImage(undefined)} />}
   </div>;
 }

@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { moduleManifestSchema, type AgentProviderRegistration, type ProviderRunInput, type ProviderTranscriptItem } from "../Chrona/packages/contracts/src/steward";
 import { agent } from "../Chrona/packages/kernel/src/system/agent";
 import { registerAgentProvider } from "../Chrona/packages/kernel/src/agent/agent-provider";
+import { admitContextPrimitive } from "../Chrona/packages/kernel/src/agent/agent-context";
 import { createRuns, liveRuns } from "../Chrona/packages/kernel/src/execution/runs";
 import { selectContextTools } from "../Chrona/packages/kernel/src/agent/agent-context-tools";
 import { createTools } from "../Chrona/packages/kernel/src/tools";
@@ -81,7 +82,7 @@ async function fixture(nativeAuthor = false) {
   } };
   cleanups.push(async () => { await moduleSupervisor(ports).stop(); await db.$disconnect(); await rm(dataDir, { recursive: true, force: true }); await rm(dirname(databases.find(row => row.name === "main")!.file), { recursive: true, force: true }); });
   const startProperties = Object.fromEntries(["operationId", "runId", "token", "lane", "cwd", "sessionDir", "prompt", "systemPrompt", "resources", "callbacks", "model", "configurationRevision"].map(key => [key, string]));
-  Object.assign(startProperties, { sessionId: { type: ["string", "null"] }, deadline: { type: ["string", "null"] }, providerOptions: object, searchTools: { type: "boolean" }, execution: object, executionBudget: object, images: { type: "array", items: object }, extraTools: { type: "array", items: string }, hostPaths: { type: "array", items: string }, content: { type: "array", items: object } });
+  Object.assign(startProperties, { sessionId: { type: ["string", "null"] }, deadline: { type: ["string", "null"] }, providerOptions: object, searchTools: { type: "boolean" }, execution: object, executionBudget: object, images: { type: "array", items: object }, extraTools: { type: "array", items: string }, hostPaths: { type: "array", items: string } });
   Object.assign(startProperties, { tools: { type: 'array', items: object } });
   const backend = await db.module.create({ data: { workspaceId, name: "test-backend", status: "active", activeHash: "backend-v1" } });
   const manifest = moduleManifestSchema.parse({ name: backend.name, entry: "index.ts", tests: ["test.ts"], effects: [], keepAlive: true, uses: ["agent.register", "runtime-callback.event"], tools: Object.values(declaration.endpoints).map(name => ({ name, description: name, visibility: ["kernel"], ...(name === 'inspect' ? { readOnly: true } : {}), parameters: { type: "object", properties: name === 'inspect' ? { query: string, version: { type: 'number' }, args: object, operationId: string, configurationRevision: string } : name === "health" ? {} : name === "start" ? startProperties : name === "native" ? { operationId: string, request: object } : name === "transcript" ? { sessionDir: string, limit: { type: "number" } } : name === "complete" ? { commandKey: string, prompt: string, system: string, model: string, thinking: string, configurationRevision: string, maxOutputTokens: { type: "number" }, timeoutMs: { type: "number" } } : { operationId: string, message: string } }, output: {} })).concat([{ name: "configure", description: "Provider configuration", visibility: ["owner"], parameters: { type: "object", properties: {} }, output: {} }]) });
@@ -94,6 +95,15 @@ async function fixture(nativeAuthor = false) {
     return { kind: "module" as const, module: name, moduleId: row.id, hash: row.activeHash! };
   }
   const caller = await installCaller("entry-app");
+  async function upgrade(caller: { moduleId: string; hash: string }) {
+    await moduleSupervisor(ports).settleModule(caller.moduleId);
+    const row = await db.module.findUniqueOrThrow({ where: { id: caller.moduleId } });
+    const version = await db.moduleVersion.findUniqueOrThrow({ where: { moduleId_hash: { moduleId: caller.moduleId, hash: caller.hash } } });
+    const manifest = moduleManifestSchema.parse(version.manifest);
+    const hash = await installTestModuleVersion(ports, row, { ...manifest, description: "Continuation upgrade fixture" });
+    expect(hash).not.toBe(caller.hash);
+    return hash;
+  }
   async function invoke(name: string, args: Record<string, unknown>, key = name) { return agent.handle({ ports, workspaceId, caller, call: { id: key, key }, run: { eventKey: "execution:offline" } }, name, args); }
   async function run(key: string, extra: Record<string, unknown> = {}) { return await invoke("run", { prompt: "private-prompt", ...extra }, key) as { runId: string; contextId: string }; }
   async function claim(runId: string) {
@@ -103,7 +113,7 @@ async function fixture(nativeAuthor = false) {
     const input: ProviderRunInput = { runId, token: claimed!.token, lane: row.lane as "background", cwd: row.cwd, sessionDir: join(dataDir, "sessions", row.sessionId!, ".chrona", "sessions"), sessionId: null, prompt: row.prompt, systemPrompt: "system", resources: "configured", deadline: row.deadlineAt };
     return input;
   }
-  return { db, dataDir, ports, workspaceId, backendCaller, caller, installCaller, invoke, run, claim, requests,
+  return { db, dataDir, ports, workspaceId, backendCaller, caller, installCaller, upgrade, invoke, run, claim, requests,
     setOnline(value: boolean) { online = value; }, setRemoteHost(id: string) { remoteHostId = id; },
     setTranscript: (value: ProviderTranscriptItem[]) => { transcript = value; }, failNative: () => { nativeFails = true; }, unconfirmedStop: () => { confirmStop = false; } };
 }
@@ -140,6 +150,67 @@ test('a Chat local project launch reaches kernel admission with its selected cwd
     expect(run.cwd).toBe(canonical);
     expect(run.agentProvider?.providerOptions).toEqual({ model: 'fixture/model',
       __chronaTurnSource: { conversationId: conversation.id, messageId: 'local-project-run' } });
+  } finally { store.db.close(); }
+});
+
+test('[SDK-072] upgraded Chat uses the same native context and keeps old Run ownership', async () => {
+  const f = await fixture();
+  await registerAgentProvider(f.ports, f.workspaceId, f.backendCaller, declaration);
+  const chat = await f.installCaller('chat', ['agent.providers', 'agent.inspect']);
+  const callAs = (caller: typeof chat): Store['call'] => async (target, args, options) =>
+    (await callSync(f.ports, { ...kernelOrigin(f.workspaceId), caller }, target, args, options)).output;
+  const open = (caller: typeof chat) => {
+    const store = new Store(join(f.dataDir, 'upgrade-chat'), join(f.dataDir, 'upgrade-content'), callAs(caller));
+    store.version = caller.hash;
+    store.moduleId = caller.moduleId;
+    return store;
+  };
+  let store = open(chat);
+  try {
+    const conversation = store.create('offline', []);
+    const first = await store.operate(conversation.id, 'before-upgrade', 'send', { snapshot: { draft: 'Remember the first message', attachmentIds: [], settings: conversation.settings } });
+    const firstRun = first.active!.runId!;
+    const contextId = first.context!.contextId;
+    const runs = createRuns(f.ports, f.workspaceId);
+    const initial = (await runs.claimNext('foreground'))!;
+    expect(initial.runId).toBe(firstRun);
+    f.setTranscript([{ kind: 'text', at: new Date().toISOString(), id: 'first-answer', text: 'First answer' }]);
+    await runs.finish(firstRun, { outcome: 'finished', sessionId: 'native-thread', error: null }, { stopEvidence: 'provider_exited' });
+    const firstReceipt = await f.db.agentCommand.findFirstOrThrow({ where: { moduleId: chat.moduleId, operation: 'run' } });
+    const original = store.get(conversation.id).operations.find(op => op.key === 'before-upgrade')!;
+    expect(await callAs(chat)('agent.run', original.args, { key: original.key })).toMatchObject({ runId: firstRun });
+    expect((await store.reconcile(conversation.id, false)).active).toBeNull();
+    store.db.close();
+
+    const nextChat = { ...chat, hash: await f.upgrade(chat) };
+    const nextProvider = { ...f.backendCaller, hash: await f.upgrade(f.backendCaller) };
+    await registerAgentProvider(f.ports, f.workspaceId, nextProvider, declaration);
+    store = open(nextChat);
+    const other = await f.installCaller('other-chat');
+    await expect(callAs(other)('agent.run', { contextId, providerId: 'offline', prompt: 'Foreign caller' }, { key: 'foreign' }))
+      .rejects.toMatchObject({ code: 'not_found' });
+    await expect(admitContextPrimitive(f.ports, { workspaceId: f.workspaceId, ownerId: 'different-owner', caller: nextChat }, 'run', {
+      contextId, providerId: 'offline', prompt: 'Foreign owner', requestKey: 'foreign-owner', providerRegistration: true,
+    })).rejects.toMatchObject({ code: 'not_found' });
+    await expect(callAs(nextChat)('agent.read', { runId: firstRun })).rejects.toMatchObject({ code: 'not_found' });
+    const saved = store.get(conversation.id);
+    store.draft(conversation.id, { draft: 'Use the old conversation' }, saved.revision);
+    const second = await store.operate(conversation.id, 'after-upgrade', 'send', {});
+    expect(second.context).toMatchObject({ contextId, applicationHash: nextChat.hash });
+    expect(second.messages).toEqual(expect.arrayContaining([expect.objectContaining({ text: 'Remember the first message' })]));
+    const continued = (await runs.claimNext('foreground'))!;
+    expect(continued.runId).toBe(second.active!.runId!);
+    expect(continued.session?.providerSessionId).toBe('native-thread');
+    expect(await f.db.agentRunProvider.findUniqueOrThrow({ where: { runId: continued.runId } })).toMatchObject({ hash: nextProvider.hash });
+    expect(await f.db.agentRunAdmission.findUniqueOrThrow({ where: { runId: firstRun } })).toMatchObject({ hash: chat.hash });
+    expect(await f.db.agentCommand.findUniqueOrThrow({ where: { id: firstReceipt.id } })).toEqual(firstReceipt);
+    await expect(callAs(nextChat)('agent.run', original.args, { key: original.key })).rejects.toMatchObject({ code: 'forbidden', message: 'Call belongs to another application version' });
+    expect((await store.operate(conversation.id, 'after-upgrade', 'send', {})).active?.runId).toBe(continued.runId);
+    expect(await f.db.run.count({ where: { sessionId: contextId } })).toBe(2);
+    await expect(callAs(nextChat)('agent.stop', { runId: firstRun }, { key: 'old-stop' })).rejects.toMatchObject({ code: 'not_found' });
+    await runs.finish(continued.runId, { outcome: 'failed', sessionId: null, error: 'Lost stop evidence' });
+    await expect(callAs(nextChat)('agent.run', { contextId, providerId: 'offline', prompt: 'Too early' }, { key: 'still-running' }))
+      .rejects.toMatchObject({ code: 'conflict' });
   } finally { store.db.close(); }
 });
 

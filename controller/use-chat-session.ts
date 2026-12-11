@@ -38,7 +38,14 @@ export function useChatSession({ onSelect, closePanel, chooseModel }: {
   const projectList = useModuleQuery<{ items: Project[] }>('project', projectListArgs);
   const catalog = useModuleQuery<Catalog>('catalog', emptyArgs, { staleTime: 60_000 });
   const read = useModuleQuery<Conversation>('read', makeRead(id), { enabled: !!id, placeholderData: undefined, refetchOnWindowFocus: false, refetchOnReconnect: false });
-  const conversation = read.data;
+  type Stream = { id: string; runId: string; sequence: number; text: string };
+  const [stream, setStream] = useState<Stream>();
+  const streamRef = useRef<Stream | undefined>(undefined);
+  const snapshot = read.data;
+  const snapshotRun = snapshot?.active;
+  const conversation = snapshot && snapshotRun && stream?.id === id && stream.runId === snapshotRun.runId &&
+    stream.sequence > (snapshotRun.outputSequence ?? 0)
+    ? { ...snapshot, active: { ...snapshotRun, outputSequence: stream.sequence, liveReply: stream.text } } : snapshot;
   const active = conversation?.active;
   const { subscribe: subscribeDraft, readDraft, saveDraft, deleteDraft, storedDraft } = useDraftStorage();
   const draftEdits = useRef(new Map<string, number>());
@@ -61,13 +68,13 @@ export function useChatSession({ onSelect, closePanel, chooseModel }: {
   const model = conversation?.settings.model ?? newModel?.model ?? '';
   const providerConfig = catalog.data?.configs[providerId];
   const thinking = conversation?.settings.thinking ?? newModel?.thinking ?? '';
-  const openFileLink = (href: string, runProviderId?: string) => {
+  const openFileLink = (href: string, runProviderId?: string, runId?: string) => {
     const boundProvider = runProviderId || (workspace && eligible.length === 1 ? eligible[0]?.id : undefined);
     const baseDir = workspace?.path ?? (boundProvider ? catalog.data?.configs[boundProvider]?.environment?.defaultCwd : undefined);
     const file = parseChatFileLink(href, baseDir);
     if (!file || !openModalSlot) return false;
     openModalSlot({ slot: 'chat.file-preview', size: 'xl', title: file.name, fallbackCopyText: file.path,
-      props: { ...file, providerId: boundProvider, baseDir } });
+      props: { ...file, providerId: boundProvider, baseDir, ...(id && runId && { run: { id, runId } }) } });
     return true;
   };
   const remoteOffline = workspace?.locality === 'remote' && (catalog.isError || !!catalog.data && (providerId ? !available.some(provider => provider.id === providerId) : !available.length));
@@ -83,12 +90,29 @@ export function useChatSession({ onSelect, closePanel, chooseModel }: {
     await api('mark-read', { id: target, replyId });
     invalidate(target);
   }, [api, invalidate]);
+  useModuleEvent('conversation.output', event => {
+    const payload = event.payload as { id: string; runId: string; after: number; sequence: number; from: number; text: string } | undefined;
+    if (!payload || payload.id !== id) return;
+    const { runId, sequence, after, from, text } = payload;
+    const current = snapshotRun;
+    if (!current || current.runId !== runId) return;
+    const previous = streamRef.current;
+    const cached = previous?.id === id && previous.runId === runId && previous.sequence > (current.outputSequence ?? 0) ? previous : undefined;
+    const last = cached?.sequence ?? current.outputSequence ?? 0;
+    if (last >= sequence) return;
+    const prior = cached?.text ?? current.liveReply ?? '';
+    if (last !== after || from < 0 || from > prior.length) { void read.refetch(); return; }
+    const next = { id, runId, sequence, text: prior.slice(0, from) + text };
+    streamRef.current = next;
+    setStream(next);
+  });
   useModuleEvent('conversation.updated', event => {
     const payload = event.payload as { id?: string } | undefined;
     const target = payload?.id;
     if (typeof target !== 'string') return;
     const filter = { queryKey: [...base, 'read', makeRead(target)], exact: true };
-    void query.cancelQueries(filter).then(() => invalidate(target));
+    if (target === id) void query.invalidateQueries(filter);
+    if ((payload as { list?: boolean }).list) void query.invalidateQueries({ queryKey: [...base, 'list'] });
   });
   function cache(row: Conversation) {
     query.setQueryData<Conversation>([...base, 'read', makeRead(row.id)], previous => {
@@ -303,13 +327,7 @@ export function useChatSession({ onSelect, closePanel, chooseModel }: {
       }
       if (!id && newModel) await saveSettings(target, { ...target.settings, ...newModel });
       for (const file of files) {
-        const base64 = await new Promise<string>((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = () => resolve(String(reader.result).split(',')[1] ?? '');
-          reader.onerror = () => reject(reader.error);
-          reader.readAsDataURL(file);
-        });
-        cache(await api('upload', { id: target.id, name: file.name, mime: file.type, base64 }));
+        cache(await host.uploadFile<Conversation>(`chat/${target.id}`, file));
       }
     });
   }
@@ -358,7 +376,7 @@ export function useChatSession({ onSelect, closePanel, chooseModel }: {
     setNewWorkspace({ projectId: project.id, binding: project.binding, providerId: project.defaults?.providerId });
     setNewModel(project.defaults?.providerId ? { providerId: project.defaults.providerId, model: project.defaults.model ?? '', thinking: project.defaults.thinking ?? '' } : undefined);
   }
-  const contentUrl = (file: Attachment, target = id) => host.contentUrl(`chat/${target}/${file.id}`);
+  const contentUrl = (file: Attachment, target = id) => host.fileUrl(`chat/${target}/${file.id}`);
   function editProjectArchive(project: Project) {
     return action('project', async () => { await changeProject({ action: 'update', id: project.id, archived: !project.archived }); });
   }

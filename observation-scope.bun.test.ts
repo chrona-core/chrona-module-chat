@@ -388,7 +388,7 @@ test('[CHAT-020] [CHAT-055] send preserves the original snapshot and reserves on
   const original = execute(first.id, 'original-request', input);
   const accepted = await lost.started;
   expect(accepted.args).toMatchObject({ prompt: input.snapshot.draft, providerId: pi.id,
-    content: [expect.stringMatching(/^chat\//)], providerOptions: { model: 'original-model', thinking: 'high' } });
+    attachments: [expect.stringMatching(/^chat\//)], providerOptions: { model: 'original-model', thinking: 'high' } });
   const reserved = await read(chat, first.id);
   expect(reserved.messages).toMatchObject([{ id: 'original-request', text: 'Original text', attachments: [{ id: uploaded.attachments[0]!.id }] }]);
   const newer = await chat.json<Conversation>('draft', { id: first.id, revision: reserved.revision, patch: JSON.stringify({ draft: 'Newer text' }) });
@@ -409,10 +409,8 @@ test('[CHAT-020] [CHAT-055] send preserves the original snapshot and reserves on
   const settled = await read(chat, first.id, false);
   expect(settled.active).toBeNull();
   pi.revision = 'new-version';
-  expect((await execute(first.id, 'wrong-revision')).operations.at(-1)).toMatchObject({ status: 'rejected', error: expect.stringContaining('提供方或版本已改变') });
-  expect(agentRuns(chat)).toHaveLength(3);
-  pi.revision = 'v1';
   expect((await execute(first.id, 'next-request')).active?.runId).toBeDefined();
+  expect(agentRuns(chat)).toHaveLength(4);
   expect(agentRuns(chat).at(-1)!.args).toMatchObject({ prompt: 'Newer text', contextId: recovered.context?.contextId });
 });
 
@@ -672,7 +670,7 @@ test('[CHAT-035] channel tools enforce their caller and conversation and reconci
   const attached = conversation.messages.find(message => message.id === originalKey)?.attachments?.[0];
   expect(attached?.name).toBe(image.name);
   expect(attached!.id).toMatch(/^[0-9a-f]{64}$/);
-  expect(submission.args.content).toEqual([attached!.ref]);
+  expect(submission.args.attachments).toEqual([attached!.ref]);
   const preview = (conversationId: string) => chat.tool('attachment-content', { ref: `chat/${conversationId}/${attached!.id}` });
   expect(await preview(id)).toEqual({ mime: image.mime, base64: image.base64 });
   await expect(preview((await chat.create('another-session')).id)).rejects.toThrow('附件不属于此会话');
@@ -701,11 +699,13 @@ test('[CHAT-036] a submitted channel turn binds its quote to the original QQ mod
   const enabled = await scope(chat, { expectedRevision: 0, enabled: true });
   const { id } = await chat.json<{ id: string }>('channel-open', { requestKey: 'opened-from-qq' }, qq);
   expect(await chat.json('channel-send', { id, requestId: 'chat-turn', text: 'Compare the numbers', quote: 'Results are ready' }, qq)).toEqual({ accepted: true });
-  const turn = agentRuns(chat)[0]!.args.turnSource as Record<string, unknown>;
-  expect(await chat.tool('agent-hook-scope', turn, kernel)).toEqual({ channelModuleId: qq.moduleId, quote: 'Results are ready',
+  const submission = agentRuns(chat)[0]!.args;
+  expect(submission.prompt).toBe('Compare the numbers\n\nQuoted message supplied with this input:\nResults are ready');
+  const turn = submission.turnSource as Record<string, unknown>;
+  expect(await chat.tool('agent-hook-scope', turn, kernel)).toEqual({ channelModuleId: qq.moduleId,
     contextModuleId: chat.mind.moduleId, epoch: enabled.epoch, scopeRevision: enabled.revision });
   await scope(chat, { expectedRevision: enabled.revision, conversationId: id, private: true });
-  expect(await chat.tool('agent-hook-scope', turn, kernel)).toEqual({ channelModuleId: qq.moduleId, quote: 'Results are ready' });
+  expect(await chat.tool('agent-hook-scope', turn, kernel)).toEqual({ channelModuleId: qq.moduleId });
 });
 
 test('[CHAT-032] [CHAT-037] channel creation is idempotent per QQ identity and only the bound Mind can read permitted routes', async () => {

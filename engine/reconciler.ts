@@ -125,6 +125,11 @@ export function committedTranscript<Item extends TranscriptRecord | NonNullable<
 }
 
 export class RunReconciler extends ConversationStore {
+  private readonly outputByConversation = new Map<string, { runId: string; cursor: string; text: string; sequence: number }>();
+  liveOutput(id: string, runId?: string) {
+    const output = this.outputByConversation.get(id);
+    return output?.runId === runId ? output : undefined;
+  }
   private readonly reads = new Map<string, symbol>();
   private readonly runReadRetry = new Map<string, number>();
   private invoking = new Map<string, Promise<void>>();
@@ -337,7 +342,6 @@ export class RunReconciler extends ConversationStore {
     const independentControl = (kind === 'stop' || kind === 'message') && c.active?.runId;
     if (!independentControl && c.operations.some(pending)) throw Error('已有未确认请求，请先核对原请求');
     if (kind === 'send' && c.active) throw Error('已有任务或未读完记录，请先核对');
-    if (kind === 'send' && c.context && this.version && c.context.applicationHash !== this.version) c.context = null;
     if (kind !== 'send' && kind !== 'revoke-tool-allowances' && !c.active?.runId) throw Error('没有可控制的已知任务');
     let target = 'agent.run', args: any;
     let snapshot = { draft: c.draft, revision: c.revision, attachments: structuredClone(c.attachments) };
@@ -379,8 +383,8 @@ export class RunReconciler extends ConversationStore {
         throw Error('请先选择可用的对话提供方');
       }
       if (c.workspace && !sameHost(c.workspace, environment)) throw Error('所选提供方不在此对话绑定的执行节点上');
-      if (c.context && (c.context.providerId !== p.id || c.context.hash !== p.hash || c.context.revision !== p.revision)) {
-        throw Error(channelImages ? '提供方或版本已改变，请发送 /new 开始新会话。' : '提供方或版本已改变，请新建会话');
+      if (c.context && c.context.providerId !== p.id) {
+        throw Error(channelImages ? '提供方已改变，请发送 /new 开始新会话。' : '提供方已改变，请新建会话');
       }
       if ((sending.attachments.length || channelImages?.length) && !p.capabilities.images) throw Error('此提供方不支持图片');
       validateTools(sending.settings.tools);
@@ -394,8 +398,10 @@ export class RunReconciler extends ConversationStore {
         }
         snapshot.attachments = sending.attachments = attachments;
       }
-      args = { providerId: p.id, ...(c.workspace?.locality === 'local' ? { cwd: c.workspace.path } : {}), ...(c.context ? { contextId: c.context.contextId } : {}), prompt: sending.draft, content: sending.attachments.map((a: any) => a.ref), lane: 'foreground', tools: delegatedTools(sending.settings), confirmationTimeoutSeconds: sending.settings.confirmationTimeoutSeconds, providerOptions: { ...(c.workspace?.locality === 'remote' ? { remoteCwd: c.workspace.path } : {}), ...(sending.settings.model ? { model: sending.settings.model } : {}), ...(sending.settings.thinking ? { thinking: sending.settings.thinking } : {}) }, kind: 'conversation' };
-      c.active = { key, status: '正在提交', providerId: p.id, hash: p.hash, revision: p.revision, settings: structuredClone(sending.settings), cursor: '', seen: [], events: [], interactions: [], transcript: [], baseline: c.context?.transcript ?? [] };
+      const prompt = channelImages && (input.quote || input.quoteRef) ? [sending.draft, input.quote
+        ? `Quoted message supplied with this input:\n${input.quote}` : `Quoted message reference supplied with this input: ${input.quoteRef}`].join('\n\n') : sending.draft;
+      args = { providerId: p.id, ...(c.workspace?.locality === 'local' ? { cwd: c.workspace.path } : {}), ...(c.context ? { contextId: c.context.contextId } : {}), prompt, attachments: sending.attachments.map((a: any) => a.ref), lane: 'foreground', tools: delegatedTools(sending.settings), confirmationTimeoutSeconds: sending.settings.confirmationTimeoutSeconds, providerOptions: { ...(c.workspace?.locality === 'remote' ? { remoteCwd: c.workspace.path } : {}), ...(sending.settings.model ? { model: sending.settings.model } : {}), ...(sending.settings.thinking ? { thinking: sending.settings.thinking } : {}) }, kind: 'conversation' };
+      c.active = { key, status: '正在提交', incrementalOutput: p.capabilities.incrementalOutput === true, providerId: p.id, hash: p.hash, revision: p.revision, settings: structuredClone(sending.settings), cursor: '', seen: [], events: [], interactions: [], transcript: [], baseline: c.context?.transcript ?? [] };
     } else if (kind === 'stop') {
       target = 'agent.stop'; args = { runId: c.active.runId };
       c.active.stopRequested = true; c.active.status = '正在确认停止';
@@ -547,7 +553,7 @@ export class RunReconciler extends ConversationStore {
     }
     this.save(c);
   }
-  async reconcile(id: string, recover = true) {
+  async reconcile(id: string, recover = true, waitMs = 0) {
     let c = this.get(id);
     if (recover) for (const op of c.operations.filter(pending)) {
       if (op.kind === 'send' && op.key.startsWith('channel:')) {
@@ -559,7 +565,9 @@ export class RunReconciler extends ConversationStore {
     let a = c.active;
     const runId = a.runId, key = a.key;
     if (this.runReadRetryAt(runId) > Date.now()) return c;
-    let cursor = a.cursor ?? '';
+    const incremental = a.incrementalOutput === true;
+    const readCursor = () => incremental ? this.liveOutput(id, runId)?.cursor ?? '' : a.cursor ?? '';
+    let cursor = readCursor();
     let liveTranscript: TranscriptRecord[] | undefined;
     if (this.version && c.context?.applicationHash !== this.version) {
       await this.recoverSend(id, key, {runId, contextId:a.contextId ?? c.context?.contextId}); return this.get(id);
@@ -570,20 +578,41 @@ export class RunReconciler extends ConversationStore {
     try {
       // Terminal is a Run state, not the end of the event cursor. Drain bounded pages.
       for (let page = 0; page < 5; page++) {
-        cursor = a.cursor ?? '';
-        const r = await this.call('agent.read', { runId, cursor, limit: 100, waitMs: 0, live: true });
+        cursor = readCursor();
+        const r = await this.call('agent.read', incremental ? { runId, cursor, view: 'events', limit: 100, waitMs: page === 0 ? waitMs : 0 }
+          : { runId, cursor, limit: 100, waitMs: 0, live: true });
+        if (incremental && r.ended && !r.nextCursor) {
+          const final = await this.call('agent.read', { runId, limit: 100 });
+          r.transcript = final.transcript;
+          r.transcriptState = final.transcriptState;
+        }
         // Drafts and controls can change while the gateway is reading. Merge only
         // into the current actor; another reader may also have advanced its cursor.
         c = this.get(id);
-        if (c.active?.runId !== runId || c.active.key !== key || (c.active.cursor ?? '') !== cursor) return c;
+        if (c.active?.runId !== runId || c.active.key !== key || (incremental ? this.liveOutput(id, runId)?.cursor ?? '' : c.active.cursor ?? '') !== cursor) return c;
         a = c.active;
         if (r.run.runId !== runId) throw Error('执行身份不一致');
         if (this.reads.get(id) !== read && r.transcript?.some((item: TranscriptRecord) => item.partial === true || item.kind === 'tool' && typeof item.output === 'string')) return c;
         this.runReadRetry.delete(runId);
         before = stable(c);
         const seen = new Set(a.seen);
-        for (const item of r.items) if (!seen.has(item.sequence)) { seen.add(item.sequence); (a.events ??= []).push(item); }
-        a.seen = [...seen]; if (r.nextCursor) a.cursor = r.nextCursor; a.interactions = r.interactions;
+        const output = this.liveOutput(id, runId) ?? { runId, cursor: '', sequence: 0, text: '' };
+        for (const item of r.items) {
+          if (incremental && item.kind === 'output') {
+            const { from, text, sequence } = item.payload.value;
+            if (sequence === output.sequence + 1 && from >= 0 && from <= output.text.length && typeof text === 'string') {
+              output.text = output.text.slice(0, from) + text;
+              output.sequence = sequence;
+            }
+          } else if (!seen.has(item.sequence)) { seen.add(item.sequence); (a.events ??= []).push(item); }
+        }
+        a.seen = [...seen];
+        if (incremental) {
+          if (r.nextCursor) output.cursor = r.nextCursor;
+          this.outputByConversation.set(id, output);
+          cursor = output.cursor;
+        } else if (r.nextCursor) a.cursor = r.nextCursor;
+        a.interactions = r.interactions;
         if (r.transcript) {
           const incoming = r.transcript as TranscriptRecord[];
           mergeTranscript(a, committedTranscript(incoming));
@@ -591,7 +620,7 @@ export class RunReconciler extends ConversationStore {
             liveTranscript = projectLiveTranscript(a, incoming);
           }
         }
-        a.transcriptState = r.transcriptState ?? { status: r.transcript ? 'available' : 'pending', reason: '执行已结束，回复仍待读取。' };
+        if (!incremental || r.ended && !r.nextCursor) a.transcriptState = r.transcriptState ?? { status: r.transcript ? 'available' : 'pending', reason: '执行已结束，回复仍待读取。' };
         a.ended = r.ended; a.runActive = r.run.active; a.observedStatus = r.run.status; a.drained = r.ended && !r.nextCursor;
         if (c.delegation?.requestKey === key && r.ended && !r.run.active) {
           for (const op of c.operations.filter((item: any) => item.kind === 'stop' && pending(item) && item.args?.runId === runId)) {
@@ -603,19 +632,24 @@ export class RunReconciler extends ConversationStore {
         a.status = a.stopRequested ? (a.stopConfirmed ? '已停止' : '停止未确认') : r.run.status;
         a.executionError = r.run.error === 'Pi run aborted' ? '执行已中断' : r.run.error ??
           (['failed', 'timed_out', 'provider_unavailable'].includes(r.run.status) ? '执行未完成' : null);
-        a.error = a.transcriptState.status === 'available' ? null : a.transcriptState.reason;
+        a.error = a.transcriptState?.status === 'available' ? null : a.transcriptState?.reason;
         if (!r.ended || !r.nextCursor) break;
         if (page < 4) this.save(c);
       }
       const uncertain = c.operations.some((op: any) => pending(op) && (op.args?.runId === a.runId || op.key === a.key));
       if (a.ended && !a.runActive && a.drained && a.transcriptState?.status !== 'pending' && (!a.stopRequested || a.stopConfirmed) && !uncertain) {
+        if (incremental && a.transcriptState?.status === 'unavailable' && !a.transcript?.some((item: TranscriptRecord) => item.kind === 'text' && item.thinking !== true)) {
+          const text = this.liveOutput(id, runId)?.text;
+          if (text) a.transcript = [...(a.transcript ?? []), { id: runId, kind: 'text', text, at: now() }];
+        }
         c.context.transcript = a.rawTail ?? [];
         c.messages.push({ id: a.runId, role: 'assistant', text: '', at: now(), run: structuredClone(a) });
         c.active = null;
+        this.outputByConversation.delete(id);
       } else if (a.ended && !a.stopRequested) a.status = a.drained ? '执行已结束，正在读取回复' : '正在读取剩余记录';
     } catch (e: any) {
       c = this.get(id);
-      if (c.active?.runId !== runId || c.active.key !== key || (c.active.cursor ?? '') !== cursor) return c;
+      if (c.active?.runId !== runId || c.active.key !== key || (incremental ? this.liveOutput(id, runId)?.cursor ?? '' : c.active.cursor ?? '') !== cursor) return c;
       a = c.active;
       before = stable(c);
       console.error(JSON.stringify({ component: 'chat', event: 'run_read_failed', id, runId, code: e.code, error: e.message }));
@@ -630,7 +664,10 @@ export class RunReconciler extends ConversationStore {
       if (this.reads.get(id) === read) this.reads.delete(id);
     }
     if (stable(c) !== before) this.save(c);
-    if (!c.active || !liveTranscript) return c;
+    if (!c.active) return c;
+    const output = this.liveOutput(id, runId);
+    if (incremental && output) return { ...c, active: { ...c.active, liveReply: output.text, outputSequence: output.sequence } };
+    if (!liveTranscript) return c;
     const liveReply = liveTranscript.filter(item => item.kind === 'text' && item.partial === true && item.thinking !== true).map(item => item.text).join('');
     return { ...c, active: { ...c.active, liveReply: liveReply || undefined, transcript: liveTranscript } };
   }
