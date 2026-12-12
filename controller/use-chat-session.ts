@@ -68,15 +68,16 @@ export function useChatSession({ onSelect, closePanel, chooseModel }: {
   const model = conversation?.settings.model ?? newModel?.model ?? '';
   const providerConfig = catalog.data?.configs[providerId];
   const thinking = conversation?.settings.thinking ?? newModel?.thinking ?? '';
-  const openFileLink = (href: string, runProviderId?: string, runId?: string) => {
-    const boundProvider = runProviderId || (workspace && eligible.length === 1 ? eligible[0]?.id : undefined);
+  const fallbackProvider = workspace && eligible.length === 1 ? eligible[0]?.id : undefined;
+  const openFileLink = useCallback((href: string, runProviderId?: string, runId?: string) => {
+    const boundProvider = runProviderId || fallbackProvider;
     const baseDir = workspace?.path ?? (boundProvider ? catalog.data?.configs[boundProvider]?.environment?.defaultCwd : undefined);
     const file = parseChatFileLink(href, baseDir);
     if (!file || !openModalSlot) return false;
     openModalSlot({ slot: 'chat.file-preview', size: 'xl', title: file.name, fallbackCopyText: file.path,
       props: { ...file, providerId: boundProvider, baseDir, ...(id && runId && { run: { id, runId } }) } });
     return true;
-  };
+  }, [id, workspace?.path, fallbackProvider, catalog.data?.configs, openModalSlot]);
   const remoteOffline = workspace?.locality === 'remote' && (catalog.isError || !!catalog.data && (providerId ? !available.some(provider => provider.id === providerId) : !available.length));
   const modelOption = providerConfig?.models.find(item => item.value === (model || providerConfig.defaultModel));
   const api = useCallback<Api>(async <T,>(tool: string, args?: Record<string, unknown>) => host.call<T>(tool, args), [host]);

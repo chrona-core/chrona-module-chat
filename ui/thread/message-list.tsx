@@ -1,11 +1,11 @@
 import { useEffect, useRef, type ReactNode } from 'react';
 import { useTranslation } from '../../locale';
-import { Button, ConversationKit, DecisionCard, InlineRenderer, Input, Markdown, Textarea } from '@chrona/web-ui';
+import { Button, ConversationKit, DecisionCard, InlineRenderer, Input, Textarea } from '@chrona/web-ui';
 import type { Attachment, ChatMessage, Conversation, Run } from '../../view-types';
 
 import { latestUsage } from '../../controller/provider-telemetry';
 import { CopyReplyButton, MessageFooter } from './message-footer';
-import { renderInlineCode, renderInlineTable, RunContent, type FileLinkClick } from './tool-trace';
+import { ReplyMarkdown, RunContent, type FileLinkClick } from './tool-trace';
 import { runTranscriptBlocks, runUserMessages } from './run-transcript';
 import type { TaskActions } from './subagent-card';
 
@@ -41,8 +41,8 @@ function Question({ item, disabled, answer }: { item: NonNullable<Run['interacti
   </DecisionCard>;
 }
 
-export function Thread({ conversation, messages, contentUrl, showImage, answer, answering, openHistory, receipt, onFileLink, markRead, taskActions }: {
-  conversation?: Conversation; messages: ChatMessage[]; contentUrl(file: Attachment): string; showImage(file: Attachment): void;
+export function Thread({ positions, conversation, messages, contentUrl, showImage, answer, answering, openHistory, receipt, onFileLink, markRead, taskActions }: {
+  positions: Map<string, number>; conversation?: Conversation; messages: ChatMessage[]; contentUrl(file: Attachment): string; showImage(file: Attachment): void;
   answer(id: string, value: unknown): void; answering(id: string): boolean; openHistory(runId: string): void;
   receipt(id: string): ReactNode;
   onFileLink?: FileLinkClick;
@@ -89,14 +89,19 @@ export function Thread({ conversation, messages, contentUrl, showImage, answer, 
     {receipt(message.id)}
   </UserBubble>;
   const activeInputs = active && runUserMessages(active, messages);
-  return <MessageScroller label={t('消息记录')} follow><div ref={thread} className="chat-column chat-thread">
+  return <MessageScroller label={t('消息记录')} follow initialScrollTop={id ? positions.get(id) : undefined}
+    onLeave={top => {
+      if (!id) return;
+      if (top === undefined) positions.delete(id);
+      else positions.set(id, top);
+    }}><div ref={thread} className="chat-column chat-thread">
     {messages.filter(message => message.role !== 'user' || !message.runId).map(message => {
       if (message.role === 'user') return renderUser(message);
       const inputs = message.run && runUserMessages(message.run, messages);
       const copyable = runPlainText(message.run, message.text);
       const unread = message.role === 'assistant' && message.id === unreadReplyId;
       const plain = !message.run && message.role !== 'user' && <div data-chat-unread-output={unread ? '' : undefined}>
-        <Markdown content={message.text} renderCode={renderInlineCode} renderTable={renderInlineTable} onLinkClick={onFileLink ? href => onFileLink(href) : undefined} />
+        <ReplyMarkdown content={message.text} onFileLink={onFileLink} complete />
       </div>;
       return <MessageItem key={message.id} author={t('助手')} time={message.at} actions={copyable ? <CopyReplyButton text={copyable} /> : undefined}>
         {message.run ? <RunContent run={message.run} conversationId={id} fallback={message.text} openHistory={openHistory} onFileLink={onFileLink} baseDir={conversation?.workspace?.path} unread={unread} taskActions={taskActions}

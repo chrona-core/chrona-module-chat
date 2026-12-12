@@ -154,19 +154,37 @@
 .chat-history { padding-inline-start: 20px; }
 .chat-welcome { display: grid; grid-template-columns: minmax(0, 1fr); align-content: center; justify-items: stretch; gap: 14px; flex: 1; min-height: 0; padding-inline: 12px; }
 .chat-welcome h2 { text-align: center; font-size: clamp(1.4rem, 2.6vw, 1.9rem); letter-spacing: -.015em; }
-.chat-welcome-dir, .chat-prompts { justify-content: center; }
-.chat-composer { flex: none; }
+.chat-welcome-dir { justify-content: flex-start; padding-inline: 12px; margin-top: -12px; color: var(--muted); }
+.chat-welcome .chat-composer .composer-input textarea { min-block-size: 3.5rem; }
+.chat-composer { flex: none; container-type: inline-size; }
 .chat-provider-hud { display: flex; flex-wrap: wrap; gap: 2px 12px; align-items: center; font-size: 0.75rem; color: var(--muted); }
 .chat-composer > .chat-provider-hud { padding: 0 12px 6px; }
 .chat-provider-hud meter { inline-size: 3rem; vertical-align: middle; }
 .chat-composer .renderer-composer-wrap { max-width: none; padding: 6px 12px 12px; border-block-start: 0; background: transparent; }
 .chat-layout .chat-composer .composer-input textarea { min-block-size: 30px; }
-.chat-composer .renderer-composer { padding-block: 8px; }
+.chat-composer .renderer-composer { padding: 12px; border-radius: 16px; }
 .chat-composer[data-dragging] .renderer-composer { border-color: var(--accent); background: var(--accent-soft); }
 .chat-composer .composer-actions, .chat-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .chat-composer-footer:empty, .chat-turn-footer:empty, .chat-model-output-footer:empty, .chat-floating-actions:empty { display: none; }
 .chat-composer-footer { min-inline-size: 0; max-inline-size: 100%; }
 .chat-floating-actions { flex: none; justify-content: flex-end; max-block-size: min(25dvh, 10rem); overflow: auto; padding: 4px 12px; }
+.chat-layout .chat-composer .composer-actions { min-width: 0; flex-wrap: nowrap; }
+.chat-layout .chat-composer .composer-actions:has(.chat-composer-footer:not(:empty)) { flex-wrap: wrap; }
+.chat-model-button, .chat-thinking-button { min-width: 0; flex-shrink: 1; }
+.chat-model-button > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-thinking-button .chat-effort-short { display: none; }
+@container (width < 460px) {
+  .chat-thinking-button > span:first-child { display: none; }
+  .chat-thinking-button .chat-effort-short { display: inline; }
+}
+@container (width < 720px) {
+  .chat-composer .composer-hint { display: none; }
+  .chat-composer .composer-actions { flex: 1; gap: 4px; }
+  .chat-composer .composer-actions > button { padding-inline: 6px; }
+  .chat-composer .composer-actions > .chat-model-button { flex: 1 1 0; margin-inline-end: auto; max-width: 12rem; }
+  .chat-composer .composer-actions > .chat-thinking-button { flex: 1 1 0; }
+  .chat-composer-footer:not(:empty) { flex-basis: 100%; }
+}
 .chat-model-button { max-width: min(32vw, 210px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-thinking-button { max-inline-size: min(42vw, 13rem); }
 .chat-thinking-button > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -191,11 +209,10 @@
   .chat-layout .chat-mobile-toggle { display: inline-flex; }
   .chat-layout .chat-sidebar-toggle, .chat-header .chat-workspace, .chat-composer .composer-hint { display: none; }
   .chat-header { padding: 4px 12rem 4px 10px; }
-  .chat-welcome { align-content: stretch; grid-template-rows: minmax(min-content, 1fr) repeat(4, auto); overflow-y: auto; gap: 6px; padding-bottom: 8px; }
+  .chat-welcome { align-content: stretch; grid-template-rows: minmax(min-content, 1fr) repeat(3, auto); overflow-y: auto; gap: 6px; padding-bottom: 8px; }
   .chat-welcome h2 { align-self: center; }
-  .chat-welcome .chat-prompts { grid-row: 3; }
-  .chat-welcome .chat-composer { grid-row: 4; }
-  .chat-welcome .chat-receipt { grid-row: 5; }
+  .chat-welcome .chat-welcome-dir { grid-row: 2; margin-top: 0; }
+  .chat-welcome .chat-composer { grid-row: 3; }
 }
 
 .chat-tool-group { margin-block: 4px; border: 1px solid var(--line); border-radius: 8px; }

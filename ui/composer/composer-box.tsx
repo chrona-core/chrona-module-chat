@@ -46,11 +46,11 @@ export function ChatComposer({ hud, pendingInputs, id, conversation, workspace, 
       </div>
       <input type="file" ref={uploadInput} accept="image/png,image/jpeg,image/gif,image/webp" hidden multiple onChange={event => { upload(Array.from(event.target.files ?? [])); event.target.value = ''; }} />
       <Button size="sm" variant="ghost" aria-label={t('附件')} disabled={!!active || pending[`upload:${id}`] || pending['upload:']} onClick={() => uploadInput.current?.click()}><Paperclip /></Button>
-      <Button size="sm" variant="outline" className="chat-model-button" onClick={chooseModel}>{modelLabel ?? (model || t('选择模型'))}</Button>
+      <Button size="sm" variant="ghost" className="chat-model-button" onClick={chooseModel}><span title={modelLabel ?? model}>{modelLabel ?? (model || t('选择模型'))}</span></Button>
       <DropdownMenu.Root>
-        <DropdownMenu.Trigger render={<Button size="sm" variant="outline" className="chat-thinking-button" />}
+        <DropdownMenu.Trigger render={<Button size="sm" variant="ghost" className="chat-thinking-button" />}
           aria-label={effortLabel} title={effortLabel} disabled={!!pending[`settings:${id}`] || (!effort?.options.length && !thinking)}>
-          <span>{effortLabel}</span><ChevronDown aria-hidden="true" />
+          <span>{effortLabel}</span><span className="chat-effort-short">{thinking || effort?.default || t('提供方默认')}</span><ChevronDown aria-hidden="true" />
         </DropdownMenu.Trigger>
         <DropdownMenu.Portal><DropdownMenu.Positioner className="ui-menu-position" side="top" sideOffset={6}>
           <DropdownMenu.Popup className="shell-menu">

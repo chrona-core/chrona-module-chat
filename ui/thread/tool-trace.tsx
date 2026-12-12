@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useState, type ReactNode } from 'react';
+import { Fragment, memo, useEffect, useState, type ReactNode } from 'react';
 import { Button, CodeBlock, InlineRenderer, Markdown, type MarkdownTableInput } from '@chrona/web-ui';
 import { Terminal } from 'lucide-react';
 import { readImagePath } from '../../file-links';
@@ -114,6 +114,13 @@ function Reasoning({ text, running }: { text: string; running: boolean }) {
   </TraceCollapsible></Trace>;
 }
 
+export const ReplyMarkdown = memo(function ReplyMarkdown({ content, onFileLink, providerId, runId, complete }: {
+  content: string; onFileLink?: FileLinkClick; providerId?: string; runId?: string; complete?: boolean;
+}) {
+  return <Markdown content={content} renderCode={complete ? renderInlineCode : undefined} renderTable={renderInlineTable}
+    onLinkClick={onFileLink ? href => onFileLink(href, providerId, runId) : undefined} />;
+});
+
 export function RunContent({ run, conversationId, fallback, openHistory, onFileLink, baseDir, unread, taskActions, renderUser }: {
   run: Run; conversationId?: string; fallback?: string; openHistory(runId: string): void; onFileLink?: FileLinkClick; baseDir?: string; unread?: boolean;
   taskActions: TaskActions;
@@ -122,13 +129,8 @@ export function RunContent({ run, conversationId, fallback, openHistory, onFileL
   const t = useTranslation();
   const blocks = runTranscriptBlocks(run.transcript ?? []);
   const hasLiveText = blocks.some(block => block.kind === 'text' && block.partial);
-  const markdown = {
-    renderTable: renderInlineTable,
-    onLinkClick: onFileLink ? (href: string) => onFileLink(href, run.providerId, run.runId) : undefined,
-  };
-  const renderCode = run.ended ? renderInlineCode : undefined;
   const renderText = (content: string) => <div data-chat-unread-output={unread && content.trim() ? '' : undefined}>
-    <Markdown content={content} renderCode={renderCode} {...markdown} />
+    <ReplyMarkdown content={content} onFileLink={onFileLink} providerId={run.providerId} runId={run.runId} complete={!!run.ended} />
   </div>;
   return <>
     {blocks.map((block, index) => <Fragment key={index}>

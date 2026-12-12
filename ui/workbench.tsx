@@ -48,6 +48,7 @@ function Workbench() {
   const desktop = useSyncExternalStore(subscribeDesktop, isDesktop);
   const [image, setImage] = useState<{ file: Attachment; id: string }>();
   const [delivery, setDelivery] = useState<Conversation>();
+  const readingPositions = useRef(new Map<string, number>());
   const composerInput = useRef<HTMLTextAreaElement>(null);
   const surface = useRef<HTMLDivElement>(null);
   const safeFocus = useRef<HTMLButtonElement>(null);
@@ -254,10 +255,8 @@ function Workbench() {
             <div className={displayNew ? 'chat-welcome' : 'chat-conversation'}>
               {displayNew ? <>
                 <h2 className="chat-column">{t('有什么想一起做？')}</h2>
-                {!id && <div className="chat-actions chat-column chat-welcome-dir"><Button className="chat-workspace" variant="outline" size="sm" aria-label={t('选择工作目录')} onClick={() => setPanel({ kind: 'directories' })} disabled={!!unresolvedCreation || pending['send:'] || pending['upload:']}>
-                  <FolderPlus /><span title={workspace ? workspaceLabel(t, workspace) : undefined}>{workspace ? workspaceLabel(t, workspace) : t('选择工作目录')}</span></Button></div>}
               </> : <>
-                <div className="chat-scroller"><Thread key={id} conversation={conversation} messages={messages} onFileLink={openFileLink} receipt={receiptText} contentUrl={contentUrl} showImage={file => setImage({ file, id })}
+                <div className="chat-scroller"><Thread key={id} positions={readingPositions.current} conversation={conversation} messages={messages} onFileLink={openFileLink} receipt={receiptText} contentUrl={contentUrl} showImage={file => setImage({ file, id })}
                   taskActions={taskActions}
                   markRead={!sidebar && !panel && !image && (!selectedSubagent || desktop) && !read.isError && conversation?.id === id ? markRead : undefined}
                   openHistory={runId => setPanel({ kind: 'history', target: runId })} answering={questionId => !!pending[`answer:${questionId}`] || unknown.some(receipt => (receipt.args.input as Record<string, unknown>).questionId === questionId)}
@@ -266,13 +265,9 @@ function Workbench() {
               </>}
               <TaskDock key={id} active={activeTasks} finished={finishedTasks} actions={taskActions} dismiss={() => setFinished(undefined)} />
               {composer}
-              {displayNew && <>
-                {!id && !!unresolvedCreation && <div className="chat-receipt chat-column" role="status">{t('暂时无法确认新对话是否已创建。')} <Button variant="outline" size="xs" loading={pending.create} onClick={checkCreation}>{t('核对原请求')}</Button></div>}
-                <div className="chat-actions chat-column chat-prompts">
-                  <Button size="sm" variant="outline" onClick={() => editDraft(id, t('帮我排查这个问题。先列出可能的原因，再逐一验证：'))}>{t('排查问题')}</Button>
-                  <Button size="sm" variant="outline" onClick={() => editDraft(id, t('帮我把这个目标拆成可执行的步骤，并标出需要我决定的事项：'))}>{t('拆解任务')}</Button>
-                </div>
-              </>}
+                {displayNew && !id && <div className="chat-actions chat-column chat-welcome-dir"><Button className="chat-workspace" variant="ghost" size="sm" aria-label={t('选择工作目录')} onClick={() => setPanel({ kind: 'directories' })} disabled={!!unresolvedCreation || pending['send:'] || pending['upload:']}>
+                  <FolderPlus /><span title={workspace ? workspaceLabel(t, workspace) : undefined}>{workspace ? workspaceLabel(t, workspace) : t('选择工作目录')}</span></Button></div>}
+                {displayNew && !id && !!unresolvedCreation && <div className="chat-receipt chat-column" role="status">{t('暂时无法确认新对话是否已创建。')} <Button variant="outline" size="xs" loading={pending.create} onClick={checkCreation}>{t('核对原请求')}</Button></div>}
             </div>
           </div>
           {desktop && inspector && <aside className="chat-task-inspector" aria-label={t('子代理详情')} onKeyDown={event => {
