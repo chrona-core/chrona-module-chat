@@ -9,10 +9,10 @@ export type Panel = 'model' | 'settings' | 'scope' | 'delivery' | 'history' | 'r
 export function workspaceLabel(t: ReturnType<typeof useTranslation>, binding: ProjectBinding) {
     return `${binding.locality === 'local' ? t('本机') : binding.hostName} · ${binding.path}`;
   }
-export function WorkspacePath({ label, container }: { label: string; container: HTMLElement | null }) {
+export function WorkspacePath({ label }: { label: string }) {
   return <Tooltip.Root>
     <Tooltip.Trigger render={<span className="chat-workspace-path" tabIndex={0} />}>{label}</Tooltip.Trigger>
-    <Tooltip.Portal container={container}><Tooltip.Positioner align="end" side="bottom" sideOffset={6} className="ui-menu-position">
+    <Tooltip.Portal><Tooltip.Positioner align="end" side="bottom" sideOffset={6} className="ui-menu-position">
       <Tooltip.Popup className="ui-tooltip chat-workspace-tooltip" aria-hidden="true">{label}</Tooltip.Popup>
     </Tooltip.Positioner></Tooltip.Portal>
   </Tooltip.Root>;

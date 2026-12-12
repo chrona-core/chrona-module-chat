@@ -29,6 +29,7 @@
     "index.ts",
     "locale-en.json",
     "locale.ts",
+    "meta.json",
     "mind-updates.bun.test.ts",
     "mind-updates.ts",
     "module.json",
@@ -80,11 +81,11 @@
   "artifacts": [
     {
       "path": "dist/ui.js",
-      "sha256": "7885042ae6743a15b143b9e9a0ec7bc85c45150be3f008cd709c831f1a9cde3c"
+      "sha256": "a741e158c8c2ef75466554a70d71bbe64f24121bcfdff759a1c3252680230b47"
     },
     {
       "path": "dist/ui.css",
-      "sha256": "daaa554f9d175940b40365273080186b75e6a265aa0f49de2beaefd1a7778b9c"
+      "sha256": "62d785e9039551cbdfbbc93e55ff0b0646a5598179dcf1ce7986eae7050e83b0"
     }
   ],
   "build": {

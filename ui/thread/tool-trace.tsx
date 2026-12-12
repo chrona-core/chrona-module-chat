@@ -72,9 +72,9 @@ function ToolBatchOutput({ result, raw }: { result: Extract<TranscriptItem, { ki
   </div>;
 }
 
-export type FileLinkClick = (href: string, providerId?: string) => boolean;
-export function ToolImage({ path, providerId, baseDir, onFileLink }: {
-  path: string; providerId: string; baseDir?: string; onFileLink?: FileLinkClick;
+export type FileLinkClick = (href: string, providerId?: string, runId?: string) => boolean;
+export function ToolImage({ path, providerId, baseDir, conversationId, runId, onFileLink }: {
+  path: string; providerId: string; baseDir?: string; conversationId?: string; runId?: string; onFileLink?: FileLinkClick;
 }) {
   const t = useTranslation();
   const [image, setImage] = useState<{ path: string; name: string; url: string }>();
@@ -86,7 +86,7 @@ export function ToolImage({ path, providerId, baseDir, onFileLink }: {
     void (async () => {
       const response = await fetch('/api/web/file-preview', {
         method: 'POST', signal: controller.signal, headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ action: 'stat', providerId, path, baseDir }),
+        body: JSON.stringify({ action: 'stat', providerId, path, baseDir, ...(conversationId && runId && { run: { id: conversationId, runId } }) }),
       });
       const entry = await response.json();
       if (controller.signal.aborted) return;
@@ -95,7 +95,7 @@ export function ToolImage({ path, providerId, baseDir, onFileLink }: {
       else setError(entry.code === 'not_found' ? 'missing' : 'unavailable');
     })().catch(() => { if (!controller.signal.aborted) setError('unavailable'); });
     return () => controller.abort();
-  }, [path, providerId, baseDir]);
+  }, [path, providerId, baseDir, conversationId, runId]);
   if (error) return <p role="status" className="chat-muted">{t(error === 'missing' ? '原图已不存在。' : '无法加载图片预览。')}</p>;
   if (!image) return <p role="status" className="chat-muted">{t('正在加载图片…')}</p>;
   const thumbnail = <img className="chat-tool-image" src={image.url} alt={image.name} loading="lazy" fetchPriority="low" onError={() => setError('unavailable')} />;
@@ -103,7 +103,7 @@ export function ToolImage({ path, providerId, baseDir, onFileLink }: {
   const absolute = image.path.replace(/\\/g, '/');
   const href = absolute.split('/').map(encodeURIComponent).join('/').replace(/^([A-Za-z])%3A\//, '$1:/');
   return <Button variant="ghost" className="chat-tool-image-button" aria-label={`${t('查看图片')} ${image.name}`}
-    onClick={() => onFileLink(`file://${href.startsWith('/') ? '' : '/'}${href}`, providerId)}>{thumbnail}</Button>;
+    onClick={() => onFileLink(`file://${href.startsWith('/') ? '' : '/'}${href}`, providerId, runId)}>{thumbnail}</Button>;
 }
 
 function Reasoning({ text, running }: { text: string; running: boolean }) {
@@ -124,7 +124,7 @@ export function RunContent({ run, conversationId, fallback, openHistory, onFileL
   const hasLiveText = blocks.some(block => block.kind === 'text' && block.partial);
   const markdown = {
     renderTable: renderInlineTable,
-    onLinkClick: onFileLink ? (href: string) => onFileLink(href, run.providerId) : undefined,
+    onLinkClick: onFileLink ? (href: string) => onFileLink(href, run.providerId, run.runId) : undefined,
   };
   const renderCode = run.ended ? renderInlineCode : undefined;
   const renderText = (content: string) => <div data-chat-unread-output={unread && content.trim() ? '' : undefined}>
@@ -164,7 +164,7 @@ export function RunContent({ run, conversationId, fallback, openHistory, onFileL
             <TraceCollapsibleTrigger>{line}</TraceCollapsibleTrigger>
             <TraceCollapsibleContent>
               {details ?? (!imagePath && <p className="chat-muted">{t('等待工具输出…')}</p>)}
-              {imagePath && run.providerId && <ToolImage path={imagePath} providerId={run.providerId} baseDir={baseDir} onFileLink={onFileLink} />}
+              {imagePath && run.providerId && <ToolImage path={imagePath} providerId={run.providerId} baseDir={baseDir} conversationId={conversationId} runId={run.runId} onFileLink={onFileLink} />}
             </TraceCollapsibleContent>
           </TraceCollapsible></div>;
         })}

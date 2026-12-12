@@ -52,7 +52,7 @@ test('Chat publishes conversation changes outside the Web tool event', async () 
         args: { requestKey: 'web-create', providerId: 'fixture', emptyTools: true } }, now, params: {} });
       expect(reply.error).toBeUndefined();
       const { id } = JSON.parse((reply.result!.result as { json: string }).json);
-      expect(await published.promise).toEqual({ topic: 'conversation.updated', payload: { id }, invalidate: ['runs', 'today', 'recent-chat'] });
+      expect(await published.promise).toEqual({ topic: 'conversation.updated', payload: { id, list: true }, invalidate: ['runs', 'today', 'recent-chat'] });
       const call = app.calls.find(call => (call.params.target as { tool?: string })?.tool === 'publish');
       expect(call).toBeDefined();
       expect(call).not.toHaveProperty('eventId');

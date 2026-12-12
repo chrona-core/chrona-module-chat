@@ -15,14 +15,67 @@
   ],
   "tools": [
     {
+      "name": "file-transfer",
+      "description": "Grant Web one authenticated upload or download for an application file reference.",
+      "visibility": [
+        "modules"
+      ],
+      "agentCallable": false,
+      "agentTool": false,
+      "idempotent": true,
+      "readOnly": true,
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "read",
+              "write"
+            ]
+          },
+          "ref": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "mime": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "ref"
+        ]
+      },
+      "output": {
+        "type": "object",
+        "properties": {
+          "port": {
+            "type": "integer"
+          },
+          "token": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "port",
+          "token"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
       "name": "agent-hook-scope",
       "description": "Resolve the current scope of a submitted turn for the kernel's Provider callback.",
       "visibility": ["kernel"],
       "readOnly": true,
       "retainInput": false,
       "parameters": {"type": "object", "properties": {"conversationId": {"type": "string"}, "messageId": {"type": "string"}, "channelModuleId": {"type": "string"}, "admission": {"type": "string"}}, "required": ["conversationId", "messageId"]},
-      "output": {"type": "object", "properties": {"channelModuleId": {"type": "string"}, "contextModuleId": {"type": "string"}, "quote": {"type": "string"}, "epoch": {"type": "string"}, "scopeRevision": {"type": "integer"}}, "additionalProperties": false}
+      "output": {"type": "object", "properties": {"channelModuleId": {"type": "string"}, "contextModuleId": {"type": "string"}, "epoch": {"type": "string"}, "scopeRevision": {"type": "integer"}}, "additionalProperties": false}
     },
+    {"name": "channel-quote","description": "Verify the exact reference of the current Run for its source channel.","visibility": ["modules"],"agentTool": false,"agentCallable": false,"readOnly": true,"retainInput": false,"parameters": {"type": "object","properties": {"runId": {"type": "string"},"quoteRef": {"type": "string"}},"required": ["runId","quoteRef"]},"output": {"anyOf": [{"type": "null"},{"type": "object","properties": {"conversationId": {"type": "string"},"requestId": {"type": "string"}},"required": ["conversationId","requestId"],"additionalProperties": false}]}},
     {
       "name": "channel-open",
       "agentTool": false,
@@ -30,7 +83,7 @@
       "visibility": ["modules"],
       "idempotent": true,
       "parameters": {"type": "object", "properties": {"requestKey": {"type": "string"}}, "required": ["requestKey"]},
-      "output": {"type": "object", "properties": {"json": {"type": "string"}}, "required": ["json"], "additionalProperties": false}
+      "output": {"type": "object","properties": {"id": {"type": "string"}},"required": ["id"],"additionalProperties": false}
     },
     {
       "name": "channel-send",
@@ -39,8 +92,8 @@
       "description": "Submit a message to a conversation opened by the calling application.",
       "visibility": ["modules"],
       "idempotent": true,
-      "parameters": {"type": "object", "properties": {"id": {"type": "string"}, "requestId": {"type": "string"}, "text": {"type": "string"}, "quote": {"type": "string"}, "images": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string"}, "mime": {"enum": ["image/png", "image/jpeg", "image/gif", "image/webp"], "type": "string"}, "base64": {"type": "string"}}, "required": ["name", "mime", "base64"], "additionalProperties": false}}}, "required": ["id", "requestId", "text"]},
-      "output": {"type": "object", "properties": {"json": {"type": "string"}}, "required": ["json"], "additionalProperties": false}
+      "parameters": {"type": "object", "properties": {"id": {"type": "string"}, "requestId": {"type": "string"}, "text": {"type": "string"}, "quote": {"type": "string"}, "quoteRef": {"type": "string"}, "images": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string"}, "mime": {"enum": ["image/png", "image/jpeg", "image/gif", "image/webp"], "type": "string"}, "base64": {"type": "string"}}, "required": ["name", "mime", "base64"], "additionalProperties": false}}}, "required": ["id", "requestId", "text"]},
+      "output": {"anyOf": [{"type": "null"},{"type": "object","properties": {"accepted": {"const": true}},"required": ["accepted"],"additionalProperties": false}]}
     },
     {
       "name": "channel-origin",
@@ -59,7 +112,7 @@
       "idempotent": true,
       "retainInput": false,
       "parameters": {"type": "object", "properties": {"id": {"type": "string"}, "requestId": {"type": "string"}, "text": {"type": "string"}, "userReply": {"type": "boolean"}, "pursuitId": {"type": "string"}}, "required": ["id", "requestId", "text"]},
-      "output": {"type": "object", "properties": {"json": {"type": "string"}}, "required": ["json"], "additionalProperties": false}
+      "output": {"anyOf": [{"type": "null"},{"type": "object","properties": {"id": {"type": "string"},"at": {"type": "string"}},"required": ["id","at"],"additionalProperties": false}]}
     },
     {
       "name": "channel-status",
@@ -69,7 +122,7 @@
       "visibility": ["modules"],
       "idempotent": true,
       "parameters": {"type": "object", "properties": {"id": {"type": "string"}, "requestId": {"type": "string"}}, "required": ["id", "requestId"]},
-      "output": {"type": "object", "properties": {"json": {"type": "string"}}, "required": ["json"], "additionalProperties": false}
+      "output": {"anyOf": [{"type": "null"},{"type": "object","properties": {"found": {"type": "boolean"},"commandState": {"type": "string"},"execution": {"anyOf": [{"type": "null"},{"type": "object","properties": {"runId": {"type": "string"},"state": {"type": ["string","null"]},"active": {"type": ["boolean","null"]},"terminalConfirmed": {"type": "boolean"},"streamPending": {"type": "boolean"}},"required": ["runId","state","active","terminalConfirmed","streamPending"],"additionalProperties": false}]},"supplemental": {"type": "boolean"},"replyGenerated": {"type": "boolean"},"reply": {"anyOf": [{"type": "null"},{"type": "object","properties": {"id": {"type": "string"},"text": {"type": "string"}},"required": ["id","text"],"additionalProperties": false}]}},"required": ["found"],"additionalProperties": false}]}
     },
     {
       "name": "catalog",
@@ -538,6 +591,20 @@
       "idempotent": true,
       "parameters": {"type": "object", "properties": {"id": {"type": "string"}, "runId": {"type": "string"}}, "required": []},
       "output": {"type": "object", "properties": {"json": {"type": "string"}}, "required": ["json"], "additionalProperties": false}
+    },
+    {
+      "name": "run-file-preview",
+      "description": "Open a Provider transfer for a Run in a Web owner's conversation.",
+      "visibility": ["modules"],
+      "agentCallable": false,
+      "agentTool": false,
+      "readOnly": true,
+      "retainInput": false,
+      "parameters": {"type":"object","properties":{
+        "id":{"type":"string"}, "runId":{"type":"string"}, "providerId":{"type":"string"},
+        "preview":{"type":"object","properties":{},"additionalProperties":true}
+      },"required":["id","runId","providerId","preview"]},
+      "output": {"type":"object","properties":{"query":{"type":"string"},"version":{"type":"number"},"data":{"type":"object","properties":{"port":{"type":"number"}},"required":["port"],"additionalProperties":false}},"required":["query","version","data"],"additionalProperties":false}
     },
     {
       "name": "transcript-page",

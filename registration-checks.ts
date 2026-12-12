@@ -8,9 +8,10 @@ export async function runRegistrationChecks() {
     const page: unknown = await h.pages.get('chat','main');
     assert.ok(page && typeof page === 'object' && 'layout' in page && 'javascript' in page);
     assert.equal(page.layout,'workspace');
-    assert.ok('title' in page && 'content' in page);
+    assert.ok('title' in page && 'content' in page && 'transfer' in page);
     assert.equal(page.title, 'Chat');
     assert.deepEqual(page.content, { tool: 'attachment-content' });
+    assert.deepEqual(page.transfer, { tool: 'file-transfer' });
     assert.equal(typeof page.javascript,'string');
     assert.ok('moduleId' in page && 'hash' in page && 'revision' in page);
     assert.ok('tools' in page && Array.isArray(page.tools));

@@ -70,8 +70,14 @@ export async function observationChat(moduleId: string, directory = mkdtempSync(
         switch (address) {
           case 'agent.providers': return directoryPages.get(address)?.(args) ?? { items: providers.filter(provider => !args.id || provider.id === args.id) };
           case 'agent.inspect': return { data: inspections.get(`${args.providerId}:${args.query}`)?.(args.args as Args ?? {}) };
-          case 'modules.list':
-          case 'modules.tools': return directoryPages.get(address)?.(args) ?? { items: [], nextCursor: null };
+          case 'modules.tools': {
+            const target = args.target as { moduleId?: string; tool?: string } | undefined;
+            if (target?.tool === 'channel-capabilities' && ['fixture-qq', 'other-qq', 'another-qq'].includes(target.moduleId ?? '')) {
+              return { source: { hash: 'fixture-qq-version' }, admission: { readOnly: true } };
+            }
+          }
+          // Fall through for tool lists.
+          case 'modules.list': return directoryPages.get(address)?.(args) ?? { items: [], nextCursor: null };
           case 'agent.run': {
             const key = args.parentRunId ? options?.key?.slice(-64) : options?.key;
             return { runId: `${moduleId}:run:${key}`, contextId: args.contextId ?? `${moduleId}:context:${key}`, status: 'running', active: true };
@@ -113,7 +119,9 @@ export async function observationChat(moduleId: string, directory = mkdtempSync(
     return (await handlers.tool!({ id, args, caller, call })).result;
   }
   async function json<T>(id: string, args?: Args, caller?: Caller, call?: ToolCall): Promise<T> {
-    const envelope = await tool(id, args, caller, call) as { json: string };
+    const result = await tool(id, args, caller, call);
+    if (['channel-open', 'channel-send', 'channel-status', 'channel-record-notice', 'channel-quote'].includes(id)) return result as T;
+    const envelope = result as { json: string };
     expect(envelope).toEqual({ json: expect.any(String) });
     return JSON.parse(envelope.json);
   }

@@ -41,7 +41,7 @@
 - **实时 Context。** 需要实时详情时，先让 Chat 页面按需读取本会话活跃 Run 的 Pi `context@1`。入口沿用 Chat 已有的会话与 Run 归属查询，再使用 `agent.inspect({ runId, query: 'context', version: 1, args: {} })`。Pi 当前已声明该能力，Remote 的支持由 Remote 自己补齐。历史 Run 到这里仍用已有快照。
 - **独立弹窗。** 用量详情出现独立页面需求时，从 HUD 传入打开弹窗的动作。沿用 File Viewer 的 `openModal({ module, id, props })` 路径，详细渲染由目标模块打包。弹窗前端调用自己登记的页面工具。若该工具需要读取 Chat 所拥有的 Run，目标模块后端调用 Chat 为本用例提供的只读工具，沿用 Chrona 工具授权和现有归属查询。用量详情消费同一份遥测。
 - **Provider 专属参数。** 首个 Provider 声明实际可编辑字段后，在设置面板渲染这些字段，按 Provider 保存该会话的 `providerExtras`，发起 Run 时加到现有 `providerOptions`，由 Provider 校验其字段。`remoteCwd`、`model` 和 `thinking` 继续由原有流程提供。选项随原命令快照保存，重放沿用快照。
-- **事件与快捷操作。** 首个归档或统计消费者接入时，通过现有 `events.register` 与 `events.emit` 发布 `run-settled`，以持久结算为触发点并复用稳定请求 key。消费者按业务需要读取最少字段，投递独立于 Chat 结算。第一个快捷操作通过对应组件的动作 prop 接入。多个消费者确实共享同一挂载契约时再提取注册逻辑。
+- **快捷操作。** 第一个快捷操作通过对应组件的动作 prop 接入。多个消费者确实共享同一挂载契约时再提取注册逻辑。
 
 第 1、2 节组成当前实施范围。第 3 节记录各用例的接线方式，按对应功能的实现需求推进。
 

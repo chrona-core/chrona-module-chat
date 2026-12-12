@@ -14,6 +14,7 @@ type Command = { id: string; key: string; kind: string; input: Record<string, un
 type Preview = Conversation['messages'][number] & { conversationId?: string; draftEdit?: number };
 const settled = (status?: string) => status === 'succeeded' || status === 'rejected' || status === 'failed';
 const emptyArgs = {};
+const projectListArgs = { action: 'list' };
 const makeRead = (id: string) => ({ id, cached: true });
 
 export function useChatSession({ onSelect, closePanel, chooseModel }: {
@@ -34,25 +35,32 @@ export function useChatSession({ onSelect, closePanel, chooseModel }: {
   const creating = useRef<Promise<Conversation> | undefined>(undefined);
   const selection = useRef(id);
   const list = useModuleQuery<{ items: ConversationSummary[] }>('list', emptyArgs, { refetchOnWindowFocus: false, refetchOnReconnect: false });
+  const projectList = useModuleQuery<{ items: Project[] }>('project', projectListArgs);
   const catalog = useModuleQuery<Catalog>('catalog', emptyArgs, { staleTime: 60_000 });
   const read = useModuleQuery<Conversation>('read', makeRead(id), { enabled: !!id, placeholderData: undefined, refetchOnWindowFocus: false, refetchOnReconnect: false });
-  const conversation = read.data;
+  type Stream = { id: string; runId: string; sequence: number; text: string };
+  const [stream, setStream] = useState<Stream>();
+  const streamRef = useRef<Stream | undefined>(undefined);
+  const snapshot = read.data;
+  const snapshotRun = snapshot?.active;
+  const conversation = snapshot && snapshotRun && stream?.id === id && stream.runId === snapshotRun.runId &&
+    stream.sequence > (snapshotRun.outputSequence ?? 0)
+    ? { ...snapshot, active: { ...snapshotRun, outputSequence: stream.sequence, liveReply: stream.text } } : snapshot;
   const active = conversation?.active;
-  const { draft: savedDraft, editDraft: saveDraft, deleteDraft, storedDraft } = useDraftStorage(id, conversation?.draft);
+  const { subscribe: subscribeDraft, readDraft, saveDraft, deleteDraft, storedDraft } = useDraftStorage();
   const draftEdits = useRef(new Map<string, number>());
   const draftVersion = useRef(0);
   const submittedDrafts = useRef(new Map<string, { edit?: number }>());
   const draftCommandLock = useRef(new Map<string, number>());
-  const hidingPreview = previews.some(preview => preview.conversationId === id && preview.draftEdit === draftEdits.current.get(id));
   const editDraft = useCallback((target: string, text: string) => {
     const edit = ++draftVersion.current;
-    saveDraft(target, text);
     draftEdits.current.set(target, edit);
+    saveDraft(target, text);
     return edit;
   }, [saveDraft]);
   const sendScope = `send:${id}`;
   const workspace = conversation?.workspace ?? (!id ? newWorkspace?.binding : undefined);
-  const projects = catalog.data?.projects ?? [];
+  const projects = projectList.data?.items ?? [];
   const eligible = catalog.data?.providers.filter(provider => !workspace || sameHost(workspace, catalog.data?.configs[provider.id]?.environment)) ?? [];
   const available = eligible.filter(provider => provider.available && provider.capabilities.conversation && !catalog.data?.configs[provider.id]?.offline);
   const activeProvider = newModel?.providerId ?? newWorkspace?.providerId ?? (available.length === 1 ? available[0]?.id : undefined);
@@ -60,13 +68,13 @@ export function useChatSession({ onSelect, closePanel, chooseModel }: {
   const model = conversation?.settings.model ?? newModel?.model ?? '';
   const providerConfig = catalog.data?.configs[providerId];
   const thinking = conversation?.settings.thinking ?? newModel?.thinking ?? '';
-  const openFileLink = (href: string, runProviderId?: string) => {
+  const openFileLink = (href: string, runProviderId?: string, runId?: string) => {
     const boundProvider = runProviderId || (workspace && eligible.length === 1 ? eligible[0]?.id : undefined);
     const baseDir = workspace?.path ?? (boundProvider ? catalog.data?.configs[boundProvider]?.environment?.defaultCwd : undefined);
     const file = parseChatFileLink(href, baseDir);
     if (!file || !openModalSlot) return false;
     openModalSlot({ slot: 'chat.file-preview', size: 'xl', title: file.name, fallbackCopyText: file.path,
-      props: { ...file, providerId: boundProvider, baseDir } });
+      props: { ...file, providerId: boundProvider, baseDir, ...(id && runId && { run: { id, runId } }) } });
     return true;
   };
   const remoteOffline = workspace?.locality === 'remote' && (catalog.isError || !!catalog.data && (providerId ? !available.some(provider => provider.id === providerId) : !available.length));
@@ -82,12 +90,29 @@ export function useChatSession({ onSelect, closePanel, chooseModel }: {
     await api('mark-read', { id: target, replyId });
     invalidate(target);
   }, [api, invalidate]);
+  useModuleEvent('conversation.output', event => {
+    const payload = event.payload as { id: string; runId: string; after: number; sequence: number; from: number; text: string } | undefined;
+    if (!payload || payload.id !== id) return;
+    const { runId, sequence, after, from, text } = payload;
+    const current = snapshotRun;
+    if (!current || current.runId !== runId) return;
+    const previous = streamRef.current;
+    const cached = previous?.id === id && previous.runId === runId && previous.sequence > (current.outputSequence ?? 0) ? previous : undefined;
+    const last = cached?.sequence ?? current.outputSequence ?? 0;
+    if (last >= sequence) return;
+    const prior = cached?.text ?? current.liveReply ?? '';
+    if (last !== after || from < 0 || from > prior.length) { void read.refetch(); return; }
+    const next = { id, runId, sequence, text: prior.slice(0, from) + text };
+    streamRef.current = next;
+    setStream(next);
+  });
   useModuleEvent('conversation.updated', event => {
     const payload = event.payload as { id?: string } | undefined;
     const target = payload?.id;
     if (typeof target !== 'string') return;
     const filter = { queryKey: [...base, 'read', makeRead(target)], exact: true };
-    void query.cancelQueries(filter).then(() => invalidate(target));
+    if (target === id) void query.invalidateQueries(filter);
+    if ((payload as { list?: boolean }).list) void query.invalidateQueries({ queryKey: [...base, 'list'] });
   });
   function cache(row: Conversation) {
     query.setQueryData<Conversation>([...base, 'read', makeRead(row.id)], previous => {
@@ -217,21 +242,27 @@ export function useChatSession({ onSelect, closePanel, chooseModel }: {
     setError('');
   }, [id]);
   const sendUnknown = unknown.some(receipt => receipt.args.kind === 'send' || receipt.args.kind === 'message');
-  const hidingReceipt = unknown.some(({ requestKey, args }) => {
-    const command = args as Command;
-    if (command.kind !== 'send' && command.kind !== 'message') return false;
-    const submitted = submittedDrafts.current.get(requestKey);
+  function getDraft() {
     const edit = draftEdits.current.get(id);
-    if (submitted) return submitted.edit === edit;
-    const text = command.kind === 'send' ? (command.input.snapshot as { draft: string }).draft : command.input.text;
-    return !edit && savedDraft === text;
-  });
-  const draft = hidingPreview || hidingReceipt ? '' : savedDraft;
+    if (previews.some(preview => preview.conversationId === id && preview.draftEdit === edit)) return '';
+    const savedDraft = readDraft(id, conversation?.draft);
+    const hidingReceipt = unknown.some(({ requestKey, args }) => {
+      const command = args as Command;
+      if (command.kind !== 'send' && command.kind !== 'message') return false;
+      const submitted = submittedDrafts.current.get(requestKey);
+      if (submitted) return submitted.edit === edit;
+      const text = command.kind === 'send' ? (command.input.snapshot as { draft: string }).draft : command.input.text;
+      return !edit && savedDraft === text;
+    });
+    return hidingReceipt ? '' : savedDraft;
+  }
   const activeRunId = active && !active.ended ? active.runId : undefined;
   const startingSend = !activeRunId && (!!pending[sendScope] || !!pending['send:']);
-  const sendDisabled = remoteOffline || (workspace?.locality === 'remote' && !catalog.data) || (!id && !!unresolvedCreation) || startingSend || !!pending[`upload:${id}`] || !!pending['upload:'] || (!activeRunId && sendUnknown) || !!(id && !conversation) || (!draft.trim() && (!conversation?.attachments.length || !!active)) || !!(active && !activeRunId);
+  const sendBlocked = remoteOffline || (workspace?.locality === 'remote' && !catalog.data) || (!id && !!unresolvedCreation) || startingSend || !!pending[`upload:${id}`] || !!pending['upload:'] || (!activeRunId && sendUnknown) || !!(id && !conversation) || !!(active && !activeRunId);
+  const requiresText = !conversation?.attachments.length || !!active;
   function send() {
-    if (sendDisabled) return;
+    const draft = getDraft();
+    if (sendBlocked || (requiresText && !draft.trim())) return;
     if (id && !providerId && !active) { chooseModel(); return; }
     const key = crypto.randomUUID();
     let draftEdit = draftEdits.current.get(id);
@@ -276,6 +307,7 @@ export function useChatSession({ onSelect, closePanel, chooseModel }: {
     });
   }
   function checkCreation() {
+    const draft = getDraft();
     void action('create', async () => {
       const row = await ensureConversation();
       if (draft && !storedDraft(row.id)) editDraft(row.id, draft);
@@ -284,6 +316,7 @@ export function useChatSession({ onSelect, closePanel, chooseModel }: {
   }
   function upload(files: File[]) {
     if (!files.length || active || locks.current.has(sendScope) || locks.current.has('send:') || pending[`upload:${id}`] || pending['upload:']) return;
+    const draft = getDraft();
     void action(`upload:${id}`, async () => {
       const oversized = files.find(file => file.size > 2 * 1024 * 1024);
       if (oversized) throw new Error(t('{0} 超过 2 MiB', oversized.name));
@@ -294,13 +327,7 @@ export function useChatSession({ onSelect, closePanel, chooseModel }: {
       }
       if (!id && newModel) await saveSettings(target, { ...target.settings, ...newModel });
       for (const file of files) {
-        const base64 = await new Promise<string>((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = () => resolve(String(reader.result).split(',')[1] ?? '');
-          reader.onerror = () => reject(reader.error);
-          reader.readAsDataURL(file);
-        });
-        cache(await api('upload', { id: target.id, name: file.name, mime: file.type, base64 }));
+        cache(await host.uploadFile<Conversation>(`chat/${target.id}`, file));
       }
     });
   }
@@ -338,9 +365,10 @@ export function useChatSession({ onSelect, closePanel, chooseModel }: {
   const rows = list.data?.items ?? [];
   async function changeProject(args: Record<string, unknown>) {
     const project = await api<Project>('project', args);
-    await catalog.refetch();
     void query.invalidateQueries({ queryKey: [...base, 'list'] });
     void query.invalidateQueries({ queryKey: [...base, 'read'] });
+    await query.cancelQueries({ queryKey: [...base, 'project', projectListArgs], exact: true });
+    await projectList.refetch();
     return project;
   }
   function selectProject(project: Project) {
@@ -348,7 +376,7 @@ export function useChatSession({ onSelect, closePanel, chooseModel }: {
     setNewWorkspace({ projectId: project.id, binding: project.binding, providerId: project.defaults?.providerId });
     setNewModel(project.defaults?.providerId ? { providerId: project.defaults.providerId, model: project.defaults.model ?? '', thinking: project.defaults.thinking ?? '' } : undefined);
   }
-  const contentUrl = (file: Attachment, target = id) => host.contentUrl(`chat/${target}/${file.id}`);
+  const contentUrl = (file: Attachment, target = id) => host.fileUrl(`chat/${target}/${file.id}`);
   function editProjectArchive(project: Project) {
     return action('project', async () => { await changeProject({ action: 'update', id: project.id, archived: !project.archived }); });
   }
@@ -371,10 +399,10 @@ export function useChatSession({ onSelect, closePanel, chooseModel }: {
       localPreviews.push({ id: command.key, role: 'user', text: snapshot?.draft ?? String(command.input.text), runId, attachments: conversation?.attachments.filter(file => snapshot?.attachmentIds.includes(file.id)) });
     }
   }
-  return { id, list, read, catalog, conversation: visibleConversation, active, draft, workspace, projects, eligible, providerId, model,
+  return { id, list, read, catalog, projectList, conversation: visibleConversation, active, getDraft, subscribeDraft, workspace, projects, eligible, providerId, model,
     providerConfig, remoteOffline, modelLabel: modelOption?.label, effort: modelOption?.effort, thinking, chooseThinking,
     telemetry: providerTelemetry(conversation), api, action, pending, error, setError,
-    unresolvedCreation, unknown, startingSend, sendDisabled, send, select, edit, editDraft, deleteConversation, resetContext,
+    unresolvedCreation, unknown, startingSend, sendBlocked, requiresText, send, select, edit, editDraft, deleteConversation, resetContext,
     saveSettings, chosenModel, control, checkReceipt, checkCreation, upload, detach, changeProject, selectProject,
     setNewWorkspace, setNewModel, contentUrl, openFileLink, editProjectArchive, rows, localPreviews, markRead };
 }

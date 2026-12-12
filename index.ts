@@ -1,7 +1,9 @@
 /// <reference types="bun" />
 import { on, onDisconnect, chrona, ModelError } from 'chrona';
+import { boundedUpload, createHttpTransfers } from 'chrona/transport';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import meta from './meta.json';
 import { Store } from './engine/channels';
 import { digest, stable, type ChannelImage } from './engine/store';
 import { attachRunUserInputs, committedTranscript } from './engine/reconciler';
@@ -18,8 +20,11 @@ type ToolArgs = { id: string; requestKey: string; requestId: string; emptyTools?
  key: string; kind: string; input: string; confirmed: boolean; revision: number; attachmentId: string; ref: string; pursuitId?: string; type: string; receiptId?: string; runId: string; cursor?: string;
  projectId?: string; conversationId?: string; messageId?: string; replyId: string; channelModuleId?: string; admission?: string; providerId?: string; workspace?: { path: string }; path?: string; includeHidden?: boolean;
  action?: string; values?: Record<string, unknown>; name?: string; archiveConversations?: boolean; pinned?: boolean; archived?: boolean; allowDelegation?: boolean; defaults?: Project['defaults'];
- text: string; userReply?: boolean; quote?: string; images?: {name: string; mime: string; base64: string}[] };
+ text: string; userReply?: boolean; quote?: string; quoteRef?: string; images?: {name: string; mime: string; base64: string}[] };
 const store=new Store(chrona.paths.data,chrona.paths.content,chrona.call);
+const transfers = createHttpTransfers();
+onDisconnect(transfers.close);
+const imageRef = /^chat\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|[0-9a-f]{64})$/;
 const readMindUpdates = createMindUpdatesReader(chrona.call);
 store.version=chrona.self.hash;
 store.moduleId=chrona.self.moduleId;
@@ -37,6 +42,7 @@ async function deliveries(c:Conversation){
  current.deliveries=[...current.deliveries.filter(receipt=>!updates.has(receipt.receiptId)),...receipts];
  return store.save(current);
 }
+const structuredChannelTools = new Set(['channel-open', 'channel-send', 'channel-status', 'channel-record-notice', 'channel-quote']);
 const changeTools = new Set(['create', 'execute', 'edit', 'delete', 'upload', 'detach', 'draft', 'channel-open', 'channel-send', 'channel-record-notice']);
 const { live, publishConversation, wakeObserver, close } = observeConversations(store);
 function publishLater(id: string, invalidate = false) {
@@ -155,12 +161,26 @@ on('tool',async event=>{
     result = admission && conversation.origin ? { ...conversation.origin, admission } : null;
     break;
    }
+   case 'channel-quote': {
+    const caller = event.caller;
+    if (caller?.kind !== 'module' || event.call?.executionRunId) throw new ModelError('forbidden', 'An active external channel is required');
+    result = store.channelQuote(a.runId, caller.moduleId, a.quoteRef ?? '');
+    break;
+   }
    case 'channel-open': case 'channel-send': case 'channel-status': case 'channel-record-notice': {
     const caller = event.caller;
-    if (caller?.kind !== 'module' || caller.module !== 'qq') throw new ModelError('forbidden', '渠道会话仅供已安装的 QQ 应用调用');
+    if (caller?.kind !== 'module' || event.call?.executionRunId) throw new ModelError('forbidden', 'An active external channel is required');
+    let declaration;
+    try { declaration = await chrona.call('modules.tools', { target: { moduleId: caller.moduleId, tool: 'channel-capabilities' } }); }
+    catch (error) {
+     if (!(error instanceof ModelError) || error.code !== 'not_found') throw error;
+     throw new ModelError('forbidden', 'The application has no declared Chat channel capability');
+    }
+    if (!declaration || !('source' in declaration) || declaration.source.hash !== caller.hash || declaration.admission.readOnly !== true)
+     throw new ModelError('forbidden', 'The application has no declared Chat channel capability');
     if (event.id === 'channel-open' && (!a.requestKey.trim() || a.requestKey.length > 128) ||
      event.id !== 'channel-open' && (!a.id || a.id.length > 128 || !a.requestId.trim() || a.requestId.length > 200) ||
-     event.id === 'channel-send' && (a.text.length > 20_000 || (a.quote?.length ?? 0) > 8_000 || (a.images?.length ?? 0) > 10) ||
+     event.id === 'channel-send' && (a.text.length > 20_000 || (a.quote?.length ?? 0) > 8_000 || a.quoteRef !== undefined && (a.quote !== undefined || !/^[0-9a-f]{64}$/.test(a.quoteRef)) || (a.images?.length ?? 0) > 10) ||
      event.id === 'channel-record-notice' && (!a.text.trim() || a.text.length > 4_000 || a.pursuitId !== undefined && !/^[a-f0-9-]{36}$/.test(a.pursuitId))) {
      throw new ModelError('invalid', '渠道会话请求超出允许范围');
     }
@@ -181,7 +201,7 @@ on('tool',async event=>{
      break;
     }
     if (event.id === 'channel-send') {
-     const delivery = await store.channelMessage(a.id, origin, a.requestId, a.text, a.images ?? [], a.quote);
+     const delivery = await store.channelMessage(a.id, origin, a.requestId, a.text, a.images ?? [], a.quote, a.quoteRef);
      result = delivery ? { accepted: true } : null;
     } else if (event.id === 'channel-record-notice') result = store.recordChannelNotice(a.id, origin.moduleId, a.requestId, a.text, a.userReply === true, a.pursuitId);
     else result = await store.channelStatus(a.id, origin.moduleId, a.requestId);
@@ -233,8 +253,9 @@ on('tool',async event=>{
    }
    case 'read':{
     const conversation=a.cached===true ? {...store.get(a.id)} as Conversation : await store.reconcile(a.id,a.observe!==true) as Conversation,admission=store.observations.admission(a.id);
-    const latest=live.get(a.id);
-    if (a.cached === true && conversation.active && latest?.transcript && latest.runId === conversation.active.runId && !conversation.active.ended &&
+    const latest=live.get(a.id), output=store.liveOutput(a.id, conversation.active?.runId);
+    if (conversation.active && output) conversation.active = { ...conversation.active, liveReply: output.text, outputSequence: output.sequence };
+    if (!output && a.cached === true && conversation.active && latest?.transcript && latest.runId === conversation.active.runId && !conversation.active.ended &&
      stable(committedTranscript(latest.transcript)) === stable(conversation.active.transcript ?? [])) {
      conversation.active = { ...conversation.active, liveReply: latest.reply, transcript: latest.transcript };
     }
@@ -243,6 +264,15 @@ on('tool',async event=>{
      {epoch:source.epoch,scopeRevision:source.revision}):[];
     const current=store.observations.scopeTool();
     result={...conversationView(conversation),...replyReadState(conversation),mindUpdates:admission&&current.epoch===source.epoch&&current.revision===source.revision?updates:[]};break;
+   }
+   case 'run-file-preview': {
+    if (event.caller?.kind !== 'module' || event.caller.moduleId !== chrona.dependencies.web || event.call?.executionRunId) {
+     throw new ModelError('forbidden', 'Web owns browser Run previews');
+    }
+    const conversation = store.get(a.id) as Conversation;
+    const run = conversation.active?.runId === a.runId ? conversation.active : conversation.messages.find(message => message.run?.runId === a.runId)?.run;
+    if (!run || run.providerId !== a.providerId) throw new ModelError('not_found', 'Run does not belong to this conversation and Provider');
+    return { result: await chrona.call('agent.inspect', { runId: a.runId, query: 'preview', version: 2, args: event.args.preview as Record<string, never> }) };
    }
    case 'transcript-page': {
     const c = store.get(a.id) as Conversation;
@@ -280,9 +310,29 @@ on('tool',async event=>{
    case 'upload':result=store.upload(a.id,a as ToolArgs & ChannelImage);break;
    case 'detach':result=store.detach(a.id,a.attachmentId);break;
    case 'attachment-content': {
-    const ref = /^chat\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|[0-9a-f]{64})$/.exec(a.ref);
+    const ref = imageRef.exec(a.ref);
     if (!ref) throw new ModelError('invalid', '无效的对话附件引用');
     return { result: store.image(ref[1]!, ref[2]!) };
+   }
+   case 'file-transfer': {
+    if (event.caller?.kind !== 'module' || event.caller.moduleId !== chrona.dependencies.web) throw new ModelError('forbidden', 'Web owns the browser file transfer');
+    if (a.action === 'read') {
+     const ref = imageRef.exec(a.ref);
+     if (!ref) throw new ModelError('invalid', '无效的对话附件引用');
+     return { result: transfers.offer('GET', () => {
+      const { mime, path } = store.imageFile(ref[1]!, ref[2]!);
+      return new Response(Bun.file(path), { headers: { 'content-type': mime } });
+     }) };
+    }
+    const id = /^chat\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/.exec(a.ref)?.[1];
+    const { name, mime } = event.args;
+    if (a.action !== 'write' || !id || typeof name !== 'string' || typeof mime !== 'string') throw new ModelError('invalid', '无效的对话附件上传参数');
+    return { result: transfers.offer('POST', async request => {
+     const bytes = Buffer.from(await new Response(boundedUpload(request, 2 * 1024 * 1024)).arrayBuffer());
+     const conversation = store.upload(id, { name, mime, bytes });
+     publishLater(id);
+     return Response.json(conversation);
+    }) };
    }
    case 'execute': {
     if (event.call?.executionRunId) throw new ModelError('forbidden', '会话执行控制需要用户操作');
@@ -311,7 +361,7 @@ on('tool',async event=>{
     publishLater(id, invalidate);
    }
   }
-  return {result:{json:JSON.stringify(result)}};
+  return { result: structuredChannelTools.has(event.id) ? result : { json: JSON.stringify(result) } };
  }catch(e){const error=e as Error & {code?:string};console.error(JSON.stringify({component:'chat',event:event.id,error:error.message}));throw new ModelError(error.code??'failed',error.message);}
 });
 on('activated',async()=>{
@@ -319,6 +369,6 @@ on('activated',async()=>{
  const learning=store.observations.scopeTool();if(learning.revision===0&&!learning.enabled)store.observations.scopeTool({expectedRevision:0,enabled:true});
  const moduleId = chrona.dependencies.web;
  if (!moduleId) throw Error('web 未安装或未绑定');
- await chrona.call({moduleId,tool:'page-set'},{id:'main',title:'Chat',layout:'workspace',icon:'message-square',description:'Start a conversation or continue ongoing work.',
-  localizations:{'zh-CN':{title:'对话',description:'开始新对话，或继续已有对话。'}},content:{tool:'attachment-content'},javascript:readFileSync(join(chrona.paths.module,'dist/ui.js'),'utf8'),css:readFileSync(join(chrona.paths.module,'dist/ui.css'),'utf8'),tools:['catalog','list','project','browse-directories','create','read','mark-read','transcript-page','delegate-stop','draft','edit','delete','upload','detach','execute','delivery','observation-scope']});
+ await chrona.call({moduleId,tool:'page-set'},{id:'main',title:meta.title,layout:'workspace',...('icon' in meta?{icon:meta.icon}:{}),description:meta.descriptionEn,
+  localizations:{'zh-CN':{title:meta.titleZh,description:meta.description}},content:{tool:'attachment-content'},transfer:{tool:'file-transfer'},javascript:readFileSync(join(chrona.paths.module,'dist/ui.js'),'utf8'),css:readFileSync(join(chrona.paths.module,'dist/ui.css'),'utf8'),tools:['catalog','list','project','browse-directories','create','read','mark-read','transcript-page','delegate-stop','draft','edit','delete','upload','detach','execute','delivery','observation-scope']});
 });

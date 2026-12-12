@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode, type RefObject } from 'react';
+import { useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react';
 import { Check, ChevronDown, Paperclip, Send, Square, X } from 'lucide-react';
 import { Alert, Button, ConversationKit, DropdownMenu, InlineRenderer, Textarea } from '@chrona/web-ui';
 import { useTranslation } from '../../locale';
@@ -9,17 +9,20 @@ const { ComposerBox } = ConversationKit;
 type Props = {
   hud: ReactNode; pendingInputs: ReactNode; id: string; conversation?: Conversation; workspace?: ProjectBinding; remoteOffline: boolean;
   offlineReason?: string; probing: boolean; retry(): void;
-  composerInput: RefObject<HTMLTextAreaElement | null>; draft: string; editDraft(text: string): void;
-  pending: Record<string, boolean>; startingSend: boolean; sendDisabled: boolean; stopUnknown: boolean;
+  composerInput: RefObject<HTMLTextAreaElement | null>; getDraft(): string; editDraft(text: string): void;
+  subscribeDraft(onChange: () => void): () => void;
+  pending: Record<string, boolean>; startingSend: boolean; sendBlocked: boolean; requiresText: boolean; stopUnknown: boolean;
   send(): void; stop(): void; chooseModel(): void; model: string; modelLabel?: string;
   thinking: string; effort?: ProviderConfig['models'][number]['effort']; chooseThinking(value: string): void; conversationActions: ReactNode;
   upload(files: File[]): void; detach(file: Attachment): void; showImage(file: Attachment): void; contentUrl(file: Attachment): string;
 };
 
 export function ChatComposer({ hud, pendingInputs, id, conversation, workspace, remoteOffline, offlineReason, probing, retry,
-  composerInput, draft, editDraft, pending, startingSend, sendDisabled, stopUnknown, send, stop, chooseModel,
+  composerInput, getDraft, subscribeDraft, editDraft, pending, startingSend, sendBlocked, requiresText, stopUnknown, send, stop, chooseModel,
   model, modelLabel, thinking, effort, chooseThinking, conversationActions, upload, detach, showImage, contentUrl }: Props) {
   const t = useTranslation();
+  const draft = useSyncExternalStore(subscribeDraft, getDraft);
+  const sendDisabled = sendBlocked || (requiresText && !draft.trim());
   const uploadInput = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
   const active = conversation?.active;

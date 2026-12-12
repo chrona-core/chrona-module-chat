@@ -61,7 +61,7 @@ export function TranscriptHistory({ api, id, runId, providerId, baseDir, onFileL
           const path = readImagePath(item.tool, item.args);
           return path && <Collapsible.Root>
             <Collapsible.Trigger render={<Button variant="outline" size="sm" />}>{t('查看图片')}</Collapsible.Trigger>
-            <Collapsible.Panel><ToolImage path={path} providerId={providerId} baseDir={baseDir} onFileLink={onFileLink} /></Collapsible.Panel>
+            <Collapsible.Panel><ToolImage path={path} providerId={providerId} baseDir={baseDir} conversationId={id} runId={runId} onFileLink={onFileLink} /></Collapsible.Panel>
           </Collapsible.Root>;
         })()}
       </li>)}

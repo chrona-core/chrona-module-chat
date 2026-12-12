@@ -1,5 +1,7 @@
 # Chat 模块开发指引
 
+修改跨仓行为前，从独立设计仓 [chrona-design/README.md](../chrona-design/README.md) 查阅相关契约。实现偏差按设计修复；用户决定变更行为时，先更新设计，再同步实现和带行为编号的测试。单独检出本仓时可按仓库名和路径定位同一份设计。
+
 - Chat 是独立的 Chrona 应用。宿主入口和工具合同见 `index.ts` 与 `module.json`，修改工具时核对两处。
 - 浏览器从 `browser-entry.ts` 加载 `ui/workbench.tsx`。消息、工具轨迹和提问在 `ui/thread/`，模型和对话设置在 `ui/dialogs/`，可复用组件在 `elements/`。
 - `engine/` 管理私有会话、执行恢复和渠道回执。前端会话与草稿装配在 `controller/`。观察事件和学习范围看 `observations.ts`，Mind 更新看 `mind-updates.ts`。

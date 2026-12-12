@@ -56,9 +56,9 @@ function Workbench() {
     try { localStorage.setItem(sidebarPrefKey, String(!next)); } catch {}
   };
 
-  const { id, list, read, catalog, conversation, active, draft, workspace, projects, eligible, providerId, model,
+  const { id, list, read, catalog, projectList, conversation, active, getDraft, subscribeDraft, workspace, projects, eligible, providerId, model,
     providerConfig, remoteOffline, modelLabel, effort, thinking, chooseThinking, telemetry, api, action, pending, error, setError,
-    unresolvedCreation, unknown, startingSend, sendDisabled, send, select, edit, editDraft, deleteConversation, resetContext,
+    unresolvedCreation, unknown, startingSend, sendBlocked, requiresText, send, select, edit, editDraft, deleteConversation, resetContext,
     saveSettings, chosenModel, control, checkReceipt, checkCreation, upload, detach, changeProject, selectProject,
     setNewWorkspace, setNewModel, contentUrl, openFileLink, editProjectArchive, rows, localPreviews, markRead } = useChatSession({
     onSelect(target) { if (!target) setArchived(false); setSidebar(false); setPanel(undefined); setSubagentSelection(undefined); },
@@ -131,6 +131,7 @@ function Workbench() {
   const sidebarContent = <Sidebar id={id} active={active} rows={rows} projects={projects} catalog={catalog.data}
     search={search} setSearch={setSearch} archived={archived} setArchived={setArchived}
     loading={list.isPending} failed={list.isError} retry={() => void list.refetch()} pending={pending}
+    projectsLoading={projectList.isPending} projectsFailed={projectList.isError} retryProjects={() => void projectList.refetch()}
     select={select} edit={edit} setSidebar={setSidebar} setPanel={setPanel} selectProject={selectProject}
     pinProject={project => void action('project', async () => { await changeProject({ action: 'update', id: project.id, pinned: !project.pinned }); })}
     editProjectArchive={editProjectArchive} />;
@@ -152,8 +153,8 @@ function Workbench() {
     <strong>{t(active?.ended ? '未确认插入' : '待插入')}</strong> <span className="chat-user-text">{input.text}</span>{receiptText(input.id)}
   </div>)} hud={<ProviderHud {...telemetry} />} id={id} conversation={conversation} workspace={workspace} remoteOffline={remoteOffline}
     offlineReason={providerConfig?.offlineReason ?? catalog.error?.message} probing={catalog.isFetching} retry={() => void catalog.refetch()}
-    composerInput={composerInput} draft={draft} editDraft={text => editDraft(id, text)} pending={pending} startingSend={startingSend}
-    sendDisabled={sendDisabled} stopUnknown={unknown.some(receipt => receipt.args.kind === 'stop')} send={send}
+    composerInput={composerInput} getDraft={getDraft} subscribeDraft={subscribeDraft} editDraft={text => editDraft(id, text)} pending={pending} startingSend={startingSend}
+    sendBlocked={sendBlocked} requiresText={requiresText} stopUnknown={unknown.some(receipt => receipt.args.kind === 'stop')} send={send}
     stop={() => control('stop', { runId: active?.runId }, `stop:${id}`)} chooseModel={() => setPanel({ kind: 'model' })}
     model={model} modelLabel={modelLabel} thinking={thinking} effort={effort} chooseThinking={chooseThinking} conversationActions={conversationActions}
     upload={upload} detach={detach}
@@ -183,18 +184,21 @@ function Workbench() {
     {[active, ...conversation.messages.map(message => message.run)].filter(run => run?.runId).map(run => <Button key={run!.runId} variant="outline" onClick={() => setPanel({ kind: 'history', target: run!.runId })}>{run!.observedStatus ?? t('查看执行记录')} · {run!.runId}</Button>)}
     {[...conversation.operations].reverse().map(op => <p key={op.key}>{op.kind} · {op.status}{(op.error ?? op.recoveryNotice) && <> · {op.error ?? op.recoveryNotice}</>}</p>)}
   </div>;
-  if (panel?.kind === 'directories' || panel?.kind === 'project-create') dialog = catalog.data ? <div className="chat-stack">
+  const directoryStatus = catalog.isError
+    ? <Alert>{catalog.error.message} <Button onClick={() => void catalog.refetch()}>{t('重试')}</Button></Alert>
+    : <p role="status">{t('正在读取目录…')}</p>;
+  if (panel?.kind === 'directories' || panel?.kind === 'project-create') dialog = <div className="chat-stack">
     {panel.kind === 'directories' && <>
       <Button variant="ghost" onClick={() => { setNewWorkspace(undefined); setNewModel(undefined); setPanel(undefined); }}>{t('通用对话（不绑定目录）')}</Button>
       <div className="ui-picker-pills" role="group" aria-label={t('已有项目')}>{projects.filter(project => !project.archived).map(project => <Button key={project.id} variant="outline" title={workspaceLabel(t, project.binding)} onClick={() => selectProject(project)}>{project.name}</Button>)}</div>
     </>}
-    <DirectoryPicker api={api} catalog={catalog.data} projectOnly={panel.kind === 'project-create'} choose={async (providerId, binding, save, name) => {
+    {catalog.data ? <DirectoryPicker api={api} catalog={catalog.data} projectOnly={panel.kind === 'project-create'} choose={async (providerId, binding, save, name) => {
       if (save) { selectProject(await changeProject({ action: 'create', providerId, path: binding.path, ...(name ? { name } : {}) })); return; }
       setNewWorkspace({ binding, providerId });
       setNewModel(undefined);
       setPanel(undefined);
-    }} />
-  </div> : catalog.isError ? <Alert>{catalog.error.message} <Button onClick={() => void catalog.refetch()}>{t('重试')}</Button></Alert> : <p role="status">{t('正在读取目录…')}</p>;
+    }} /> : directoryStatus}
+  </div>;
   if (panel?.kind === 'project-save' && conversation?.workspace) dialog = <form className="chat-stack" onSubmit={event => {
     event.preventDefault();
     const name = String(new FormData(event.currentTarget).get('name')).trim();
@@ -202,9 +206,9 @@ function Workbench() {
       await changeProject({ action: 'create', conversationId: conversation.id, ...(name ? { name } : {}) }); setPanel(undefined);
     });
   }}><Input name="name" maxLength={120} label={t('项目名称')} /><Button type="submit" loading={pending.project}>{t('保存')}</Button></form>;
-  if (panel?.kind === 'project-edit' && targetProject) dialog = <ProjectSettings key={targetProject.id} project={targetProject} catalog={catalog.data!} busy={!!pending.project} save={(name, defaults, allowDelegation) => {
+  if (panel?.kind === 'project-edit' && targetProject) dialog = catalog.data ? <ProjectSettings key={targetProject.id} project={targetProject} catalog={catalog.data} busy={!!pending.project} save={(name, defaults, allowDelegation) => {
     void action('project', async () => { await changeProject({ action: 'update', id: targetProject.id, name, defaults, allowDelegation }); setPanel(undefined); });
-  }} />;
+  }} /> : directoryStatus;
   if (panel?.kind === 'project-remove' && targetProject) dialog = <form className="chat-stack" onSubmit={event => {
     event.preventDefault();
     const archiveConversations = new FormData(event.currentTarget).has('archive');
@@ -216,7 +220,7 @@ function Workbench() {
   const confirm = panel?.kind === 'delete' || panel?.kind === 'context';
   const displayNew = !hasThread && !read.isError && (!id || !!conversation);
   return <div ref={surface} className="chat-layout">
-    <SplitWorkspace sidebar={sidebarContent} sidebarLabel={t('所有对话')} mainLabel={t('对话')} sidebarOpen={desktopSidebarOpen} onSidebarOpenChange={toggleDesktopSidebar} mobileSidebarOpen={false}>
+    <SplitWorkspace toolbar="hidden" sidebar={sidebarContent} sidebarLabel={t('所有对话')} mainLabel={t('对话')} sidebarOpen={desktopSidebarOpen} onSidebarOpenChange={toggleDesktopSidebar} mobileSidebarOpen={false}>
       <div className="chat-main">
         <div className="chat-header">
           <Button className="chat-mobile-toggle" variant="ghost" size="icon-sm" aria-label={t('所有对话')} onClick={() => setSidebar(true)}><List size={16} strokeWidth={1.5} /></Button>
@@ -231,7 +235,7 @@ function Workbench() {
           </div>}
           {conversation?.workspace && <div className="chat-actions chat-workspace" data-remote={conversation.workspace.locality === 'remote'}>
             {conversation.workspace.locality === 'local' ? <Laptop size={14} /> : <Server size={14} />}
-            <WorkspacePath label={workspaceLabel(t, conversation.workspace)} container={surface.current} />
+            <WorkspacePath label={workspaceLabel(t, conversation.workspace)} />
           </div>}
         </div>
         <div className="chat-task-workspace">
@@ -282,14 +286,14 @@ function Workbench() {
         </div>
       </div>
     </SplitWorkspace>
-    {sidebar && <Sheet open container={surface.current} title={t('所有对话')} className="chat-sidebar-sheet" closeLabel={t('关闭会话列表')} onClose={() => setSidebar(false)}>{sidebarContent}</Sheet>}
-    {!desktop && inspector && <Sheet open container={surface.current} closeLabel={t('关闭子代理详情')} title={t('子代理详情')} className="chat-subagent-sheet" onClose={() => closeInspector()}>{inspector}</Sheet>}
-    {panel && !confirm && <Dialog open container={surface.current} closeLabel={t('关闭弹窗')} title={t(panels[panel.kind])} onClose={closePanel}>{error && <Alert>{error}</Alert>}{dialog}</Dialog>}
-    {panel && confirm && <AlertDialog open container={surface.current} title={t(panels[panel.kind])} message={t(panel.kind === 'delete' ? '删除后无法恢复对话及其附件。' : '保留消息记录，后续消息将使用新上下文。')} initialFocus={safeFocus} onClose={() => { setPanel(undefined); setError(''); }}>
+    {sidebar && <Sheet open title={t('所有对话')} className="chat-sidebar-sheet" closeLabel={t('关闭会话列表')} onClose={() => setSidebar(false)}>{sidebarContent}</Sheet>}
+    {!desktop && inspector && <Sheet open closeLabel={t('关闭子代理详情')} title={t('子代理详情')} className="chat-subagent-sheet" onClose={() => closeInspector()}>{inspector}</Sheet>}
+    {panel && !confirm && <Dialog open closeLabel={t('关闭弹窗')} title={t(panels[panel.kind])} onClose={closePanel}>{error && <Alert>{error}</Alert>}{dialog}</Dialog>}
+    {panel && confirm && <AlertDialog open title={t(panels[panel.kind])} message={t(panel.kind === 'delete' ? '删除后无法恢复对话及其附件。' : '保留消息记录，后续消息将使用新上下文。')} initialFocus={safeFocus} onClose={() => { setPanel(undefined); setError(''); }}>
       {error && <Alert>{error}</Alert>}<div className="chat-actions"><Button ref={safeFocus} variant="outline" onClick={() => setPanel(undefined)}>{t('取消')}</Button>
       <Button variant={panel.kind === 'delete' ? 'danger' : undefined} loading={pending.confirmation} disabled={panel.kind === 'delete' && !targetRow} onClick={() => panel.kind === 'delete' ? targetRow && deleteConversation(targetRow.id) : resetContext()}>{t(panel.kind === 'delete' ? '删除对话' : '清空上下文')}</Button></div>
     </AlertDialog>}
-    {image && <ChatImagePreview key={`${image.id}:${image.file.id}`} container={surface.current} name={image.file.name}
+    {image && <ChatImagePreview key={`${image.id}:${image.file.id}`} name={image.file.name}
       src={contentUrl(image.file, image.id)} onClose={() => setImage(undefined)} />}
   </div>;
 }
