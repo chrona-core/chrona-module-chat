@@ -125,7 +125,7 @@ export function committedTranscript<Item extends TranscriptRecord | NonNullable<
 }
 
 export class RunReconciler extends ConversationStore {
-  private readonly outputByConversation = new Map<string, { runId: string; cursor: string; text: string; sequence: number }>();
+  private readonly outputByConversation = new Map<string, { runId: string; cursor: string; text: string; sequence: number; transcriptReadAt: number }>();
   liveOutput(id: string, runId?: string) {
     const output = this.outputByConversation.get(id);
     return output?.runId === runId ? output : undefined;
@@ -401,7 +401,7 @@ export class RunReconciler extends ConversationStore {
       const prompt = channelImages && (input.quote || input.quoteRef) ? [sending.draft, input.quote
         ? `Quoted message supplied with this input:\n${input.quote}` : `Quoted message reference supplied with this input: ${input.quoteRef}`].join('\n\n') : sending.draft;
       args = { providerId: p.id, ...(c.workspace?.locality === 'local' ? { cwd: c.workspace.path } : {}), ...(c.context ? { contextId: c.context.contextId } : {}), prompt, attachments: sending.attachments.map((a: any) => a.ref), lane: 'foreground', tools: delegatedTools(sending.settings), confirmationTimeoutSeconds: sending.settings.confirmationTimeoutSeconds, providerOptions: { ...(c.workspace?.locality === 'remote' ? { remoteCwd: c.workspace.path } : {}), ...(sending.settings.model ? { model: sending.settings.model } : {}), ...(sending.settings.thinking ? { thinking: sending.settings.thinking } : {}) }, kind: 'conversation' };
-      c.active = { key, status: '正在提交', liveTranscript: p.capabilities.liveTranscript === true, incrementalOutput: p.capabilities.incrementalOutput === true, providerId: p.id, hash: p.hash, revision: p.revision, settings: structuredClone(sending.settings), cursor: '', seen: [], events: [], interactions: [], transcript: [], baseline: c.context?.transcript ?? [] };
+      c.active = { key, status: '正在提交', liveTranscript: p.capabilities.liveTranscript === true, remote: p.capabilities.remote === true, incrementalOutput: p.capabilities.incrementalOutput === true, providerId: p.id, hash: p.hash, revision: p.revision, settings: structuredClone(sending.settings), cursor: '', seen: [], events: [], interactions: [], transcript: [], baseline: c.context?.transcript ?? [] };
     } else if (kind === 'stop') {
       target = 'agent.stop'; args = { runId: c.active.runId };
       c.active.stopRequested = true; c.active.status = '正在确认停止';
@@ -591,7 +591,9 @@ export class RunReconciler extends ConversationStore {
         const toolProgress = live && r.items.some((item: any) => item.kind === 'progress' && item.payload.value.tool);
         const newQuestion = live && r.interactions?.some((item: any) => item.status === 'pending' &&
           !a.interactions?.some((old: any) => old.id === item.id));
-        const refresh = live && !r.ended && (pendingTool || toolProgress || newQuestion ||
+        // Remote can append calls and results without any progress event, even after prose.
+        const remoteDue = live && a.remote && Date.now() - (this.liveOutput(id, runId)?.transcriptReadAt ?? 0) >= 1_000;
+        const refresh = live && !r.ended && (remoteDue || pendingTool || toolProgress || newQuestion ||
           (waitingForFirstOutput && wait > 0 && !r.items.length));
         if (refresh || incremental && r.ended && !r.nextCursor) {
           const snapshot = await this.call('agent.read', { runId, limit: 100, ...(refresh && { live: true }) });
@@ -608,7 +610,7 @@ export class RunReconciler extends ConversationStore {
         this.runReadRetry.delete(runId);
         before = stable(c);
         const seen = new Set(a.seen);
-        const output = this.liveOutput(id, runId) ?? { runId, cursor: '', sequence: 0, text: '' };
+        const output = this.liveOutput(id, runId) ?? { runId, cursor: '', sequence: 0, text: '', transcriptReadAt: 0 };
         for (const item of r.items) {
           if (incremental && item.kind === 'output') {
             const { from, text, sequence } = item.payload.value;
@@ -620,6 +622,7 @@ export class RunReconciler extends ConversationStore {
         }
         a.seen = [...seen];
         if (incremental) {
+          if (refresh) output.transcriptReadAt = Date.now();
           if (r.nextCursor) output.cursor = r.nextCursor;
           this.outputByConversation.set(id, output);
           cursor = output.cursor;

@@ -127,6 +127,8 @@
 
 适用于 CHAT-028、CHAT-052、CHAT-059。写用例前先核对 [Pi 的能力声明](../../chrona-module-pi/registration.ts)。在同一真实 Web 页面流程中，用可暂停的模拟 Provider 分别运行 `liveTranscript=true` 下的 `incrementalOutput=true`（Pi 使用的组合）和 `false`（对照）。两组使用相同正文、调用 ID、参数、结果和时序，按各自协议提供数据。经过实际内核、Chat 和 Web，不能把完整转录直接塞给组件。纯文本断线恢复（CHAT-073）和静态工具卡片测试不能替代这组测试。
 
+还必须覆盖 `remote=true`、`incrementalOutput=true` 的远端路径：首段正文已到达，但工具调用、中间输出和结果仅更新实时转录，不发送 `progress`。按下表逐步放行，不得用模拟进度事件唤醒读取。
+
 | 已提供的输入 | 暂不放行 | 浏览器必须验证 |
 | :--- | :--- | :--- |
 | 首段正文，工具 A 开始，例如 `read sample.ts` | A 的首份输出 | 正文可见；A 已出现且仅一条，工具名、参数摘要和执行中状态正确；可展开，显示等待输出 |
