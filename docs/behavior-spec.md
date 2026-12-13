@@ -74,7 +74,7 @@
 | CHAT-049 | Chat 已在 Web 会话中打开，存在后台更新 | 接收事件、切换会话或重新读取 | 更新指定会话及摘要，不替换较新 revision；当前回复可逐步增长 | Web 发布失败不等同执行失败，重读可核对原事实；晚到更新不污染其他会话 | `Browser` 局部 `../chrona-module-web/integration/chat-recovery.browser-test.ts`（`[JOURNEY-004]`，真实 SSE、并发会话、原 Run 渐进文本和重载后的消息、操作回执一致）；事件丢失和迟到 revision 专项待补 | `implemented` |
 | CHAT-050 | 页面切换、重载、中断 | 编辑草稿、自动恢复、发送 | 同一工作台内切回已上翻会话恢复阅读位置，贴底会话跟随最新；每会话保存本地输入；输入只更新编辑区，历史消息不随按键重新渲染；新会话首次发送或上传才创建；普通发送立即将该份草稿显示成一条消息，然后异步提交；回执成功后按请求身份合并并清除该份草稿 | 明确失败恢复原草稿，请求未知显示核对原请求，后输入不被清除，已有活动执行可连续发送补充指令 | Browser 局部 `../chrona-module-web/chat-viewport.browser-test.ts` — `Chat preserves viewport, inline renderer, preview and conversation behavior`；`../chrona-module-web/integration/chat-recovery.browser-test.ts`（`[JOURNEY-004]`，首次发送/上传、重载恢复草稿及原发送回执）；完整创建未知与跨重载竞态待补 | `implemented` |
 | CHAT-051 | 工作区绑定目录或 Provider | 选择模型/设置工具/切换项目 | 输入区始终显示思考档位和对话操作；弹窗模型选择按可折叠的提供商分组，工具可搜索筛选，设置保存用于下一轮；侧栏独立读取项目，在模型和工具目录返回前即可显示项目，支持项目与历史搜索、置顶、归档 | 目录节点不匹配、远端离线或模型不可用时保留历史和草稿，提示选择或重试 | `Browser` 局部 `../chrona-module-web/integration/chat-recovery.browser-test.ts`（`[JOURNEY-004]`，真实目录、项目创建及复用、目录请求挂起时侧栏仍显示项目、Provider 和模型选择）；工具筛选、键盘、多语言与离线状态待补 | `implemented` |
-| CHAT-052 | 执行包含工具调用、结果或交互问题 | 阅读消息轨迹、展开详情、回答 | 每调用 ID 一条轨迹，标题直接显示工具名及单行摘要，展开显示输出或错误，成功的编辑展示工具报告或调用所确认的修改；交互问题显示待决定动作，历史图片可预览 | 缺失结果仍保留调用；工具错误可辨识，内联扩展缺失时保持原显示；未知答复避免重复操作 | Browser 局部 `../chrona-module-web/chat-viewport.browser-test.ts` — `Chat preserves viewport, inline renderer, preview and conversation behavior`；`../chrona-module-web/integration/chat-recovery.browser-test.ts`（`[JOURNEY-004]`，真实 Run 工具轨迹展开、交互问题、原 Run 回复及附件）；完整配对/截断及异常状态待补 | `implemented` |
+| CHAT-052 | 执行包含工具调用、结果或交互问题 | 阅读消息轨迹、展开详情、回答 | 每调用 ID 一条轨迹，标题直接显示工具名及单行摘要，展开显示输出或错误，成功的编辑展示工具报告或调用所确认的修改；交互问题显示待决定动作，历史图片可预览 | 缺失结果仍保留调用；工具错误可辨识，内联扩展缺失时保持原显示；未知答复避免重复操作 | Browser 局部 `../chrona-module-web/chat-viewport.browser-test.ts` — `Chat preserves viewport, inline renderer, preview and conversation behavior`；`../chrona-module-web/integration/chat-recovery.browser-test.ts`（`[JOURNEY-004]`，真实 Run 工具轨迹展开、交互问题、原 Run 回复及附件）；完整配对/截断及异常状态待补；流式工具展示的分阶段验证见 §4.3 | `implemented` |
 | CHAT-053 | 新会话、加载、失败、执行中/待决定、终态 | 打开和操作真实 Chat 页面 | 五态及主要操作符合第 4.1 节 | 读失败可重试，等待决定与后台执行可区分，终态显示真实结果 | Browser/Manual 待完整五态验收；现有页面实现见 [ui/workbench.tsx](../ui/workbench.tsx) | `implemented` |
 | CHAT-054 | 已登记页面，桌面、平板、手机 | 按第 4.2 节在三视口操作 | 主操作可见且控件对齐，手机无横向滚动，侧栏可收起/打开 | 长消息、工具摘要、图片、弹窗、键盘交互及两种语言均保持可用 | Browser 局部 `../chrona-module-web/chat-viewport.browser-test.ts` — `Chat preserves viewport, inline renderer, preview and conversation behavior`；全状态三视口及截图待完整验收 | `implemented` |
 | CHAT-055 | 两个独立会话，其中一个存在未知效果或未确认停止 | 在另一会话提交合法的新任务 | 未知占用仅保留原会话，其他会话在内核配额和准入允许时继续推进 | 原会话不能因重复操作突破占用；真实终态释放后可继续其下一轮，跨会话公平及硬预算由内核保证 | `API` `observation-scope.bun.test.ts`（`[CHAT-055]`，未知发送保留原占用、另一会话独立获准、原请求核对和终态后继续）。内核定向断言见 `../Chrona/packages/kernel/src/execution/v3-runtime.bun.test.ts`（独立上下文、队尾进度） | `tested` |
@@ -122,6 +122,21 @@
 
 - [ ] 随 Web 语言选择展示英文或中文，尽量不暴露内部运行标识；检查模型弹窗、会话/项目侧栏和确认按钮可键盘操作。
 - [ ] `1440×900`、`1024×768`、`390×844` 下检查五态、长摘要、图片、输入区、侧栏、模型弹窗及主要操作对齐；手机无横向滚动。`[JOURNEY-004]` 已在这三种视口验证真实注册页的主要操作、模型与目录弹窗、工具轨迹、附件及无横向溢出；全状态、键盘、两种语言及截图待补（CHAT-054）。
+
+### 4.3 流式工具展示测试
+
+适用于 CHAT-028、CHAT-052、CHAT-059。写用例前先核对 [Pi 的能力声明](../../chrona-module-pi/registration.ts)。在同一真实 Web 页面流程中，用可暂停的模拟 Provider 分别运行 `liveTranscript=true` 下的 `incrementalOutput=true`（Pi 使用的组合）和 `false`（对照）。两组使用相同正文、调用 ID、参数、结果和时序，按各自协议提供数据。经过实际内核、Chat 和 Web，不能把完整转录直接塞给组件。纯文本断线恢复（CHAT-073）和静态工具卡片测试不能替代这组测试。
+
+| 已提供的输入 | 暂不放行 | 浏览器必须验证 |
+| :--- | :--- | :--- |
+| 首段正文，工具 A 开始，例如 `read sample.ts` | A 的首份输出 | 正文可见；A 已出现且仅一条，工具名、参数摘要和执行中状态正确；可展开，显示等待输出 |
+| A 的中间输出 | A 的结果 | 已展开的 A 显示中间内容，仍在执行；不能新增同一调用的卡片或提前显示最终结果 |
+| A 成功、第二段正文、工具 B 开始，例如 `bash build` | B 的结果和整轮结束 | 正文与 A、B 按发生顺序显示；A 已完成，最终内容替换中间内容；B 执行中，两条轨迹各一次。停止操作仍可用，整轮最终回复尚未出现 |
+| B 失败，整轮结束 | — | B 明确失败，展开可见错误；A 仍成功，正文和两条调用均未重复 |
+
+前三步必须在同一轮、无刷新、无重连的情况下分别断言后才放行。工具不存在时即使正文持续增长也必须失败。不要把“必须轮询转录”写成验收条件，验证的是用户看到的过程。
+
+对应 [Web 浏览器用例](../../chrona-module-web/integration/chat-recovery.browser-test.ts) `live tools between replies`。在 `chrona-module-web` 运行 `bun run test:browser chat-recovery.browser-test.ts -g 'live tools between replies'`，分别报告两个模式。回归场景：增量模式曾仅显示正文，直到整轮结束才出现工具轨迹。两种模式都必须在执行中显示工具轨迹及其更新。上表是编写与评审要求，不代表已有用例已断言所有细节。
 
 ---
 

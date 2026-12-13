@@ -5,6 +5,7 @@
 - Chat 是独立的 Chrona 应用。宿主入口和工具合同见 `index.ts` 与 `module.json`，修改工具时核对两处。
 - 浏览器从 `browser-entry.ts` 加载 `ui/workbench.tsx`。消息、工具轨迹和提问在 `ui/thread/`，模型和对话设置在 `ui/dialogs/`，可复用组件在 `elements/`。
 - `engine/` 管理私有会话、执行恢复和渠道回执。前端会话与草稿装配在 `controller/`。观察事件和学习范围看 `observations.ts`，Mind 更新看 `mind-updates.ts`。
+- 编写或评审异步交互测试前，按[过程行为的测试粒度](../Chrona/docs/specs/README.md#51-过程行为的测试粒度)拆分场景。流式工具展示必须执行 [Chat 行为表 §4.3](docs/behavior-spec.md#43-流式工具展示测试) 的双模式浏览器对照，离线测试或终态截图不能替代。
 - 本地离线验证用 `bun run test`，前端类型检查和打包用 `bun run build`。宿主检查、内核集成、Mind 组合测试和浏览器检查的入口及依赖见 [README 的验证章节](README.md#验证)。
 - 移动发布源码或重建发布产物时核对 `chrona-material.json` 的源文件清单、产物摘要和工具链记录。
 

@@ -6,7 +6,7 @@ import type { Attachment, ChatMessage, Conversation, Run } from '../../view-type
 import { latestUsage } from '../../controller/provider-telemetry';
 import { CopyReplyButton, MessageFooter } from './message-footer';
 import { ReplyMarkdown, RunContent, type FileLinkClick } from './tool-trace';
-import { runTranscriptBlocks, runUserMessages } from './run-transcript';
+import { liveTextTail, runTranscriptBlocks, runUserMessages } from './run-transcript';
 import type { TaskActions } from './subagent-card';
 
 const { MessageScroller, MessageItem, UserBubble } = ConversationKit;
@@ -14,7 +14,8 @@ function runPlainText(run?: Run, fallback?: string) {
   if (!run) return fallback ?? '';
   const blocks = runTranscriptBlocks(run.transcript ?? []);
   const text = blocks.flatMap(item => item.kind === 'text' ? [item.text] : []);
-  if (run.liveReply && !blocks.some(item => item.kind === 'text' && item.partial)) text.push(run.liveReply);
+  const tail = liveTextTail(run, blocks);
+  if (tail) text.push(tail);
   return text.join('\n\n') || fallback || '';
 }
 
@@ -88,14 +89,17 @@ export function Thread({ positions, conversation, messages, contentUrl, showImag
     {message.attachments?.map(file => <Button key={file.id} variant="outline" size="sm" className="chat-thumbnail" onClick={() => showImage(file)}><img src={contentUrl(file)} alt="" />{file.name}</Button>)}
     {receipt(message.id)}
   </UserBubble>;
-  const activeInputs = active && runUserMessages(active, messages);
+  const turns = messages.filter(message => message.role !== 'user' || !message.runId);
+  // Keep the same keyed React subtree when the active run becomes history.
+  if (active) turns.push({ id: active.runId ?? 'pending', role: 'assistant', text: '', run: active });
   return <MessageScroller label={t('消息记录')} follow initialScrollTop={id ? positions.get(id) : undefined}
     onLeave={top => {
       if (!id) return;
       if (top === undefined) positions.delete(id);
       else positions.set(id, top);
     }}><div ref={thread} className="chat-column chat-thread">
-    {messages.filter(message => message.role !== 'user' || !message.runId).map(message => {
+    {turns.map(message => {
+      const running = active && message.run === active;
       if (message.role === 'user') return renderUser(message);
       const inputs = message.run && runUserMessages(message.run, messages);
       const copyable = runPlainText(message.run, message.text);
@@ -103,13 +107,15 @@ export function Thread({ positions, conversation, messages, contentUrl, showImag
       const plain = !message.run && message.role !== 'user' && <div data-chat-unread-output={unread ? '' : undefined}>
         <ReplyMarkdown content={message.text} onFileLink={onFileLink} complete />
       </div>;
-      return <MessageItem key={message.id} author={t('助手')} time={message.at} actions={copyable ? <CopyReplyButton text={copyable} /> : undefined}>
+      return <MessageItem key={message.id} author={t('助手')} time={message.at} actions={running || copyable ? <CopyReplyButton text={copyable} /> : undefined}>
         {message.run ? <RunContent run={message.run} conversationId={id} fallback={message.text} openHistory={openHistory} onFileLink={onFileLink} baseDir={conversation?.workspace?.path} unread={unread} taskActions={taskActions}
           renderUser={item => {
             const input = inputs?.confirmed.get(item);
             return input && <div className="chat-run-user">{renderUser(input, item.at || input.at)}</div>;
           }} /> : plain}
-        {message.run?.interactions?.filter(item => item.source === 'tool-confirmation' && item.status !== 'pending').map(item => <Question key={item.id} item={item} disabled answer={answer.bind(null, item.id)} />)}
+        {running && !active.transcript?.some(item => item.kind !== 'user' || item.inputId) && !active.liveReply && !active.error && <p role="status">{t('正在准备回复…')}</p>}
+        {message.run?.interactions?.filter(item => item.status === 'pending' ? running : item.source === 'tool-confirmation').map(item => <Question key={item.id} item={item} disabled={!running || answering(item.id)} answer={answer.bind(null, item.id)} />)}
+        {!running && <>
         {message.attachments?.map(file => <Button key={file.id} variant="outline" size="sm" className="chat-thumbnail" onClick={() => showImage(file)}><img src={contentUrl(file)} alt="" />{file.name}</Button>)}
         {inputs?.unconfirmed.map(input => <div key={input.id} className="chat-receipt"><strong>{t('未确认插入')}</strong> <span className="chat-user-text">{input.text}</span>{receipt(input.id)}</div>)}
         <MessageFooter usage={latestUsage(message.run)} />
@@ -117,16 +123,9 @@ export function Thread({ positions, conversation, messages, contentUrl, showImag
         {message.run?.ended && message.run.runId && <div className="chat-turn-footer chat-actions">
           <InlineRenderer input={{ slot: 'chat.turn-footer', conversationId: conversation?.id, runId: message.run.runId }} />
         </div>}
+        </>}
       </MessageItem>;
     })}
-    {active && <MessageItem author={t('助手')} actions={<CopyReplyButton text={runPlainText(active)} />}><RunContent run={active} conversationId={conversation?.id} openHistory={openHistory} onFileLink={onFileLink} baseDir={conversation?.workspace?.path} taskActions={taskActions}
-      renderUser={item => {
-        const input = activeInputs?.confirmed.get(item);
-        return input && <div className="chat-run-user">{renderUser(input, item.at || input.at)}</div>;
-      }} />
-      {!active.transcript?.some(item => item.kind !== 'user' || item.inputId) && !active.liveReply && !active.error && <p role="status">{t('正在准备回复…')}</p>}
-      {active.interactions?.filter(item => item.status === 'pending' || item.source === 'tool-confirmation').map(item => <Question key={item.id} item={item} disabled={answering(item.id)} answer={value => answer(item.id, value)} />)}
-    </MessageItem>}
     {conversation?.mindUpdates?.map((item, index) => <div className="chat-mind-update" key={index} role="status"><strong>{item.goal}</strong><p>{item.nextStep || item.waitReason || item.status}</p></div>)}
   </div></MessageScroller>;
 }

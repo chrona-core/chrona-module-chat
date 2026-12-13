@@ -275,7 +275,7 @@ export class ConversationStore {
   delete(id: string, confirmed: boolean) {
     const c = this.get(id);
     if (!confirmed) throw Error('需要确认删除');
-    if (c.active || c.operations.some(pending)) throw Error('任务或请求尚未确认，暂不能删除');
+    if (c.active || c.operations.some(pending)) throw Object.assign(Error('任务或请求尚未确认，暂不能删除'), { code: 'conflict' });
     const files = new Set([...c.attachments, ...c.messages.flatMap((m: any) => m.attachments ?? [])].map((a: any) => a.file));
     for (const file of files) { try { unlinkSync(join(this.content, String(file))); } catch (e: any) { if (e.code !== 'ENOENT') throw e; } }
     return this.db.transaction(() => {

@@ -93,6 +93,8 @@
   "重试": "Retry",
   "关闭提示": "Dismiss notice",
   "无法打开对话": "Could not open conversation",
+  "草稿未能保存，刷新页面会丢失本次编辑。": "Draft not saved. Reloading will lose this edit.",
+  "任务或请求尚未确认，暂不能删除": "This conversation cannot be deleted while a run or request is pending.",
   "正在读取对话…": "Loading conversations…",
   "想做些什么？": "What would you like to do?",
   "移除 {0}": "Remove {0}",

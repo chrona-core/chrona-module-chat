@@ -6,7 +6,7 @@ import { useTranslation } from '../../locale';
 import { parseToolArgs, summarizeToolArgs } from '../../tool-arguments';
 import type { Run, TranscriptItem, TranscriptUser } from '../../view-types';
 import { CopyReplyButton } from './message-footer';
-import { runTranscriptBlocks } from './run-transcript';
+import { liveTextTail, runTranscriptBlocks } from './run-transcript';
 import { readToolBatch } from './tool-batch';
 
 import { SubagentCard, type TaskActions } from './subagent-card';
@@ -128,7 +128,7 @@ export function RunContent({ run, conversationId, fallback, openHistory, onFileL
 }) {
   const t = useTranslation();
   const blocks = runTranscriptBlocks(run.transcript ?? []);
-  const hasLiveText = blocks.some(block => block.kind === 'text' && block.partial);
+  const tail = liveTextTail(run, blocks);
   const renderText = (content: string) => <div data-chat-unread-output={unread && content.trim() ? '' : undefined}>
     <ReplyMarkdown content={content} onFileLink={onFileLink} providerId={run.providerId} runId={run.runId} complete={!!run.ended} />
   </div>;
@@ -177,7 +177,7 @@ export function RunContent({ run, conversationId, fallback, openHistory, onFileL
           outputId: block.output.id, text: block.output.text }} />
       </div>}
     </Fragment>)}
-    {run.liveReply && !hasLiveText && renderText(run.liveReply)}
+    {tail && renderText(tail)}
     {!blocks.some(b => b.kind === 'text') && fallback && renderText(fallback)}
     {run.executionError && <p className="chat-run-error">{run.executionError === '执行已中断' ? t('执行已中断') :
       run.executionError === '执行未完成' ? t('执行未完成') : run.executionError}</p>}

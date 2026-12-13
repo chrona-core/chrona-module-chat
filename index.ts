@@ -255,9 +255,9 @@ on('tool',async event=>{
     const conversation=a.cached===true ? {...store.get(a.id)} as Conversation : await store.reconcile(a.id,a.observe!==true) as Conversation,admission=store.observations.admission(a.id);
     const latest=live.get(a.id), output=store.liveOutput(a.id, conversation.active?.runId);
     if (conversation.active && output) conversation.active = { ...conversation.active, liveReply: output.text, outputSequence: output.sequence };
-    if (!output && a.cached === true && conversation.active && latest?.transcript && latest.runId === conversation.active.runId && !conversation.active.ended &&
+    if (a.cached === true && conversation.active && latest?.transcript && latest.runId === conversation.active.runId && !conversation.active.ended &&
      stable(committedTranscript(latest.transcript)) === stable(conversation.active.transcript ?? [])) {
-     conversation.active = { ...conversation.active, liveReply: latest.reply, transcript: latest.transcript };
+     conversation.active = { ...conversation.active, liveReply: output?.text ?? latest.reply, transcript: latest.transcript };
     }
     const source=store.observations.scopeTool();
     const updates=admission?await readMindUpdates(chrona.dependencies.mind,a.id,

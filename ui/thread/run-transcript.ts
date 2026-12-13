@@ -111,5 +111,22 @@ export function runTranscriptBlocks(transcript: TranscriptItem[]) {
     });
   }
   for (const [id, { text, footer, partial }] of outputs) if (!partial) footer.output = { id, text };
-  return blocks;
+  const grouped: Block[] = [];
+  for (const block of blocks) {
+    const previous = grouped.at(-1);
+    if (block.kind === 'tools' && previous?.kind === 'tools' && !previous.output?.text && !block.output?.text) {
+      previous.steps.push(...block.steps);
+    } else grouped.push(block);
+  }
+  return grouped;
+}
+
+// Incremental output includes earlier paragraphs already placed before tool calls.
+export function liveTextTail(run: Run, blocks: Block[]) {
+  const reply = run.liveReply ?? '';
+  if (!reply || blocks.some(block => block.kind === 'text' && block.partial)) return '';
+  const body = blocks.flatMap(block => block.kind === 'text' ? [block.text] : []).join('\n\n');
+  if (!body || run.outputSequence === undefined) return reply;
+  if (body.startsWith(reply)) return '';
+  return reply.startsWith(body) ? reply.slice(body.length).replace(/^\n\n/, '') : reply;
 }

@@ -401,7 +401,7 @@ export class RunReconciler extends ConversationStore {
       const prompt = channelImages && (input.quote || input.quoteRef) ? [sending.draft, input.quote
         ? `Quoted message supplied with this input:\n${input.quote}` : `Quoted message reference supplied with this input: ${input.quoteRef}`].join('\n\n') : sending.draft;
       args = { providerId: p.id, ...(c.workspace?.locality === 'local' ? { cwd: c.workspace.path } : {}), ...(c.context ? { contextId: c.context.contextId } : {}), prompt, attachments: sending.attachments.map((a: any) => a.ref), lane: 'foreground', tools: delegatedTools(sending.settings), confirmationTimeoutSeconds: sending.settings.confirmationTimeoutSeconds, providerOptions: { ...(c.workspace?.locality === 'remote' ? { remoteCwd: c.workspace.path } : {}), ...(sending.settings.model ? { model: sending.settings.model } : {}), ...(sending.settings.thinking ? { thinking: sending.settings.thinking } : {}) }, kind: 'conversation' };
-      c.active = { key, status: '正在提交', incrementalOutput: p.capabilities.incrementalOutput === true, providerId: p.id, hash: p.hash, revision: p.revision, settings: structuredClone(sending.settings), cursor: '', seen: [], events: [], interactions: [], transcript: [], baseline: c.context?.transcript ?? [] };
+      c.active = { key, status: '正在提交', liveTranscript: p.capabilities.liveTranscript === true, incrementalOutput: p.capabilities.incrementalOutput === true, providerId: p.id, hash: p.hash, revision: p.revision, settings: structuredClone(sending.settings), cursor: '', seen: [], events: [], interactions: [], transcript: [], baseline: c.context?.transcript ?? [] };
     } else if (kind === 'stop') {
       target = 'agent.stop'; args = { runId: c.active.runId };
       c.active.stopRequested = true; c.active.status = '正在确认停止';
@@ -579,12 +579,24 @@ export class RunReconciler extends ConversationStore {
       // Terminal is a Run state, not the end of the event cursor. Drain bounded pages.
       for (let page = 0; page < 5; page++) {
         cursor = readCursor();
-        const r = await this.call('agent.read', incremental ? { runId, cursor, view: 'events', limit: 100, waitMs: page === 0 ? waitMs : 0 }
+        // Tool output can change without producing another text or progress event.
+        const live = incremental && a.liveTranscript === true;
+        const results = new Set(a.transcript?.filter((part: TranscriptRecord) => part.kind === 'result').map((part: TranscriptRecord) => part.callId));
+        const pendingTool = live && a.transcript?.some((part: TranscriptRecord) => part.kind === 'tool' && !results.has(part.callId));
+        const waitingForFirstOutput = live && !this.liveOutput(id, runId)?.sequence && !a.transcript?.length;
+        // Questions may arrive between subscriptions without advancing the event cursor.
+        const wait = pendingTool ? 0 : live ? Math.min(waitMs, 1_000) : waitMs;
+        const r = await this.call('agent.read', incremental ? { runId, cursor, view: 'events', limit: 100, waitMs: page === 0 ? wait : 0 }
           : { runId, cursor, limit: 100, waitMs: 0, live: true });
-        if (incremental && r.ended && !r.nextCursor) {
-          const final = await this.call('agent.read', { runId, limit: 100 });
-          r.transcript = final.transcript;
-          r.transcriptState = final.transcriptState;
+        const toolProgress = live && r.items.some((item: any) => item.kind === 'progress' && item.payload.value.tool);
+        const newQuestion = live && r.interactions?.some((item: any) => item.status === 'pending' &&
+          !a.interactions?.some((old: any) => old.id === item.id));
+        const refresh = live && !r.ended && (pendingTool || toolProgress || newQuestion ||
+          (waitingForFirstOutput && wait > 0 && !r.items.length));
+        if (refresh || incremental && r.ended && !r.nextCursor) {
+          const snapshot = await this.call('agent.read', { runId, limit: 100, ...(refresh && { live: true }) });
+          r.transcript = snapshot.transcript;
+          r.transcriptState = snapshot.transcriptState;
         }
         // Drafts and controls can change while the gateway is reading. Merge only
         // into the current actor; another reader may also have advanced its cursor.
@@ -614,7 +626,7 @@ export class RunReconciler extends ConversationStore {
         } else if (r.nextCursor) a.cursor = r.nextCursor;
         a.interactions = r.interactions;
         if (r.transcript) {
-          const incoming = r.transcript as TranscriptRecord[];
+          const incoming = (r.transcript as TranscriptRecord[]).filter(item => !incremental || !item.partial || item.thinking === true);
           mergeTranscript(a, committedTranscript(incoming));
           if (!r.ended && incoming.some(item => item.partial === true || item.kind === 'tool' && typeof item.output === 'string')) {
             liveTranscript = projectLiveTranscript(a, incoming);
@@ -666,7 +678,7 @@ export class RunReconciler extends ConversationStore {
     if (stable(c) !== before) this.save(c);
     if (!c.active) return c;
     const output = this.liveOutput(id, runId);
-    if (incremental && output) return { ...c, active: { ...c.active, liveReply: output.text, outputSequence: output.sequence } };
+    if (incremental && output) return { ...c, active: { ...c.active, liveReply: output.text, outputSequence: output.sequence, ...(liveTranscript && { transcript: liveTranscript }) } };
     if (!liveTranscript) return c;
     const liveReply = liveTranscript.filter(item => item.kind === 'text' && item.partial === true && item.thinking !== true).map(item => item.text).join('');
     return { ...c, active: { ...c.active, liveReply: liveReply || undefined, transcript: liveTranscript } };

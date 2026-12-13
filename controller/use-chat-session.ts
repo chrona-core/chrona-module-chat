@@ -37,7 +37,7 @@ export function useChatSession({ onSelect, closePanel, chooseModel }: {
   const list = useModuleQuery<{ items: ConversationSummary[] }>('list', emptyArgs, { refetchOnWindowFocus: false, refetchOnReconnect: false });
   const projectList = useModuleQuery<{ items: Project[] }>('project', projectListArgs);
   const catalog = useModuleQuery<Catalog>('catalog', emptyArgs, { staleTime: 60_000 });
-  const read = useModuleQuery<Conversation>('read', makeRead(id), { enabled: !!id, placeholderData: undefined, refetchOnWindowFocus: false, refetchOnReconnect: false });
+  const read = useModuleQuery<Conversation>('read', makeRead(id), { enabled: !!id, staleTime: 0, placeholderData: undefined, refetchOnWindowFocus: false, refetchOnReconnect: false });
   type Stream = { id: string; runId: string; sequence: number; text: string };
   const [stream, setStream] = useState<Stream>();
   const streamRef = useRef<Stream | undefined>(undefined);
@@ -47,7 +47,7 @@ export function useChatSession({ onSelect, closePanel, chooseModel }: {
     stream.sequence > (snapshotRun.outputSequence ?? 0)
     ? { ...snapshot, active: { ...snapshotRun, outputSequence: stream.sequence, liveReply: stream.text } } : snapshot;
   const active = conversation?.active;
-  const { subscribe: subscribeDraft, readDraft, saveDraft, deleteDraft, storedDraft } = useDraftStorage();
+  const { subscribe: subscribeDraft, readDraft, saveDraft, deleteDraft, storedDraft, markSubmitted, wasSubmitted, unsaved } = useDraftStorage();
   const draftEdits = useRef(new Map<string, number>());
   const draftVersion = useRef(0);
   const submittedDrafts = useRef(new Map<string, { edit?: number }>());
@@ -205,9 +205,8 @@ export function useChatSession({ onSelect, closePanel, chooseModel }: {
     const submitted = submittedDrafts.current.get(command.key);
     submittedDrafts.current.delete(command.key);
     const current = draftEdits.current.get(command.id);
-    const text = command.kind === 'send' ? (command.input.snapshot as { draft: string }).draft : command.input.text;
-    if (submitted ? current === submitted.edit : !current && storedDraft(command.id) === text) editDraft(command.id, '');
-  }, [editDraft]);
+    if (submitted ? current === submitted.edit : !current && wasSubmitted(command.id, command.key)) editDraft(command.id, '');
+  }, [editDraft, wasSubmitted]);
   async function executeCommand(command: Command) {
     const result = await execute.mutateAsync(command);
     if (receiptStatus(result, command.key) === 'succeeded') settleDraft(command);
@@ -252,8 +251,7 @@ export function useChatSession({ onSelect, closePanel, chooseModel }: {
       if (command.kind !== 'send' && command.kind !== 'message') return false;
       const submitted = submittedDrafts.current.get(requestKey);
       if (submitted) return submitted.edit === edit;
-      const text = command.kind === 'send' ? (command.input.snapshot as { draft: string }).draft : command.input.text;
-      return !edit && savedDraft === text;
+      return !edit && wasSubmitted(id, requestKey);
     });
     return hidingReceipt ? '' : savedDraft;
   }
@@ -275,6 +273,7 @@ export function useChatSession({ onSelect, closePanel, chooseModel }: {
       setPreviews(prev => [...prev, preview]);
       try {
         if (activeRunId) {
+          markSubmitted(id, key);
           submittedDrafts.current.set(key, { edit: draftEdit });
           await executeCommand({ id, key, kind: 'message', input: { text: draft, runId: activeRunId } });
           return;
@@ -299,6 +298,7 @@ export function useChatSession({ onSelect, closePanel, chooseModel }: {
           return;
         }
         const command = { id: target.id, key, kind: 'send', input: { snapshot: { draft, revision: target.revision, attachmentIds: target.attachments.map(file => file.id), settings: target.settings } } };
+        if (draftEdits.current.get(target.id) === draftEdit) markSubmitted(target.id, key);
         submittedDrafts.current.set(key, { edit: draftEdit });
         await executeCommand(command);
       } finally {
@@ -317,14 +317,13 @@ export function useChatSession({ onSelect, closePanel, chooseModel }: {
   }
   function upload(files: File[]) {
     if (!files.length || active || locks.current.has(sendScope) || locks.current.has('send:') || pending[`upload:${id}`] || pending['upload:']) return;
-    const draft = getDraft();
     void action(`upload:${id}`, async () => {
       const oversized = files.find(file => file.size > 2 * 1024 * 1024);
       if (oversized) throw new Error(t('{0} 超过 2 MiB', oversized.name));
       const target = await ensureConversation();
-      if (!id && draft) {
-        editDraft(target.id, draft);
-        if (storedDraft('') === draft) editDraft('', '');
+      if (!id && selection.current === target.id) {
+        editDraft(target.id, readDraft(''));
+        editDraft('', '');
       }
       if (!id && newModel) await saveSettings(target, { ...target.settings, ...newModel });
       for (const file of files) {
@@ -337,6 +336,7 @@ export function useChatSession({ onSelect, closePanel, chooseModel }: {
   }
   function deleteConversation(target: string) {
     return action('confirmation', async () => {
+      if (target === id && active) throw new Error(t('任务或请求尚未确认，暂不能删除'));
       await api('delete', { id: target, confirmed: true });
       deleteDraft(target);
       if (selection.current === target) select();
@@ -402,7 +402,7 @@ export function useChatSession({ onSelect, closePanel, chooseModel }: {
   }
   return { id, list, read, catalog, projectList, conversation: visibleConversation, active, getDraft, subscribeDraft, workspace, projects, eligible, providerId, model,
     providerConfig, remoteOffline, modelLabel: modelOption?.label, effort: modelOption?.effort, thinking, chooseThinking,
-    telemetry: providerTelemetry(conversation), api, action, pending, error, setError,
+    telemetry: providerTelemetry(conversation), api, action, pending, error: error || (unsaved.has(id) ? t('草稿未能保存，刷新页面会丢失本次编辑。') : ''), setError,
     unresolvedCreation, unknown, startingSend, sendBlocked, requiresText, send, select, edit, editDraft, deleteConversation, resetContext,
     saveSettings, chosenModel, control, checkReceipt, checkCreation, upload, detach, changeProject, selectProject,
     setNewWorkspace, setNewModel, contentUrl, openFileLink, editProjectArchive, rows, localPreviews, markRead };
