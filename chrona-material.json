@@ -11,6 +11,7 @@
     "bun.lock",
     "context-admission.bun.test.ts",
     "controller/provider-telemetry.ts",
+    "controller/session-suggestions.ts",
     "controller/use-chat-session.ts",
     "controller/use-chat-tabs.ts",
     "controller/use-draft-storage.ts",
@@ -83,11 +84,11 @@
   "artifacts": [
     {
       "path": "dist/ui.js",
-      "sha256": "87db337ff2c21347125d567448311527cd8f5f121814c865d3ab12ab3fbbe9f7"
+      "sha256": "a0cc423900f32265d1464f71c8d4407edb889b71370dbcc3b1b793c0e8fd2e70"
     },
     {
       "path": "dist/ui.css",
-      "sha256": "4796b050b9e992a97d2e2b3b22c54f40a11a826771ac401c055b70088142971d"
+      "sha256": "15dd2108db0fc8655f6f69034211af53c34625c6e8ab909ab2e37638fbe95b69"
     }
   ],
   "build": {

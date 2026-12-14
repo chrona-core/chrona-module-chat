@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react';
 import { Check, ChevronDown, Paperclip, Send, Square, X } from 'lucide-react';
-import { Alert, Button, ConversationKit, DropdownMenu, InlineRenderer, Textarea } from '@chrona/web-ui';
+import { Alert, Button, ConversationKit, type ChatAction, DropdownMenu, InlineRenderer, Textarea } from '@chrona/web-ui';
 import { useTranslation } from '../../locale';
-import type { Attachment, Conversation, ProjectBinding, ProviderConfig } from '../../view-types';
+import { sessionSuggestions } from '../../controller/session-suggestions';
+import type { Attachment, Conversation, ProjectBinding, ProviderConfig, ProviderList } from '../../view-types';
 
 const { ComposerBox } = ConversationKit;
 
@@ -12,6 +13,7 @@ type Props = {
   composerInput: RefObject<HTMLTextAreaElement | null>; getDraft(): string; editDraft(text: string): void;
   subscribeDraft(onChange: () => void): () => void;
   uploading: boolean; pending: Record<string, boolean>; startingSend: boolean; sendBlocked: boolean; requiresText: boolean; stopUnknown: boolean; stopping: boolean;
+  provider?: ProviderList['items'][number]; appActions: readonly ChatAction[]; openAction(item: ChatAction): void;
   openCommand(name: 'new' | 'settings' | 'history' | 'tools'): void;
   send(): void; stop(): void; chooseModel(): void; model: string; modelLabel?: string;
   thinking: string; effort?: ProviderConfig['models'][number]['effort']; chooseThinking(value: string): void; conversationActions: ReactNode;
@@ -19,7 +21,7 @@ type Props = {
 };
 
 export function ChatComposer({ hud, pendingInputs, id, conversation, workspace, remoteOffline, offlineReason, probing, retry,
-  composerInput, getDraft, subscribeDraft, editDraft, pending, uploading, startingSend, sendBlocked, requiresText, stopUnknown, stopping, openCommand, send, stop, chooseModel,
+  composerInput, getDraft, subscribeDraft, editDraft, pending, uploading, startingSend, sendBlocked, requiresText, stopUnknown, stopping, provider, appActions, openAction, openCommand, send, stop, chooseModel,
   model, modelLabel, thinking, effort, chooseThinking, conversationActions, upload, detach, showImage, contentUrl }: Props) {
   const t = useTranslation();
   const draft = useSyncExternalStore(subscribeDraft, getDraft);
@@ -29,7 +31,7 @@ export function ChatComposer({ hud, pendingInputs, id, conversation, workspace, 
   const thinkingButton = useRef<HTMLButtonElement>(null);
   const highlighted = useRef<HTMLButtonElement>(null);
   const canThink = !pending[`settings:${id}`] && (!!effort?.options.length || !!thinking);
-  const commands = [
+  const commands: { name: string; label: string; source?: ChatAction; disabled?: boolean; action(): void }[] = [
     { name: 'help', label: t('命令列表'), action: () => editDraft('/') },
     { name: 'new', label: t('新对话'), action: () => openCommand('new') },
     { name: 'model', label: t('选择模型'), action: chooseModel },
@@ -39,20 +41,33 @@ export function ChatComposer({ hud, pendingInputs, id, conversation, workspace, 
     { name: 'history', label: t('执行记录'), disabled: !conversation, action: () => openCommand('history') },
     { name: 'settings', label: t('对话设置'), disabled: !conversation, action: () => openCommand('settings') },
   ];
-  const term = draft.slice(1).toLowerCase();
-  const matches = highlight >= 0 && /^\/[\p{L}\d_-]*$/u.test(draft)
-    ? commands.filter(item => item.name.startsWith(term) || item.label.toLowerCase().includes(term)) : [];
+  for (const source of appActions) {
+    if (source.command) commands.push({ name: source.command, source, label: source.title, action: () => openAction(source) });
+  }
+  const skill = /^\$([\w.-]*)$/.exec(draft);
+  const file = /(?:^|\s)@([^\s@]*)$/.exec(draft);
+  const prefix = skill ? '$' : file ? '@' : '/';
+  const term = (skill?.[1] ?? file?.[1] ?? draft.slice(1)).toLowerCase();
+  const suggestions = useMemo(() => prefix !== '/' && !remoteOffline ? sessionSuggestions(conversation, provider) : undefined,
+    [prefix, conversation, provider, remoteOffline]);
+  const matches: typeof commands = highlight < 0 ? [] : suggestions
+    ? (skill ? suggestions.skills : suggestions.paths).filter(name => name.toLowerCase().includes(term)).map(name => ({
+      name, label: t(skill ? '上次上报的技能' : '最近引用'), disabled: !!skill && !!conversation?.active,
+      action: () => editDraft(skill ? '/skill:' + name + ' ' : draft.slice(0, draft.lastIndexOf('@')) + JSON.stringify(name) + ' '),
+    })) : /^\/[\p{L}\d_-]*$/u.test(draft)
+      ? commands.filter(item => item.name.startsWith(term) || item.label.toLowerCase().includes(term)) : [];
   const selected = matches[highlight] ?? matches[0];
+  const ambiguous = selected?.source && menu?.draft !== draft && matches.some(item => item !== selected && item.name === selected.name);
   useEffect(() => setStatusVisible(false), [id]);
-  useEffect(() => { highlighted.current?.scrollIntoView({ block: 'nearest' }); }, [selected?.name]);
+  useEffect(() => { highlighted.current?.scrollIntoView({ block: 'nearest' }); }, [selected?.name, selected?.source?.key]);
   function runCommand(item: typeof selected) {
     if (item.disabled) return;
     setMenu(undefined);
-    if (item.name !== 'help') editDraft('');
+    if (!suggestions && !item.source && item.name !== 'help') editDraft('');
     item.action();
   }
   const submit = () => selected ? runCommand(selected) : send();
-  const sendDisabled = selected ? !!selected.disabled : sendBlocked || (requiresText && !draft.trim());
+  const sendDisabled = selected ? !!selected.disabled || !!ambiguous : sendBlocked || (requiresText && !draft.trim());
   const uploadInput = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
   const active = conversation?.active;
@@ -89,12 +104,13 @@ export function ChatComposer({ hud, pendingInputs, id, conversation, workspace, 
       {active?.providerId && <span> · {active.providerId}</span>}
       <Button type="button" variant="ghost" size="xs" aria-label={t('收起状态')} onClick={() => setStatusVisible(false)}><X /></Button>
     </div>}
+    {ambiguous && <div className="chat-receipt" role="status">{t('有多个同名命令，请选择来源。')}</div>}
     {!!selected && <div role="group" aria-label={t('命令列表')} className="chat-command-list">
-      {matches.map(item => <Button key={item.name} type="button" variant="ghost" size="sm"
+      {matches.map(item => <Button key={item.source?.key ?? item.name} type="button" variant="ghost" size="sm"
         ref={item === selected ? highlighted : undefined} data-highlighted={item === selected || undefined}
         disabled={item.disabled} onClick={() => runCommand(item)}>
-        <code>/{item.name}</code> {item.label}
-        {item.disabled && <small>{t(item.name === 'thinking' ? '当前不可用' : '请先打开对话')}</small>}
+        <code>{prefix}{item.name}</code> {item.label}{item.source && <small>{item.source.module}</small>}
+        {item.disabled && <small>{t(skill || item.name === 'thinking' ? '当前不可用' : '请先打开对话')}</small>}
       </Button>)}
     </div>}
     {stopping && <div role="status" className="chat-receipt">{t(stopUnknown && !pending[`stop:${id}`] ? '暂时无法确认执行是否停止。' : '正在停止')}</div>}
@@ -120,14 +136,17 @@ export function ChatComposer({ hud, pendingInputs, id, conversation, workspace, 
       </DropdownMenu.Root>
       {conversationActions}
       {active?.runId && !active.ended && <Button size="sm" variant="danger" aria-label={t('停止运行')} loading={pending[`stop:${id}`]} disabled={stopping} onClick={stop}><Square /></Button>}
-      <Button size="sm" variant="primary" aria-label={selected ? '/' + selected.name : t(supplement ? '补充指令' : '发送')} disabled={sendDisabled} loading={startingSend} onClick={submit}><Send /></Button>
+      <Button size="sm" variant="primary" aria-label={selected ? prefix + selected.name : t(supplement ? '补充指令' : '发送')} disabled={sendDisabled} loading={startingSend} onClick={submit}><Send /></Button>
     </>}><Textarea ref={composerInput} rows={1} aria-label={t('写下问题或拖入图片')} placeholder={t(supplement ? '给正在运行的 Agent 补充指令…' : '写下问题，输入 / 使用命令…')} value={draft}
       onKeyDown={event => {
         if (event.nativeEvent.isComposing || event.shiftKey) return;
-        if (event.key === 'Enter' && (selected?.disabled || stopping && !selected)) event.preventDefault();
+        if (event.key === 'Enter' && (ambiguous || selected?.disabled || stopping && !selected)) event.preventDefault();
         if (!selected) return;
         if (event.key === 'Escape') setMenu({ id, draft, highlight: -1 });
-        else if (event.key === 'Tab') editDraft('/' + selected.name);
+        else if (event.key === 'Tab') {
+          if (suggestions) runCommand(selected);
+          else editDraft('/' + selected.name);
+        }
         else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
           setMenu({ id, draft, highlight: (highlight + (event.key === 'ArrowDown' ? 1 : -1) + matches.length) % matches.length });
         } else return;

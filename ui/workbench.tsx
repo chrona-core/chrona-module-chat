@@ -1,16 +1,16 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { FolderPlus, Laptop, List, PanelLeftClose, PanelLeftOpen, Server, Settings, X } from 'lucide-react';
 import {
-  Alert, AlertDialog, Badge, Button, Dialog, InlineRenderer, Input,
+  Alert, AlertDialog, Badge, Button, Dialog, FilterablePicker, InlineRenderer, Input,
   Sheet, SplitWorkspace, WorkspaceHeader, defineChronaPage,
-  useLocale, useModuleQuery,
+  useLocale, useModuleQuery, useModuleHost, Textarea, type ChatAction,
 } from '@chrona/web-ui';
 import { ChatLocale, useTranslation } from '../locale';
 import { Delivery, Scope, TranscriptHistory } from '../panels';
 import { ModelPicker } from './dialogs/model-picker';
 import { ChatImagePreview } from './dialogs/image-preview';
 import { ConversationSettingsForm } from './dialogs/settings-sheet';
-import { Thread } from './thread/message-list';
+import { Thread, runPlainText } from './thread/message-list';
 import { runUserMessages, subagentGroupStatus } from './thread/run-transcript';
 import { TaskApproval, TaskDock, type TaskActions } from './thread/subagent-card';
 import { SubagentDetails } from './thread/subagent-sheet';
@@ -32,6 +32,17 @@ function subscribeDesktop(notify: () => void) {
   const media = window.matchMedia(inspectorQuery);
   media.addEventListener('change', notify);
   return () => media.removeEventListener('change', notify);
+}
+
+function DraftEditor({ read, subscribe, edit, close }: {
+  read(): string; subscribe(notify: () => void): () => void; edit(value: string): void; close(): void;
+}) {
+  const t = useTranslation();
+  const draft = useSyncExternalStore(subscribe, read);
+  return <div className="chat-stack">
+    <Textarea autoFocus label={t('消息')} rows={16} className="chat-expanded-editor" value={draft} onChange={event => edit(event.target.value)} />
+    <Button type="button" onClick={close}>{t('收起编辑器')}</Button>
+  </div>;
 }
 
 function Workbench() {
@@ -58,7 +69,7 @@ function Workbench() {
     try { localStorage.setItem(sidebarPrefKey, String(!next)); } catch {}
   };
 
-  const { id, tabs, draftId, uploading, readDraft, list, read, catalog, projectList, conversation, active, getDraft, subscribeDraft, workspace, projects, eligible, providerId, model,
+  const { id, tabs, draftId, draftEdits, uploading, readDraft, list, read, catalog, projectList, conversation, active, getDraft, subscribeDraft, workspace, projects, eligible, providerId, model,
     providerConfig, remoteOffline, modelLabel, effort, thinking, chooseThinking, telemetry, api, action, pending, error, setError,
     unresolvedCreation, unknown, stopUnknown, stopping, startingSend, sendBlocked, requiresText, send, select, edit, editDraft, deleteConversation, resetContext,
     saveSettings, chosenModel, control, checkReceipt, checkCreation, upload, detach, changeProject, selectProject,
@@ -149,7 +160,55 @@ function Workbench() {
   const closePanel = () => { setPanel(undefined); setError(''); };
   const targetRow = rows.find(row => row.id === panel?.target);
   const targetProject = projects.find(project => project.id === panel?.target);
-  const sidebarContent = <Sidebar id={id} active={active} rows={rows} projects={projects} catalog={catalog.data}
+  const actions = useModuleHost().chatActions ?? [];
+  const [proposal, setProposal] = useState<{
+    source: ChatAction; text: string; target: string; edit?: number; original: string; start: number; end: number;
+  }>();
+  const [checking, setChecking] = useState(false);
+  const inserted = useRef<{ target: string; offset: number } | null>(null);
+  useLayoutEffect(() => {
+    if (proposal || !inserted.current) return;
+    const { target, offset } = inserted.current;
+    inserted.current = null;
+    if (target === draftId) {
+      composerInput.current?.focus();
+      composerInput.current?.setSelectionRange(offset, offset);
+    }
+  }, [proposal, draftId]);
+  const [stale, setStale] = useState(false);
+  function launch(source: ChatAction, target: string, command = false) {
+    const input = composerInput.current;
+    const original = target === draftId ? getDraft() : '';
+    const start = command ? 0 : input?.selectionStart ?? original.length;
+    const end = command ? original.length : input?.selectionEnd ?? start;
+    const edit = draftEdits.current.get(target);
+    setSidebar(false);
+    source.open(command ? id || undefined : target, text => {
+      setStale(target !== draftId);
+      setProposal({ source, text, target, edit, original, start, end });
+    });
+  }
+  const extraActions = (target: string): [string, () => void][] => actions.filter(item => item.conversationAction)
+    .map(item => [item.title + ' · ' + item.module, () => launch(item, target)]);
+  async function insertProposal() {
+    if (!proposal || checking) return;
+    const { source, text, target, edit, original, start, end } = proposal;
+    setChecking(true);
+    try {
+      if (!(await source.isCurrent()) || tabs.selection.current !== target || draftEdits.current.get(target) !== edit || composerInput.current?.value !== original) {
+        setStale(true);
+        return;
+      }
+      if (tabs.current.preview) tabs.retain(target);
+      editDraft(target, original.slice(0, start) + text + original.slice(end));
+      inserted.current = { target, offset: start + text.length };
+      setProposal(undefined);
+    } catch (error) {
+      console.error('Chat action verification failed', error);
+      setStale(true);
+    } finally { setChecking(false); }
+  }
+  const sidebarContent = <Sidebar extraActions={extraActions} id={id} active={active} rows={rows} projects={projects} catalog={catalog.data}
     search={search} setSearch={setSearch} filter={filter} setFilter={setFilter} archived={archived} setArchived={setArchived}
     loading={list.isPending} failed={list.isError} retry={() => void list.refetch()} pending={pending}
     projectsLoading={projectList.isPending} projectsFailed={projectList.isError} retryProjects={() => void projectList.refetch()}
@@ -161,34 +220,55 @@ function Workbench() {
     if (!original) return null;
     return <div role="status" className="chat-receipt">{t('原请求结果待核对')} <Button variant="outline" size="xs" loading={pending[`receipt:${key}`]} onClick={() => checkReceipt(key)}>{t('核对原请求')}</Button></div>;
   }
+  function changeDraft(text: string) {
+    if (tabs.current.preview) tabs.retain(draftId);
+    editDraft(draftId, text);
+  }
+  const editorAction: [string, () => void] = [t('展开编辑'), () => setPanel({ kind: 'editor' })];
   const conversationActions = menu(t('对话操作'), conversation ? [
+    editorAction, [t('搜索消息'), () => setPanel({ kind: 'find' })],
+    ...extraActions(id),
     [t('对话设置'), () => setPanel({ kind: 'settings' })], [t('执行记录'), () => setPanel({ kind: 'history' })], [t('学习范围'), () => setPanel({ kind: 'scope' })],
     [t('交付回执'), () => { setDelivery(undefined); setPanel({ kind: 'delivery' }); }], [t('清空上下文'), () => setPanel({ kind: 'context' }), !!active],
     ...(conversation.workspace && !conversation.workspace.projectId ? [[t('存为项目'), () => setPanel({ kind: 'project-save' })] as [string, () => void]] : []),
-  ] : [[t('选择工作目录'), () => setPanel({ kind: 'directories' }), !!id || !!unresolvedCreation || startingSend || uploading]], <Settings aria-hidden="true" />);
+  ] : [editorAction, [t('选择工作目录'), () => setPanel({ kind: 'directories' }), !!id || !!unresolvedCreation || startingSend || uploading]], <Settings aria-hidden="true" />);
   const recorded = conversation?.messages ?? [];
   const recordedIds = new Set(recorded.map(message => message.id));
   const messages = [...recorded, ...localPreviews.filter(preview => !recordedIds.has(preview.id))];
   const pendingInputs = active ? runUserMessages(active, messages).unconfirmed : [];
-  const composer = <ChatComposer key={draftId} uploading={uploading} openCommand={name => {
+  const composer = <ChatComposer provider={eligible.find(item => item.id === providerId)} appActions={actions} openAction={item => launch(item, draftId, true)} key={draftId} uploading={uploading} openCommand={name => {
     if (name === 'new') select();
     else setPanel({ kind: name === 'tools' ? 'settings' : name, target: name === 'tools' ? 'tools' : undefined });
   }} pendingInputs={pendingInputs.map(input => <div key={input.id} className="chat-receipt" role="status">
     <strong>{t(active?.ended ? '未确认插入' : '待插入')}</strong> <span className="chat-user-text">{input.text}</span>{receiptText(input.id)}
   </div>)} hud={<ProviderHud {...telemetry} />} id={id} conversation={conversation} workspace={workspace} remoteOffline={remoteOffline}
     offlineReason={providerConfig?.offlineReason ?? catalog.error?.message} probing={catalog.isFetching} retry={() => void catalog.refetch()}
-    composerInput={composerInput} getDraft={getDraft} subscribeDraft={subscribeDraft} editDraft={text => {
-      if (tabs.current.preview) tabs.retain(draftId);
-      editDraft(draftId, text);
-    }} pending={pending} startingSend={startingSend}
+    composerInput={composerInput} getDraft={getDraft} subscribeDraft={subscribeDraft} editDraft={changeDraft} pending={pending} startingSend={startingSend}
     sendBlocked={sendBlocked} requiresText={requiresText} stopUnknown={stopUnknown} stopping={stopping} send={send}
     stop={() => control('stop', { runId: active?.runId }, `stop:${id}`)} chooseModel={() => setPanel({ kind: 'model' })}
     model={model} modelLabel={modelLabel} thinking={thinking} effort={effort} chooseThinking={chooseThinking} conversationActions={conversationActions}
     upload={upload} detach={detach}
     showImage={file => setImage({ file, id })} contentUrl={contentUrl} />;
   const hasThread = localPreviews.length > 0 || !!(conversation?.messages.length || active || conversation?.mindUpdates?.length);
-  const panels: Record<Panel, Parameters<typeof t>[0]> = { model: '选择模型', settings: '对话设置', scope: '学习范围', delivery: '交付回执', history: '执行记录', rename: '重命名', delete: '删除对话？', context: '清空上下文', directories: '选择工作目录', 'project-create': '新建项目', 'project-edit': '项目设置', 'project-remove': '删除项目', 'project-save': '存为项目' };
+  const panels: Record<Panel, Parameters<typeof t>[0]> = { find: '搜索消息', editor: '展开编辑', model: '选择模型', settings: '对话设置', scope: '学习范围', delivery: '交付回执', history: '执行记录', rename: '重命名', delete: '删除对话？', context: '清空上下文', directories: '选择工作目录', 'project-create': '新建项目', 'project-edit': '项目设置', 'project-remove': '删除项目', 'project-save': '存为项目' };
   let dialog: ReactNode;
+  if (panel?.kind === 'editor') dialog = <DraftEditor read={getDraft} subscribe={subscribeDraft} edit={changeDraft} close={closePanel} />;
+  if (panel?.kind === 'find') {
+    const items = recorded.flatMap(message => {
+      const text = runPlainText(message.run, message.text);
+      return text.trim() ? [{ id: message.id, text, role: message.role }] : [];
+    }).reverse();
+    dialog = <FilterablePicker groups={[{ id: 'messages', items }]} autoFocusSearch
+      searchPlaceholder={t('搜索本对话的消息')} emptyText={t('没有匹配的消息')}
+      getKey={item => item.id} getSearchText={item => item.text}
+      renderItem={item => ({ title: item.text.slice(0, 120), subtitle: t(item.role === 'user' ? '你' : '助手') })}
+      onSelect={item => {
+        const article = surface.current?.querySelector('[data-chat-message="' + CSS.escape(item.id) + '"]')?.closest('article');
+        if (!article) return;
+        closePanel();
+        requestAnimationFrame(() => article.scrollIntoView({ block: 'center' }));
+      }} />;
+  }
   if (panel?.kind === 'model') dialog = <div className="chat-stack">
     {catalog.isPending && <p role="status">{t('正在读取模型目录…')}</p>}
     {catalog.isError && <Alert>{catalog.error.message} <Button onClick={() => void catalog.refetch()}>{t('重试')}</Button></Alert>}
@@ -208,8 +288,16 @@ function Workbench() {
   if (panel?.kind === 'delivery' && conversation) dialog = <Delivery conversation={delivery?.id === id ? delivery : conversation} busy={!!pending[`delivery:${id}`]} refresh={() => action(`delivery:${id}`, async () => setDelivery(await api('delivery', { id })))} />;
   if (panel?.kind === 'history' && conversation) dialog = panel.target ? <TranscriptHistory key={panel.target} api={api} id={id} runId={panel.target} baseDir={workspace?.path} onFileLink={openFileLink}
     providerId={(active?.runId === panel.target ? active : conversation.messages.find(message => message.run?.runId === panel.target)?.run)?.providerId} /> : <div className="chat-stack">
-    {[active, ...conversation.messages.map(message => message.run)].filter(run => run?.runId).map(run => <Button key={run!.runId} variant="outline" onClick={() => setPanel({ kind: 'history', target: run!.runId })}>{run!.observedStatus ?? t('查看执行记录')} · {run!.runId}</Button>)}
-    {[...conversation.operations].reverse().map(op => <p key={op.key}>{op.kind} · {op.status}{(op.error ?? op.recoveryNotice) && <> · {op.error ?? op.recoveryNotice}</>}</p>)}
+    {active?.runId && <Button variant="outline" onClick={() => setPanel({ kind: 'history', target: active.runId })}>{t(stopping ? '正在停止' : '查看执行记录')} · {active.providerId}</Button>}
+    {!active && !conversation.messages.some(message => message.run?.runId) && <span>{t('没有可显示的执行记录。')}</span>}
+    {[...conversation.messages].reverse().map(({ run, at }) => run?.runId && <Button key={run.runId} variant="outline" className="chat-history-row" onClick={() => setPanel({ kind: 'history', target: run.runId })}>
+      {at && <time dateTime={at}>{new Date(at).toLocaleString()}</time>}
+      {run.providerId} · {run.stopConfirmed ? t('已停止') : run.executionError || run.error ? t('执行未完成') : run.observedStatus === 'finished' ? t('已完成') : run.observedStatus ?? t('查看执行记录')}
+      {' · '}{t('{0} 次工具调用', run.transcript?.filter(item => item.kind === 'tool').length ?? 0)}
+    </Button>)}
+    {!!conversation.operations.length && <details><summary>{t('执行详情')}</summary>
+      {[...conversation.operations].reverse().map(op => <p key={op.key}>{op.kind} · {op.status}{(op.error ?? op.recoveryNotice) && <> · {op.error ?? op.recoveryNotice}</>}</p>)}
+    </details>}
   </div>;
   const directoryStatus = catalog.isError
     ? <Alert>{catalog.error.message} <Button onClick={() => void catalog.refetch()}>{t('重试')}</Button></Alert>
@@ -283,7 +371,11 @@ function Workbench() {
               {displayNew ? <>
                 <h2 className="chat-column">{t('有什么想一起做？')}</h2>
               </> : <>
-                <div className="chat-scroller"><Thread key={id} positionKey={positionKey + '.scroll'} conversation={conversation} messages={messages} onFileLink={openFileLink} receipt={receiptText} contentUrl={contentUrl} showImage={file => setImage({ file, id })}
+                <div className="chat-scroller"><Thread key={id} quote={text => {
+                  const before = getDraft();
+                  changeDraft((before ? before + '\n\n' : '') + text.replace(/^/gm, '> ') + '\n\n');
+                  composerInput.current?.focus();
+                }} positionKey={positionKey + '.scroll'} conversation={conversation} messages={messages} onFileLink={openFileLink} receipt={receiptText} contentUrl={contentUrl} showImage={file => setImage({ file, id })}
                   taskActions={taskActions}
                   markRead={!sidebar && !panel && !image && (!selectedSubagent || desktop) && !read.isError && conversation?.id === id ? markRead : undefined}
                   openHistory={runId => setPanel({ kind: 'history', target: runId })} answering={questionId => !!pending[`answer:${questionId}`] || unknown.some(receipt => (receipt.args.input as Record<string, unknown>).questionId === questionId)}
@@ -310,6 +402,15 @@ function Workbench() {
     </SplitWorkspace>
     {sidebar && <Sheet open title={t('所有对话')} className="chat-sidebar-sheet" closeLabel={t('关闭会话列表')} onClose={() => setSidebar(false)}>{sidebarContent}</Sheet>}
     {!desktop && inspector && <Sheet open closeLabel={t('关闭子代理详情')} title={t('子代理详情')} className="chat-subagent-sheet" onClose={() => closeInspector()}>{inspector}</Sheet>}
+    {proposal && <Dialog open title={proposal.source.title + ' · ' + proposal.source.module} closeLabel={t('关闭弹窗')} onClose={() => { if (!checking) setProposal(undefined); }}>
+      <div className="chat-stack">
+        <Textarea label={t('应用提供的文本')} readOnly rows={6} value={proposal.text} />
+        {stale || proposal.target !== draftId || !actions.some(item => item.key === proposal.source.key)
+          ? <Alert>{t('请复制需要的内容。无法确认原应用或目标草稿。')}</Alert>
+          : <Button type="button" loading={checking} onClick={() => void insertProposal()}>{t('插入草稿')}</Button>}
+        <Button type="button" variant="outline" disabled={checking} onClick={() => setProposal(undefined)}>{t('取消')}</Button>
+      </div>
+    </Dialog>}
     {panel && !confirm && <Dialog open closeLabel={t('关闭弹窗')} title={t(panels[panel.kind])} onClose={closePanel}>{error && <Alert>{error}</Alert>}{dialog}</Dialog>}
     {panel && confirm && <AlertDialog open title={t(panels[panel.kind])} message={t(panel.kind === 'delete' ? '删除后无法恢复对话及其附件。' : '保留消息记录，后续消息将使用新上下文。')} initialFocus={safeFocus} onClose={() => { setPanel(undefined); setError(''); }}>
       {error && <Alert>{error}</Alert>}<div className="chat-actions"><Button ref={safeFocus} variant="outline" onClick={() => setPanel(undefined)}>{t('取消')}</Button>

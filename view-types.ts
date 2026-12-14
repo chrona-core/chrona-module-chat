@@ -54,7 +54,7 @@ export type TranscriptItem = { id?: string } & (
 );
 export type ChatMessage = { id: string; role: string; text: string; at?: string; attachments?: Attachment[]; run?: Run; runId?: string; channelNotice?: boolean };
 export type Run = {
-  providerId?: string;
+  providerId?: string; hash?: string; revision?: string;
   settings?: { model?: string; thinking?: string };
   contextId?: string; key?: string; runId?: string; ended?: boolean; stopRequested?: boolean; stopConfirmed?: boolean;
   liveReply?: string | null;

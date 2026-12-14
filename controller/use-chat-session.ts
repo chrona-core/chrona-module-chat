@@ -411,7 +411,7 @@ export function useChatSession({ onSelect, closePanel, chooseModel }: {
       localPreviews.push({ id: command.key, role: 'user', text: snapshot?.draft ?? String(command.input.text), runId, attachments: conversation?.attachments.filter(file => snapshot?.attachmentIds.includes(file.id)) });
     }
   }
-  return { id, tabs, draftId, uploading, readDraft, list, read, catalog, projectList, conversation: visibleConversation, active, getDraft, subscribeDraft, workspace, projects, eligible, providerId, model,
+  return { id, tabs, draftId, draftEdits, uploading, readDraft, list, read, catalog, projectList, conversation: visibleConversation, active, getDraft, subscribeDraft, workspace, projects, eligible, providerId, model,
     providerConfig, remoteOffline, modelLabel: modelOption?.label, effort: modelOption?.effort, thinking, chooseThinking,
     telemetry: providerTelemetry(conversation), api, action, pending, error: error || (unsaved.has(draftId) ? t('草稿未能保存，刷新页面会丢失本次编辑。') : ''), setError,
     unresolvedCreation, unknown, stopUnknown, stopping, startingSend, sendBlocked, requiresText, send, select, edit, editDraft, deleteConversation, resetContext,

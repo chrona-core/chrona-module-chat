@@ -12,6 +12,7 @@ type Props = {
   projectsLoading: boolean; projectsFailed: boolean; retryProjects(): void;
   search: string; setSearch(value: string): void; filter: string; setFilter(value: string): void; archived: boolean; setArchived(value: boolean): void;
   loading: boolean; failed: boolean; retry(): void; pending: Record<string, boolean>;
+  extraActions(id: string): [string, () => void][];
   desktop: boolean; select(id?: string, preview?: boolean): void; edit(row: ConversationSummary, patch: Partial<ConversationSummary>): void;
   setSidebar(open: boolean): void; setPanel(panel: { kind: Panel; target?: string }): void;
   selectProject(project: Project): void; pinProject(project: Project): void; editProjectArchive(project: Project): void;
@@ -27,7 +28,7 @@ function groupRunState(rows: ConversationSummary[]): 'waiting' | 'running' | und
   if (rows.some(row => row.runState === 'running')) return 'running';
   return undefined;
 }
-export function Sidebar({ id, desktop, active, rows, projects, catalog, search, setSearch, filter, setFilter, archived, setArchived,
+export function Sidebar({ id, desktop, extraActions, active, rows, projects, catalog, search, setSearch, filter, setFilter, archived, setArchived,
   loading, failed, retry, projectsLoading, projectsFailed, retryProjects, pending, select, edit, setSidebar, setPanel, selectProject, pinProject, editProjectArchive }: Props) {
   const t = useTranslation();
   const searchInput = useRef<HTMLInputElement>(null);
@@ -92,6 +93,7 @@ export function Sidebar({ id, desktop, active, rows, projects, catalog, search, 
         [t(row.pinned ? '取消置顶' : '置顶'), () => void edit(row, { pinned: !row.pinned }), pending[`edit:${row.id}`]],
         [t(row.archived ? '取消归档' : '归档'), () => void edit(row, { archived: !row.archived }), pending[`edit:${row.id}`]],
         [t('重命名'), () => { setSidebar(false); setPanel({ kind: 'rename', target: row.id }); }],
+        ...extraActions(row.id),
         [t('删除对话'), () => { setSidebar(false); setPanel({ kind: 'delete', target: row.id }); }],
       ])}
     </li>;

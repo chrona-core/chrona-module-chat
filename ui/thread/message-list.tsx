@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from '../../locale';
+import { Quote } from 'lucide-react';
 import { Button, ConversationKit, DecisionCard, InlineRenderer, Input, Textarea } from '@chrona/web-ui';
 import type { Attachment, ChatMessage, Conversation, Run } from '../../view-types';
 
@@ -10,7 +11,7 @@ import { liveTextTail, runTranscriptBlocks, runUserMessages } from './run-transc
 import type { TaskActions } from './subagent-card';
 
 const { MessageScroller, MessageItem, UserBubble } = ConversationKit;
-function runPlainText(run?: Run, fallback?: string) {
+export function runPlainText(run?: Run, fallback?: string) {
   if (!run) return fallback ?? '';
   const blocks = runTranscriptBlocks(run.transcript ?? []);
   const text = blocks.flatMap(item => item.kind === 'text' ? [item.text] : []);
@@ -42,8 +43,8 @@ function Question({ item, disabled, answer }: { item: NonNullable<Run['interacti
   </DecisionCard>;
 }
 
-export function Thread({ positionKey, conversation, messages, contentUrl, showImage, answer, answering, openHistory, receipt, onFileLink, markRead, taskActions }: {
-  positionKey: string; conversation?: Conversation; messages: ChatMessage[]; contentUrl(file: Attachment): string; showImage(file: Attachment): void;
+export function Thread({ quote, positionKey, conversation, messages, contentUrl, showImage, answer, answering, openHistory, receipt, onFileLink, markRead, taskActions }: {
+  quote(text: string): void; positionKey: string; conversation?: Conversation; messages: ChatMessage[]; contentUrl(file: Attachment): string; showImage(file: Attachment): void;
   answer(id: string, value: unknown): void; answering(id: string): boolean; openHistory(runId: string): void;
   receipt(id: string): ReactNode;
   onFileLink?: FileLinkClick;
@@ -88,7 +89,16 @@ export function Thread({ positionKey, conversation, messages, contentUrl, showIm
     };
   }, [id, unreadReplyId, markRead]);
   const active = conversation?.active;
-  const renderUser = (message: ChatMessage, at = message.at) => <UserBubble key={message.id} author={t('你')} time={at}>
+  function quoteButton(message: ChatMessage, text: string) {
+    return <span data-chat-message={message.id}>{text && <Button type="button" variant="ghost" size="icon-sm" title={t('引用消息')} aria-label={t('引用消息')}
+      onMouseDown={event => event.preventDefault()} onClick={event => {
+        const selection = window.getSelection();
+        const article = event.currentTarget.closest('article');
+        const selected = selection && article?.contains(selection.anchorNode) && article.contains(selection.focusNode) ? selection.toString() : '';
+        quote(selected.trim() || text);
+      }}><Quote size={13} aria-hidden="true" /></Button>}</span>;
+  }
+  const renderUser = (message: ChatMessage, at = message.at) => <UserBubble key={message.id} author={t('你')} time={at} actions={quoteButton(message, message.text)}>
     {message.text && <p className="chat-user-text">{message.text}</p>}
     {message.attachments?.map(file => <Button key={file.id} variant="outline" size="sm" className="chat-thumbnail" onClick={() => showImage(file)}><img src={contentUrl(file)} alt="" />{file.name}</Button>)}
     {receipt(message.id)}
@@ -113,7 +123,7 @@ export function Thread({ positionKey, conversation, messages, contentUrl, showIm
       const plain = !message.run && message.role !== 'user' && <div data-chat-unread-output={unread ? '' : undefined}>
         <ReplyMarkdown content={message.text} onFileLink={onFileLink} complete />
       </div>;
-      return <MessageItem key={message.id} author={t('助手')} time={message.at} actions={running || copyable ? <CopyReplyButton text={copyable} /> : undefined}>
+      return <MessageItem key={message.id} author={t('助手')} time={message.at} actions={<><CopyReplyButton text={copyable} />{quoteButton(message, copyable)}</>}>
         {message.run ? <RunContent run={message.run} conversationId={id} fallback={message.text} openHistory={openHistory} onFileLink={onFileLink} baseDir={conversation?.workspace?.path} unread={unread} taskActions={taskActions}
           renderUser={item => {
             const input = inputs?.confirmed.get(item);

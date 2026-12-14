@@ -97,7 +97,10 @@
 | CHAT-073 | Web 对话输出超过 300 个增量，浏览器在执行中断线 | 重连 SSE 后继续观察 | 补上断线期间的输出并显示完整终态；进行中不拉 Provider 转录 | 已应用增量不产生重复文本；终态获取一次转录 | `Browser` [chat-recovery.browser-test.ts](../../chrona-module-web/integration/chat-recovery.browser-test.ts)（`[CHAT-073]`，三种视口） | `tested` |
 | CHAT-074 | 侧栏检索或筛选 | 输入已存正文，选择等待、运行、未读或异常 | 按条件分页并保留来源匹配，切换关键词丢弃旧结果，待答入口可定位问题 | 空结果不展示空项目，浏览结果不改变当前草稿 | Browser `integration/chat-interactions.browser-test.ts`，正文检索、延迟响应和跨标签等待 | `tested` |
 | CHAT-075 | 输入框键入单行斜杠命令 | 键盘补全、确认或点选本地操作 | 打开对应界面，未绑定会话或当前不可用的操作显示说明 | 不创建 Run，输入法组词、路径和多行文本不触发，Esc 收起并保留文字 | Browser `integration/chat-interactions.browser-test.ts`、`chat-viewport.browser-test.ts` | `tested` |
-| CHAT-076 | 桌面宽度至少 1024px | 新建、切换、固定、排序、关闭和恢复对话标签 | 当前浏览器会话独立保存临时草稿、配置和阅读位置。切换只挂载一个编辑器。关闭不停止执行或删除对话 | 迟到的创建响应只关联原标签，已关闭标签不抢焦点。窄屏使用原会话抽屉 | Browser  60integration/chat-interactions.browser-test.ts 60、 60chat-viewport.browser-test.ts 60 |  60tested 60 |
+| CHAT-076 | 桌面宽度至少 1024px | 新建、切换、固定、排序、关闭和恢复对话标签 | 当前浏览器会话独立保存临时草稿、配置和阅读位置。切换只挂载一个编辑器。关闭不停止执行或删除对话 | 迟到的创建响应只关联原标签，已关闭标签不抢焦点。窄屏使用原会话抽屉 | Browser `integration/chat-interactions.browser-test.ts`、`chat-viewport.browser-test.ts` | `tested` |
+| CHAT-077 | 已登记应用操作 | 在输入框或会话菜单打开弹窗 | 展示来源，用户确认后插入纯文本 | 目标会话不符、应用版本失效或草稿变化时不自动写入，取消不发送 | Browser `integration/chat-interactions.browser-test.ts` | `tested` |
+| CHAT-078 | 会话有资源记录或文件链接 | 输入美元符号或词首 @，选择建议 | 只插入上报技能的调用文本或近期文件路径 | 不发起执行，不跨上下文借用记录，不读取文件正文 | Browser `integration/chat-interactions.browser-test.ts`（模拟资源事件） | `tested` |
+| CHAT-079 | 已有对话内容 | 引用选区、展开编辑、搜索并定位消息、查看执行轮次 | 使用同一草稿，按实际记录显示时间、状态与工具数 | 不自动提交，不用工具输出代替回复正文 | Browser `integration/chat-interactions.browser-test.ts` | `tested` |
 
 ## 3. 模块级不变量与状态转换
 
@@ -151,6 +154,7 @@
 | :--- | :--- | :--- |
 | 2026-12-05 | CHAT-001～CHAT-056 | 初版建立，按 HEAD 和已有工作树静态映射；待执行测试及独立浏览器验收 |
 | 2026-12-06 | CHAT-057、CHAT-058 | 增加历史检索、过滤和游标分页，保存按归档回复推进的已读进度。Bun 套件和指定 Chromium 的浏览器检查通过。 |
+| 2026-12-14 | CHAT-077～079 | 应用命令和会话操作、草稿确认回填、技能与近期链接建议、消息搜索和阅读编辑。 |
 | 2026-12-14 | CHAT-076 | 桌面会话标签、独立临时草稿与创建回执。浏览器覆盖倒序创建、关闭后迟到响应、重载光标、固定和拖动排序。 |
 | 2026-12-14 | CHAT-016、CHAT-023、CHAT-026、CHAT-074、CHAT-075 | 侧栏检索与筛选，运行中补充和附件受阻提示，停止确认期间保留草稿并禁止补充，内置命令与键盘操作。隔离浏览器验证通过。 |
 | 2026-12-10 | CHAT-066～CHAT-069 | 新增子代理与后台任务展示功能清单（[subagent-display-spec.md](subagent-display-spec.md)），规划输入框上方常驻后台任务托盘、顶部锚点、卡片生命周期自适应、桌面端右侧 Inspector 分栏、轨迹配对及子会话返回父对话导航。 |
