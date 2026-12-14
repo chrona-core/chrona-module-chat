@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from '../../locale';
 import { Button, ConversationKit, DecisionCard, InlineRenderer, Input, Textarea } from '@chrona/web-ui';
 import type { Attachment, ChatMessage, Conversation, Run } from '../../view-types';
@@ -42,8 +42,8 @@ function Question({ item, disabled, answer }: { item: NonNullable<Run['interacti
   </DecisionCard>;
 }
 
-export function Thread({ positions, conversation, messages, contentUrl, showImage, answer, answering, openHistory, receipt, onFileLink, markRead, taskActions }: {
-  positions: Map<string, number>; conversation?: Conversation; messages: ChatMessage[]; contentUrl(file: Attachment): string; showImage(file: Attachment): void;
+export function Thread({ positionKey, conversation, messages, contentUrl, showImage, answer, answering, openHistory, receipt, onFileLink, markRead, taskActions }: {
+  positionKey: string; conversation?: Conversation; messages: ChatMessage[]; contentUrl(file: Attachment): string; showImage(file: Attachment): void;
   answer(id: string, value: unknown): void; answering(id: string): boolean; openHistory(runId: string): void;
   receipt(id: string): ReactNode;
   onFileLink?: FileLinkClick;
@@ -52,6 +52,10 @@ export function Thread({ positions, conversation, messages, contentUrl, showImag
 }) {
   const t = useTranslation();
   const thread = useRef<HTMLDivElement>(null);
+  const [initialTop] = useState(() => {
+    const top = sessionStorage.getItem(positionKey);
+    return top !== null && Number.isFinite(Number(top)) ? Number(top) : undefined;
+  });
   const id = conversation?.id;
   const unreadReplyId = conversation?.unread ? conversation.latestCompletedReply?.id : undefined;
   useEffect(() => {
@@ -92,11 +96,13 @@ export function Thread({ positions, conversation, messages, contentUrl, showImag
   const turns = messages.filter(message => message.role !== 'user' || !message.runId);
   // Keep the same keyed React subtree when the active run becomes history.
   if (active) turns.push({ id: active.runId ?? 'pending', role: 'assistant', text: '', run: active });
-  return <MessageScroller label={t('消息记录')} follow initialScrollTop={id ? positions.get(id) : undefined}
+  return <MessageScroller label={t('消息记录')} follow initialScrollTop={initialTop}
     onLeave={top => {
       if (!id) return;
-      if (top === undefined) positions.delete(id);
-      else positions.set(id, top);
+      try {
+        if (top === undefined) sessionStorage.removeItem(positionKey);
+        else sessionStorage.setItem(positionKey, String(top));
+      } catch (error) { console.warn('Chat scroll persistence failed', error); }
     }}><div ref={thread} className="chat-column chat-thread">
     {turns.map(message => {
       const running = active && message.run === active;

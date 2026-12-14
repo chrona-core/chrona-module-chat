@@ -12,6 +12,7 @@
     "context-admission.bun.test.ts",
     "controller/provider-telemetry.ts",
     "controller/use-chat-session.ts",
+    "controller/use-chat-tabs.ts",
     "controller/use-draft-storage.ts",
     "conversation-list.bun.test.ts",
     "conversation-observer.ts",
@@ -55,6 +56,7 @@
     "tool-selection.ts",
     "tsconfig.json",
     "ui.css",
+    "ui/chat-tabs.tsx",
     "ui/composer/composer-box.tsx",
     "ui/composer/provider-hud.tsx",
     "ui/dialogs/image-preview.tsx",
@@ -81,11 +83,11 @@
   "artifacts": [
     {
       "path": "dist/ui.js",
-      "sha256": "58c3ac7e63701cf8c6ba64686842d6e2bc5dd8f6c534368f4de8f88f720efaff"
+      "sha256": "87db337ff2c21347125d567448311527cd8f5f121814c865d3ab12ab3fbbe9f7"
     },
     {
       "path": "dist/ui.css",
-      "sha256": "32ddd0c3e655cfe68d22abfb4a428d0195488a6401b339d5aeec38a9d8a89cbc"
+      "sha256": "4796b050b9e992a97d2e2b3b22c54f40a11a826771ac401c055b70088142971d"
     }
   ],
   "build": {

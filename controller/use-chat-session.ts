@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { useIdempotentMutation, useLocation, useModuleEvent, useModuleHost, useModuleModal, useModuleQuery } from '@chrona/web-ui';
+import { useIdempotentMutation, useModuleEvent, useModuleHost, useModuleModal, useModuleQuery } from '@chrona/web-ui';
 import { useTranslation } from '../locale';
 import { parseChatFileLink } from '../file-links';
 import { sameHost } from '../projects';
 import type { Attachment, Catalog, Conversation, ConversationSummary, Project, ProjectBinding } from '../view-types';
 import { providerTelemetry } from './provider-telemetry';
+import { useChatTabs } from './use-chat-tabs';
 import { useDraftStorage } from './use-draft-storage';
 
 type Api = <T = Conversation>(tool: string, args?: Record<string, unknown>) => Promise<T>;
@@ -25,16 +26,21 @@ export function useChatSession({ onSelect, closePanel, chooseModel }: {
   const { openModalSlot } = useModuleModal();
   const query = useQueryClient();
   const base = ['chrona-module', host.moduleId, host.hash];
-  const id = new URL(useLocation(), location.origin).searchParams.get('conversation') ?? '';
-  const [newModel, setNewModel] = useState<Pick<Settings, 'providerId' | 'model' | 'thinking'>>();
-  const [newWorkspace, setNewWorkspace] = useState<{ projectId?: string; binding: ProjectBinding; providerId?: string }>();
+  const list = useModuleQuery<{ items: ConversationSummary[] }>('list', emptyArgs, { refetchOnWindowFocus: false, refetchOnReconnect: false });
+  const tabs = useChatTabs(list.data?.items, onSelect);
+  const { current, selection, select } = tabs;
+  const id = current.id ?? '';
+  const draftId = current.key;
+  const newModel = current.options?.model;
+  const newWorkspace = current.options?.workspace;
+  const setNewModel = (model: typeof newModel) => tabs.configure({ model });
+  const setNewWorkspace = (workspace: typeof newWorkspace) => tabs.configure({ workspace });
   const [previews, setPreviews] = useState<Preview[]>([]);
   const [pending, setPending] = useState<Record<string, boolean>>({});
   const [error, setError] = useState('');
   const locks = useRef(new Set<string>());
-  const creating = useRef<Promise<Conversation> | undefined>(undefined);
-  const selection = useRef(id);
-  const list = useModuleQuery<{ items: ConversationSummary[] }>('list', emptyArgs, { refetchOnWindowFocus: false, refetchOnReconnect: false });
+  const creating = useRef(new Map<string, Promise<Conversation>>());
+  const origins = useRef(new Map<string, string>());
   const projectList = useModuleQuery<{ items: Project[] }>('project', projectListArgs);
   const catalog = useModuleQuery<Catalog>('catalog', emptyArgs, { staleTime: 60_000 });
   const read = useModuleQuery<Conversation>('read', makeRead(id), { enabled: !!id, staleTime: 0, placeholderData: undefined, refetchOnWindowFocus: false, refetchOnReconnect: false });
@@ -58,7 +64,10 @@ export function useChatSession({ onSelect, closePanel, chooseModel }: {
     saveDraft(target, text);
     return edit;
   }, [saveDraft]);
-  const sendScope = `send:${id}`;
+  const scopeId = origins.current.get(id) ?? draftId;
+  const sendScope = `send:${scopeId}`;
+  const uploadScope = `upload:${scopeId}`;
+  const uploading = !!pending[uploadScope];
   const workspace = conversation?.workspace ?? (!id ? newWorkspace?.binding : undefined);
   const projects = projectList.data?.items ?? [];
   const eligible = catalog.data?.providers.filter(provider => !workspace || sameHost(workspace, catalog.data?.configs[provider.id]?.environment)) ?? [];
@@ -128,18 +137,8 @@ export function useChatSession({ onSelect, closePanel, chooseModel }: {
     onSuccess(value) { cache(value); },
   });
   const create = useIdempotentMutation<Conversation>('create', { requestKeyField: 'requestKey', retry: false });
-  const unresolvedCreation = create.pendingReceipts[0]?.args;
-  function select(target = '') {
-    selection.current = target;
-    if (!target) { setNewWorkspace(undefined); setNewModel(undefined); }
-    const url = new URL(location.href);
-    if (target) url.searchParams.set('conversation', target);
-    else url.searchParams.delete('conversation');
-    url.searchParams.delete('new');
-    host.navigate(url.pathname + url.search, target === id || !id && !!target);
-    onSelect(target);
-    setError('');
-  }
+  const unresolvedCreation = !id ? create.pendingReceipts.find(receipt => draftId
+    ? receipt.requestKey.startsWith(draftId + '/') : !receipt.requestKey.startsWith('draft:'))?.args : undefined;
   async function action(scope: string, fn: () => Promise<void>) {
     if (locks.current.has(scope)) return;
     locks.current.add(scope);
@@ -148,7 +147,9 @@ export function useChatSession({ onSelect, closePanel, chooseModel }: {
     try { await fn(); }
     catch (failure) {
       console.error(JSON.stringify({ component: 'chat', event: 'page_action_failed', scope, error: String(failure) }));
-      setError(failure instanceof Error ? failure.message : String(failure));
+      if ((origins.current.get(selection.current) ?? selection.current) === scopeId) {
+        setError(failure instanceof Error ? failure.message : String(failure));
+      }
     } finally {
       locks.current.delete(scope);
       setPending(prev => {
@@ -158,19 +159,20 @@ export function useChatSession({ onSelect, closePanel, chooseModel }: {
       });
     }
   }
-  async function ensureConversation(selectCreated = true) {
+  async function ensureConversation() {
     if (conversation) return conversation;
     if (id) throw new Error(t('正在读取对话…'));
-    if (!creating.current) {
-      const original = unresolvedCreation ?? { ...(activeProvider ? { providerId: activeProvider } : {}),
+    const inflight = creating.current.get(draftId);
+    if (inflight) return inflight;
+    const original = unresolvedCreation ?? { ...(draftId && { requestKey: draftId + '/' + crypto.randomUUID() }), ...(activeProvider ? { providerId: activeProvider } : {}),
         ...(newWorkspace?.projectId ? { projectId: newWorkspace.projectId } : newWorkspace ? { workspace: { path: newWorkspace.binding.path } } : {}) };
-      creating.current = create.mutateAsync(original).then(row => {
-        cache(row);
-        if (selectCreated && !selection.current) select(row.id);
-        return row;
-      }).finally(() => { creating.current = undefined; });
-    }
-    return creating.current;
+    const request = create.mutateAsync(original).then(row => {
+      origins.current.set(row.id, draftId);
+      cache(row);
+      return row;
+    }).finally(() => { creating.current.delete(draftId); });
+    creating.current.set(draftId, request);
+    return request;
   }
   async function saveSettings(target: Conversation, settings: Settings, manualTools = false) {
     const updated = await api('draft', { id: target.id, revision: target.revision, patch: JSON.stringify({ settings, ...(manualTools ? { autoTools: false } : {}) }) });
@@ -182,7 +184,7 @@ export function useChatSession({ onSelect, closePanel, chooseModel }: {
     if (!conversation) return;
     void action(`settings:${id}`, async () => {
       await saveSettings(conversation, { ...conversation.settings, ...choice });
-      closePanel();
+      if (selection.current === id) closePanel();
     });
   }
   function chooseThinking(value: string) {
@@ -232,20 +234,18 @@ export function useChatSession({ onSelect, closePanel, chooseModel }: {
     if (!operation.input || operation.key.startsWith('channel:') || !['prepared', 'unknown', 'unconfirmed'].includes(operation.status)) continue;
     if (unknown.some(receipt => receipt.requestKey === operation.key)) continue;
     const scope = operation.kind === 'send' ? sendScope : operation.kind === 'message' ? `message:${operation.key}` : operation.kind === 'answer' ? `answer:${operation.input.questionId}` : `${operation.kind === 'revoke-tool-allowances' ? 'revoke' : operation.kind}:${id}`;
-    if (pending[scope] || (scope === sendScope && pending['send:'])) continue;
+    if (pending[scope]) continue;
     unknown.push({ requestKey: operation.key, tool: 'execute', args: { id, key: operation.key, kind: operation.kind, input: operation.input } });
   }
   useEffect(() => {
-    if (selection.current === id) return;
-    selection.current = id;
     closePanel();
     setError('');
-  }, [id]);
+  }, [draftId]);
   const sendUnknown = unknown.some(receipt => receipt.args.kind === 'send' || receipt.args.kind === 'message');
   function getDraft() {
-    const edit = draftEdits.current.get(id);
-    if (previews.some(preview => preview.conversationId === id && preview.draftEdit === edit)) return '';
-    const savedDraft = readDraft(id, conversation?.draft);
+    const edit = draftEdits.current.get(draftId);
+    if (previews.some(preview => preview.conversationId === draftId && preview.draftEdit === edit)) return '';
+    const savedDraft = readDraft(draftId, conversation?.draft);
     const hidingReceipt = unknown.some(({ requestKey, args }) => {
       const command = args as Command;
       if (command.kind !== 'send' && command.kind !== 'message') return false;
@@ -256,22 +256,23 @@ export function useChatSession({ onSelect, closePanel, chooseModel }: {
     return hidingReceipt ? '' : savedDraft;
   }
   const activeRunId = active && !active.ended ? active.runId : undefined;
-  const startingSend = !activeRunId && (!!pending[sendScope] || !!pending['send:']);
+  const startingSend = !activeRunId && !!pending[sendScope];
   const stopUnknown = unknown.some(receipt => receipt.args.kind === 'stop');
   const stopping = !!(active?.stopRequested || pending[`stop:${id}`] || stopUnknown);
-  const sendBlocked = stopping || remoteOffline || (workspace?.locality === 'remote' && !catalog.data) || (!id && !!unresolvedCreation) || startingSend || !!pending[`upload:${id}`] || !!pending['upload:'] || (!activeRunId && sendUnknown) || !!(id && !conversation) || !!(active && !activeRunId);
+  const sendBlocked = stopping || remoteOffline || (workspace?.locality === 'remote' && !catalog.data) || (!id && !!unresolvedCreation) || startingSend || uploading || (!activeRunId && sendUnknown) || !!(id && !conversation) || !!(active && !activeRunId);
   const requiresText = !conversation?.attachments.length || !!active;
   function send() {
     const draft = getDraft();
     if (sendBlocked || locks.current.has(`stop:${id}`) || (requiresText && !draft.trim())) return;
     if (id && !providerId && !active) { chooseModel(); return; }
     const key = crypto.randomUUID();
-    let draftEdit = draftEdits.current.get(id);
+    if (current.preview) tabs.retain(draftId);
+    let draftEdit = draftEdits.current.get(draftId);
     const editorVersion = draftEdit ?? 0;
     if (activeRunId && draftCommandLock.current.get(id) === editorVersion) return;
     if (activeRunId) draftCommandLock.current.set(id, editorVersion);
     void action(activeRunId ? `message:${key}` : sendScope, async () => {
-      const preview = { id: key, role: 'user', text: draft, runId: activeRunId, attachments: activeRunId ? undefined : conversation?.attachments, conversationId: id, draftEdit };
+      const preview = { id: key, role: 'user', text: draft, runId: activeRunId, attachments: activeRunId ? undefined : conversation?.attachments, conversationId: draftId, draftEdit };
       setPreviews(prev => [...prev, preview]);
       try {
         if (activeRunId) {
@@ -280,19 +281,18 @@ export function useChatSession({ onSelect, closePanel, chooseModel }: {
           await executeCommand({ id, key, kind: 'message', input: { text: draft, runId: activeRunId } });
           return;
         }
-        let target = await ensureConversation(false);
+        let target = await ensureConversation();
         if (!id) {
-          const useCreated = !selection.current;
-          const newerEdit = draftEdits.current.get(id) !== draftEdit;
-          if (useCreated && newerEdit) {
-            editDraft(target.id, storedDraft(id) ?? '');
+          const newerEdit = draftEdits.current.get(draftId) !== draftEdit;
+          if (newerEdit) {
+            editDraft(target.id, storedDraft(draftId) ?? '');
             draftEdit = undefined;
           } else {
             draftEdit = editDraft(target.id, draft);
           }
-          if (!newerEdit || useCreated) editDraft(id, '');
+          deleteDraft(draftId);
           setPreviews(prev => prev.map(item => item.id === key ? { ...item, conversationId: target.id, draftEdit } : item));
-          if (useCreated) select(target.id);
+          tabs.bind(target.id);
         }
         if (!id && newModel) target = await saveSettings(target, { ...target.settings, ...newModel });
         if (!target.settings.providerId && !target.active) {
@@ -310,26 +310,28 @@ export function useChatSession({ onSelect, closePanel, chooseModel }: {
     });
   }
   function checkCreation() {
-    const draft = getDraft();
     void action('create', async () => {
       const row = await ensureConversation();
-      if (draft && !storedDraft(row.id)) editDraft(row.id, draft);
-      if (storedDraft('') === draft) editDraft('', '');
+      if (!storedDraft(row.id)) editDraft(row.id, readDraft(draftId));
+      deleteDraft(draftId);
+      tabs.bind(row.id);
     });
   }
   function upload(files: File[]) {
     if (!files.length) return;
     if (active) return setError(t('本轮执行中，无法添加图片。请在结束后重试。'));
-    if (locks.current.has(sendScope) || locks.current.has('send:') || locks.current.has(`upload:${id}`) || locks.current.has('upload:')) {
+    if (locks.current.has(sendScope) || locks.current.has(uploadScope)) {
       return setError(t('正在发送或上传，请稍后再添加图片。'));
     }
-    void action(`upload:${id}`, async () => {
+    if (current.preview) tabs.retain(draftId);
+    void action(uploadScope, async () => {
       const oversized = files.find(file => file.size > 2 * 1024 * 1024);
       if (oversized) throw new Error(t('{0} 超过 2 MiB', oversized.name));
       const target = await ensureConversation();
-      if (!id && selection.current === target.id) {
-        editDraft(target.id, readDraft(''));
-        editDraft('', '');
+      if (!id) {
+        editDraft(target.id, readDraft(draftId));
+        deleteDraft(draftId);
+        tabs.bind(target.id);
       }
       if (!id && newModel) await saveSettings(target, { ...target.settings, ...newModel });
       for (const file of files) {
@@ -345,7 +347,7 @@ export function useChatSession({ onSelect, closePanel, chooseModel }: {
       if (target === id && active) throw new Error(t('任务或请求尚未确认，暂不能删除'));
       await api('delete', { id: target, confirmed: true });
       deleteDraft(target);
-      if (selection.current === target) select();
+      tabs.close(target, true);
       invalidate(target);
       closePanel();
     });
@@ -379,9 +381,12 @@ export function useChatSession({ onSelect, closePanel, chooseModel }: {
     return project;
   }
   function selectProject(project: Project) {
-    select();
-    setNewWorkspace({ projectId: project.id, binding: project.binding, providerId: project.defaults?.providerId });
-    setNewModel(project.defaults?.providerId ? { providerId: project.defaults.providerId, model: project.defaults.model ?? '', thinking: project.defaults.thinking ?? '' } : undefined);
+    const options = {
+      workspace: { projectId: project.id, binding: project.binding, providerId: project.defaults?.providerId },
+      model: project.defaults?.providerId ? { providerId: project.defaults.providerId, model: project.defaults.model ?? '', thinking: project.defaults.thinking ?? '' } : undefined,
+    };
+    if (id) tabs.create(options);
+    else { tabs.configure(options); onSelect(''); }
   }
   const contentUrl = (file: Attachment, target = id) => host.fileUrl(`chat/${target}/${file.id}`);
   function editProjectArchive(project: Project) {
@@ -395,7 +400,7 @@ export function useChatSession({ onSelect, closePanel, chooseModel }: {
   }
   const failed = new Set(conversation?.operations.filter(op => (op.kind === 'send' || op.kind === 'message') &&
     !op.key.startsWith('channel:') && (op.status === 'failed' || op.status === 'rejected')).map(op => op.key));
-  const localPreviews = previews.filter(item => item.conversationId === id && !failed.has(item.id));
+  const localPreviews = previews.filter(item => item.conversationId === draftId && !failed.has(item.id));
   const visibleConversation = failed.size && conversation ? { ...conversation, messages: conversation.messages.filter(message => !failed.has(message.id)) } : conversation;
   for (const item of unknown) {
     const command = item.args as Command;
@@ -406,9 +411,9 @@ export function useChatSession({ onSelect, closePanel, chooseModel }: {
       localPreviews.push({ id: command.key, role: 'user', text: snapshot?.draft ?? String(command.input.text), runId, attachments: conversation?.attachments.filter(file => snapshot?.attachmentIds.includes(file.id)) });
     }
   }
-  return { id, list, read, catalog, projectList, conversation: visibleConversation, active, getDraft, subscribeDraft, workspace, projects, eligible, providerId, model,
+  return { id, tabs, draftId, uploading, readDraft, list, read, catalog, projectList, conversation: visibleConversation, active, getDraft, subscribeDraft, workspace, projects, eligible, providerId, model,
     providerConfig, remoteOffline, modelLabel: modelOption?.label, effort: modelOption?.effort, thinking, chooseThinking,
-    telemetry: providerTelemetry(conversation), api, action, pending, error: error || (unsaved.has(id) ? t('草稿未能保存，刷新页面会丢失本次编辑。') : ''), setError,
+    telemetry: providerTelemetry(conversation), api, action, pending, error: error || (unsaved.has(draftId) ? t('草稿未能保存，刷新页面会丢失本次编辑。') : ''), setError,
     unresolvedCreation, unknown, stopUnknown, stopping, startingSend, sendBlocked, requiresText, send, select, edit, editDraft, deleteConversation, resetContext,
     saveSettings, chosenModel, control, checkReceipt, checkCreation, upload, detach, changeProject, selectProject,
     setNewWorkspace, setNewModel, contentUrl, openFileLink, editProjectArchive, rows, localPreviews, markRead };

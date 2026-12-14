@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { FolderPlus, Laptop, List, PanelLeftClose, PanelLeftOpen, Server, Settings, X } from 'lucide-react';
 import {
   Alert, AlertDialog, Badge, Button, Dialog, InlineRenderer, Input,
@@ -15,6 +15,7 @@ import { runUserMessages, subagentGroupStatus } from './thread/run-transcript';
 import { TaskApproval, TaskDock, type TaskActions } from './thread/subagent-card';
 import { SubagentDetails } from './thread/subagent-sheet';
 import { conversationTasks, isActiveTask, orderTasks } from './thread/subagent-tasks';
+import { ChatTabBar } from './chat-tabs';
 import { Sidebar } from './sidebar';
 import { ProviderHud } from './composer/provider-hud';
 import { ChatComposer } from './composer/composer-box';
@@ -49,7 +50,6 @@ function Workbench() {
   const desktop = useSyncExternalStore(subscribeDesktop, isDesktop);
   const [image, setImage] = useState<{ file: Attachment; id: string }>();
   const [delivery, setDelivery] = useState<Conversation>();
-  const readingPositions = useRef(new Map<string, number>());
   const composerInput = useRef<HTMLTextAreaElement>(null);
   const surface = useRef<HTMLDivElement>(null);
   const safeFocus = useRef<HTMLButtonElement>(null);
@@ -58,7 +58,7 @@ function Workbench() {
     try { localStorage.setItem(sidebarPrefKey, String(!next)); } catch {}
   };
 
-  const { id, list, read, catalog, projectList, conversation, active, getDraft, subscribeDraft, workspace, projects, eligible, providerId, model,
+  const { id, tabs, draftId, uploading, readDraft, list, read, catalog, projectList, conversation, active, getDraft, subscribeDraft, workspace, projects, eligible, providerId, model,
     providerConfig, remoteOffline, modelLabel, effort, thinking, chooseThinking, telemetry, api, action, pending, error, setError,
     unresolvedCreation, unknown, stopUnknown, stopping, startingSend, sendBlocked, requiresText, send, select, edit, editDraft, deleteConversation, resetContext,
     saveSettings, chosenModel, control, checkReceipt, checkCreation, upload, detach, changeProject, selectProject,
@@ -67,11 +67,30 @@ function Workbench() {
     closePanel() { setPanel(undefined); },
     chooseModel() { setPanel({ kind: 'model' }); },
   });
+  const positionKey = tabs.storageKey + '.position.' + draftId;
+  useLayoutEffect(() => {
+    const input = composerInput.current;
+    if (!input) return;
+    const cursor = sessionStorage.getItem(positionKey);
+    if (cursor !== null) input.setSelectionRange(Number(cursor), Number(cursor));
+    const save = (event?: PageTransitionEvent) => {
+      const view = event && surface.current?.querySelector('.chat-scroller .renderer-scroll-area');
+      try {
+        sessionStorage.setItem(positionKey, String(input.selectionStart));
+        if (view && view.clientHeight) {
+          if (view.scrollHeight - view.clientHeight - view.scrollTop <= 1) sessionStorage.removeItem(positionKey + '.scroll');
+          else sessionStorage.setItem(positionKey + '.scroll', String(view.scrollTop));
+        }
+      } catch (error) { console.warn('Chat position persistence failed', error); }
+    };
+    window.addEventListener('pagehide', save);
+    return () => { window.removeEventListener('pagehide', save); save(); };
+  }, [positionKey]);
   useEffect(() => {
     if (panel || sidebar || window.matchMedia('(pointer: coarse)').matches) return;
     const frame = requestAnimationFrame(() => composerInput.current?.focus({ preventScroll: true }));
     return () => cancelAnimationFrame(frame);
-  }, [id, panel, sidebar]);
+  }, [draftId, panel, sidebar]);
   const tasks = useMemo(() => conversationTasks(conversation), [conversation]);
   const activeTasks = orderTasks(tasks.filter(isActiveTask));
   const waitingCount = activeTasks.filter(item => item.status === 'waiting').length;
@@ -134,7 +153,7 @@ function Workbench() {
     search={search} setSearch={setSearch} filter={filter} setFilter={setFilter} archived={archived} setArchived={setArchived}
     loading={list.isPending} failed={list.isError} retry={() => void list.refetch()} pending={pending}
     projectsLoading={projectList.isPending} projectsFailed={projectList.isError} retryProjects={() => void projectList.refetch()}
-    select={select} edit={edit} setSidebar={setSidebar} setPanel={setPanel} selectProject={selectProject}
+    select={select} desktop={desktop} edit={edit} setSidebar={setSidebar} setPanel={setPanel} selectProject={selectProject}
     pinProject={project => void action('project', async () => { await changeProject({ action: 'update', id: project.id, pinned: !project.pinned }); })}
     editProjectArchive={editProjectArchive} />;
   function receiptText(key: string) {
@@ -146,19 +165,22 @@ function Workbench() {
     [t('对话设置'), () => setPanel({ kind: 'settings' })], [t('执行记录'), () => setPanel({ kind: 'history' })], [t('学习范围'), () => setPanel({ kind: 'scope' })],
     [t('交付回执'), () => { setDelivery(undefined); setPanel({ kind: 'delivery' }); }], [t('清空上下文'), () => setPanel({ kind: 'context' }), !!active],
     ...(conversation.workspace && !conversation.workspace.projectId ? [[t('存为项目'), () => setPanel({ kind: 'project-save' })] as [string, () => void]] : []),
-  ] : [[t('选择工作目录'), () => setPanel({ kind: 'directories' }), !!id || !!unresolvedCreation || pending['send:'] || pending['upload:']]], <Settings aria-hidden="true" />);
+  ] : [[t('选择工作目录'), () => setPanel({ kind: 'directories' }), !!id || !!unresolvedCreation || startingSend || uploading]], <Settings aria-hidden="true" />);
   const recorded = conversation?.messages ?? [];
   const recordedIds = new Set(recorded.map(message => message.id));
   const messages = [...recorded, ...localPreviews.filter(preview => !recordedIds.has(preview.id))];
   const pendingInputs = active ? runUserMessages(active, messages).unconfirmed : [];
-  const composer = <ChatComposer openCommand={name => {
+  const composer = <ChatComposer key={draftId} uploading={uploading} openCommand={name => {
     if (name === 'new') select();
     else setPanel({ kind: name === 'tools' ? 'settings' : name, target: name === 'tools' ? 'tools' : undefined });
   }} pendingInputs={pendingInputs.map(input => <div key={input.id} className="chat-receipt" role="status">
     <strong>{t(active?.ended ? '未确认插入' : '待插入')}</strong> <span className="chat-user-text">{input.text}</span>{receiptText(input.id)}
   </div>)} hud={<ProviderHud {...telemetry} />} id={id} conversation={conversation} workspace={workspace} remoteOffline={remoteOffline}
     offlineReason={providerConfig?.offlineReason ?? catalog.error?.message} probing={catalog.isFetching} retry={() => void catalog.refetch()}
-    composerInput={composerInput} getDraft={getDraft} subscribeDraft={subscribeDraft} editDraft={text => editDraft(id, text)} pending={pending} startingSend={startingSend}
+    composerInput={composerInput} getDraft={getDraft} subscribeDraft={subscribeDraft} editDraft={text => {
+      if (tabs.current.preview) tabs.retain(draftId);
+      editDraft(draftId, text);
+    }} pending={pending} startingSend={startingSend}
     sendBlocked={sendBlocked} requiresText={requiresText} stopUnknown={stopUnknown} stopping={stopping} send={send}
     stop={() => control('stop', { runId: active?.runId }, `stop:${id}`)} chooseModel={() => setPanel({ kind: 'model' })}
     model={model} modelLabel={modelLabel} thinking={thinking} effort={effort} chooseThinking={chooseThinking} conversationActions={conversationActions}
@@ -243,6 +265,7 @@ function Workbench() {
             <WorkspacePath label={workspaceLabel(t, conversation.workspace)} />
           </div>}
         </div>
+        {desktop && <ChatTabBar tabs={tabs} rows={rows} subscribe={subscribeDraft} read={readDraft} />}
         <div className="chat-task-workspace">
           <div className="chat-task-main">
             {parentId && <div className="chat-parent-banner">
@@ -260,7 +283,7 @@ function Workbench() {
               {displayNew ? <>
                 <h2 className="chat-column">{t('有什么想一起做？')}</h2>
               </> : <>
-                <div className="chat-scroller"><Thread key={id} positions={readingPositions.current} conversation={conversation} messages={messages} onFileLink={openFileLink} receipt={receiptText} contentUrl={contentUrl} showImage={file => setImage({ file, id })}
+                <div className="chat-scroller"><Thread key={id} positionKey={positionKey + '.scroll'} conversation={conversation} messages={messages} onFileLink={openFileLink} receipt={receiptText} contentUrl={contentUrl} showImage={file => setImage({ file, id })}
                   taskActions={taskActions}
                   markRead={!sidebar && !panel && !image && (!selectedSubagent || desktop) && !read.isError && conversation?.id === id ? markRead : undefined}
                   openHistory={runId => setPanel({ kind: 'history', target: runId })} answering={questionId => !!pending[`answer:${questionId}`] || unknown.some(receipt => (receipt.args.input as Record<string, unknown>).questionId === questionId)}
@@ -269,7 +292,7 @@ function Workbench() {
               </>}
               <TaskDock key={id} active={activeTasks} finished={finishedTasks} actions={taskActions} dismiss={() => setFinished(undefined)} />
               {composer}
-                {displayNew && !id && <div className="chat-actions chat-column chat-welcome-dir"><Button className="chat-workspace" variant="ghost" size="sm" aria-label={t('选择工作目录')} onClick={() => setPanel({ kind: 'directories' })} disabled={!!unresolvedCreation || pending['send:'] || pending['upload:']}>
+                {displayNew && !id && <div className="chat-actions chat-column chat-welcome-dir"><Button className="chat-workspace" variant="ghost" size="sm" aria-label={t('选择工作目录')} onClick={() => setPanel({ kind: 'directories' })} disabled={!!unresolvedCreation || startingSend || uploading}>
                   <FolderPlus /><span title={workspace ? workspaceLabel(t, workspace) : undefined}>{workspace ? workspaceLabel(t, workspace) : t('选择工作目录')}</span></Button></div>}
                 {displayNew && !id && !!unresolvedCreation && <div className="chat-receipt chat-column" role="status">{t('暂时无法确认新对话是否已创建。')} <Button variant="outline" size="xs" loading={pending.create} onClick={checkCreation}>{t('核对原请求')}</Button></div>}
             </div>

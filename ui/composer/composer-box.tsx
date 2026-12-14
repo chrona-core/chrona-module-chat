@@ -11,7 +11,7 @@ type Props = {
   offlineReason?: string; probing: boolean; retry(): void;
   composerInput: RefObject<HTMLTextAreaElement | null>; getDraft(): string; editDraft(text: string): void;
   subscribeDraft(onChange: () => void): () => void;
-  pending: Record<string, boolean>; startingSend: boolean; sendBlocked: boolean; requiresText: boolean; stopUnknown: boolean; stopping: boolean;
+  uploading: boolean; pending: Record<string, boolean>; startingSend: boolean; sendBlocked: boolean; requiresText: boolean; stopUnknown: boolean; stopping: boolean;
   openCommand(name: 'new' | 'settings' | 'history' | 'tools'): void;
   send(): void; stop(): void; chooseModel(): void; model: string; modelLabel?: string;
   thinking: string; effort?: ProviderConfig['models'][number]['effort']; chooseThinking(value: string): void; conversationActions: ReactNode;
@@ -19,7 +19,7 @@ type Props = {
 };
 
 export function ChatComposer({ hud, pendingInputs, id, conversation, workspace, remoteOffline, offlineReason, probing, retry,
-  composerInput, getDraft, subscribeDraft, editDraft, pending, startingSend, sendBlocked, requiresText, stopUnknown, stopping, openCommand, send, stop, chooseModel,
+  composerInput, getDraft, subscribeDraft, editDraft, pending, uploading, startingSend, sendBlocked, requiresText, stopUnknown, stopping, openCommand, send, stop, chooseModel,
   model, modelLabel, thinking, effort, chooseThinking, conversationActions, upload, detach, showImage, contentUrl }: Props) {
   const t = useTranslation();
   const draft = useSyncExternalStore(subscribeDraft, getDraft);
@@ -103,7 +103,7 @@ export function ChatComposer({ hud, pendingInputs, id, conversation, workspace, 
         <InlineRenderer input={{ slot: 'chat.composer-footer', conversationId: id || undefined }} />
       </div>
       <input type="file" ref={uploadInput} accept="image/png,image/jpeg,image/gif,image/webp" hidden multiple onChange={event => { upload(Array.from(event.target.files ?? [])); event.target.value = ''; }} />
-      <Button size="sm" variant="ghost" aria-label={t('附件')} disabled={!!active || pending[`upload:${id}`] || pending['upload:']} onClick={() => uploadInput.current?.click()}><Paperclip /></Button>
+      <Button size="sm" variant="ghost" aria-label={t('附件')} disabled={!!active || uploading} onClick={() => uploadInput.current?.click()}><Paperclip /></Button>
       <Button size="sm" variant="ghost" className="chat-model-button" onClick={chooseModel}><span title={modelLabel ?? model}>{modelLabel ?? (model || t('选择模型'))}</span></Button>
       <DropdownMenu.Root>
         <DropdownMenu.Trigger render={<Button size="sm" variant="ghost" className="chat-thinking-button" />}
