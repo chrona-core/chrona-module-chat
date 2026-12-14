@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 
 const draftKey = (id: string) => `chrona.chat.draft.${id}`;
 const submittedKey = (id: string) => `chrona.chat.submitted.${id}`;
@@ -51,5 +51,7 @@ export function useDraftStorage() {
       storedDraft,
     };
   });
-  return { ...storage, unsaved };
+  const draftEdits = useRef(new Map<string, number>());
+  const draftVersion = useRef(0);
+  return { ...storage, unsaved, draftEdits, draftVersion };
 }

@@ -57,7 +57,7 @@ export function observeConversations(store: Store) {
      const visible = next.active;
      if (visible) delay = Math.min(delay, Math.max(250, Math.min(store.runReadRetryAt(visible.runId), deadline) - Date.now()));
      const ended = !visible || !run.ended && !!visible.ended;
-     const refreshList = ended || waiting(run) !== waiting(visible);
+     const refreshList = ended || waiting(run) !== waiting(visible) || !!next.queue?.paused && run.error !== visible?.error;
      if (visible?.runId && !visible.ended && visible.outputSequence && visible.outputSequence !== previous?.sequence) {
       const prior = previous?.runId === visible.runId ? previous : undefined;
       const text = visible.liveReply ?? '', before = prior?.reply ?? '';
@@ -90,6 +90,19 @@ export function observeConversations(store: Store) {
   scheduleObservation(0);
  }
  const observeDetached = AsyncResource.bind(() => void observe());
+ // Drain persisted text independently of browser connections. A competing edit
+ // invalidates the version checked again after provider discovery.
+ const drain = AsyncResource.bind(async (id: string) => {
+  try {
+   await store.advanceQueue(id);
+   await publishConversation(id, true);
+   wakeObserver();
+  } catch (error) {
+   console.error(JSON.stringify({ component: 'chat', event: 'queue_dispatch_failed', id, error: String(error) }));
+  }
+ });
+ store.onQueueReady = id => { queueMicrotask(() => { if (!disconnected) void drain(id); }); };
+ for (const row of store.readyQueues()) store.onQueueReady(row.id);
  scheduleObservation(0);
  return { live, publishConversation, wakeObserver, close() { disconnected = true; clearTimeout(observationTimer); } };
 

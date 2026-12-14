@@ -7,6 +7,7 @@ import { defaultTools } from './tool-selection';
 import { Store } from './engine/channels';
 import { attachRunUserInputs, mergeTranscript } from './engine/reconciler';
 import { digest } from './engine/store';
+import { workspaceTool } from './workspace';
 import type { ChatMessage, Run, TranscriptItem } from './view-types';
 
 function deferred<T>() {
@@ -53,6 +54,125 @@ async function fixture(fn: (f: any) => Promise<void>) {
     await fn({ store, id: c.id, calls, reads, hold, proof(value: any) { recovered = value; }, commandError(value: string) { commandError = value; }, confirmStop() { stopConfirmed = true; } });
   } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
 }
+
+test('[CHAT-086] [CHAT-087] worktree intent stays bound across concurrent creation, loss of provider and deleted targets', async () => {
+  await fixture(async ({ store }: any) => {
+    const workspace = { locality: 'remote', hostName: 'Node', hostId: 'node', path: '/repo', projectId: null };
+    const { id } = store.create('p', [], undefined, false, false, undefined, workspace);
+    const base = 'a'.repeat(40);
+    const provider = { id: 'p', moduleId: 'module', hash: 'one', available: true, capabilities: { conversation: true },
+      inspections: ['environment', 'directories', 'workspace'].map(query => ({ query, version: 1, scope: 'provider' as const })) };
+    const calls: string[] = [];
+    const call = async (target: any, args: any, options: any) => {
+      if (target === 'agent.inspect') {
+        if (args.query === 'environment') return { data: workspace };
+        if (args.query === 'directories') return { data: { currentPath: args.args.path, roots: [], entries: [] } };
+        expect(args.args.path).toBe('/repo');
+        return { data: { head: base, changes: '', patch: '', truncated: false } };
+      }
+      expect(target).toEqual({ moduleId: 'module', tool: 'worktree' });
+      expect(options.expectedTarget.hash).toBe('one');
+      calls.push(options.key);
+      return { path: '/tree', base };
+    };
+    const run = (tool: 'workspace' | 'worktree', input: any) => workspaceTool(store, tool, { id, ...input }, call as any, async () => provider);
+    await expect(run('workspace', { action: 'list', relative: '../outside' })).rejects.toThrow();
+    const { binding } = await run('workspace', { action: 'review' }) as any;
+    const intent = { binding, base, confirmed: true, requestKey: 'key' };
+    await expect(run('worktree', { ...intent, confirmed: false })).rejects.toThrow();
+    provider.hash = 'two';
+    await expect(run('worktree', intent)).rejects.toThrow();
+    expect(calls).toHaveLength(0);
+    provider.hash = 'one';
+    const [a, b] = await Promise.all([run('worktree', intent), run('worktree', intent)]) as any[];
+    expect(a.id).toBe(b.id);
+    expect(new Set(calls).size).toBe(1);
+    expect(store.get(a.id)).toMatchObject({ workspace: { path: '/tree', worktree: { source: '/repo', base, conversationId: id } }, settings: { tools: [] }, autoTools: false });
+    provider.available = false;
+    expect(await run('worktree', intent)).toEqual(a);
+    await expect(run('worktree', { ...intent, base: 'b'.repeat(40) })).rejects.toThrow();
+    store.delete(a.id, true);
+    await expect(run('worktree', intent)).rejects.toThrow();
+  });
+});
+
+test('[CHAT-081] queue survives reopen, rejects stale edits and reserves a single turn without consuming a later draft', async () => {
+  await fixture(async ({ store, id, calls, reads }: any) => {
+    const first = { action: 'add', version: 0, runId: 'r1', text: 'queued one' };
+    await store.operate(id, 'q1', 'queue', first);
+    await store.operate(id, 'q1', 'queue', first);
+    const stale = await store.operate(id, 'stale', 'queue', first);
+    expect(stale.operations.at(-1).status).toBe('rejected');
+    await store.operate(id, 'q2', 'queue', { ...first, version: 1, text: 'two' });
+    await store.operate(id, 'edit', 'queue', { action: 'edit', version: 2, itemId: 'q2', text: 'updated' });
+    await store.operate(id, 'move', 'queue', { action: 'up', version: 3, itemId: 'q2' });
+    await store.operate(id, 'remove', 'queue', { action: 'remove', version: 4, itemId: 'q1' });
+    expect(store.list()[0].queue).toBeUndefined();
+    store.draft(id, { draft: 'later draft' }, store.get(id).revision);
+    await store.advanceQueue(id);
+    expect(calls.filter((c: any) => c.target === 'agent.run')).toHaveLength(1);
+    reads.push(async () => readResult('r1', true));
+    await store.reconcile(id, false);
+    const next = new Store(store.data, store.content, store.call);
+    try {
+      expect(next.readyQueues()).toEqual([{ id }]);
+      await Promise.all([next.advanceQueue(id), next.advanceQueue(id)]);
+      expect(calls.filter((c: any) => c.target === 'agent.run').map((c: any) => c.args.prompt)).toEqual(['first', 'updated']);
+      expect(next.get(id).draft).toBe('later draft');
+      expect(next.get(id).queue.items).toHaveLength(0);
+    } finally { next.close(); }
+  });
+});
+
+test('[CHAT-081] a restart between reservation and receipt reconciles the original operation once', async () => {
+  await fixture(async ({ store, id, calls, reads }: any) => {
+    await store.operate(id, 'q1', 'queue', { action: 'add', version: 0, runId: 'r1', text: 'reserved' });
+    reads.push(async () => readResult('r1', true));
+    await store.reconcile(id, false);
+    store.invoke = async () => {};
+    await store.advanceQueue(id);
+    const reserved = store.get(id).active.key;
+    expect(store.get(id).operations.at(-1).status).toBe('prepared');
+    const next = new Store(store.data, store.content, store.call);
+    try {
+      expect(next.readyQueues()).toEqual([{ id }]);
+      await Promise.all([next.advanceQueue(id), next.advanceQueue(id)]);
+      expect(next.readyQueues()).toEqual([]);
+      expect(next.get(id).active.runId).toBe('r2');
+      expect(calls.filter((call: any) => call.target === 'agent.run').map((call: any) => call.options.key)).toEqual(['send1', reserved]);
+    } finally { next.close(); }
+  });
+});
+
+test.each(['stop', 'failure', 'settings', 'pause', 'unknown', 'rejected', 'offline'])('[CHAT-081] queue preserves work after %s', async mode => {
+  await fixture(async ({ store, id, calls, reads, commandError }: any) => {
+    await store.operate(id, 'q1', 'queue', { action: 'add', version: 0, runId: 'r1', text: 'next' });
+    if (mode === 'stop') await store.operate(id, 'stop', 'stop', { runId: 'r1' });
+    if (mode === 'settings') store.draft(id, { settings: { ...store.get(id).settings, model: 'new' } }, store.get(id).revision);
+    if (mode === 'pause') await store.operate(id, 'pause', 'queue', { action: 'pause', version: 1 });
+    const end = readResult('r1', true);
+    if (mode === 'failure') end.run.status = 'failed';
+    if (mode === 'offline') {
+      reads.push(async () => { throw Object.assign(Error('offline'), { code: 'transport' }); });
+      await store.reconcile(id, false);
+      expect(store.get(id).queue.paused).toBe(true);
+    }
+    reads.push(async () => end);
+    await store.reconcile(id, false);
+    if (mode === 'unknown' || mode === 'rejected') commandError(mode === 'unknown' ? 'transport' : 'unavailable');
+    await store.advanceQueue(id);
+    await store.advanceQueue(id);
+    const row = store.get(id);
+    if (mode === 'unknown') {
+      expect(row.operations.at(-1).status).toBe('unknown');
+      expect(row.active.key).toStartWith('queued:');
+    } else {
+      expect(row.queue.paused).toBe(true);
+      expect(row.queue.items[0].text).toBe('next');
+    }
+    expect(calls.filter((c: any) => c.target === 'agent.run')).toHaveLength(['unknown', 'rejected'].includes(mode) ? 2 : 1);
+  });
+});
 
 test('[CHAT-019] a recovered admitted send preserves its historical image and a later draft', async()=>{
  const dir=mkdtempSync(join(tmpdir(),'chat-recovered-image-'));

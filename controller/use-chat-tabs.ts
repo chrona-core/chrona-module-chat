@@ -3,6 +3,7 @@ import { useLocation, useModuleHost } from '@chrona/web-ui';
 import type { Conversation, ConversationSummary, ProjectBinding } from '../view-types';
 
 type DraftOptions = {
+  emptyTools?: boolean;
   model?: Pick<Conversation['settings'], 'providerId' | 'model' | 'thinking'>;
   workspace?: { projectId?: string; binding: ProjectBinding; providerId?: string };
 };
@@ -19,12 +20,12 @@ function restore(key: string): Session {
   return { open: [], closed: [] };
 }
 
-export function useChatTabs(rows: ConversationSummary[] | undefined, onSelect: (id: string) => void) {
+export function useChatTabs(rows: ConversationSummary[] | undefined, onSelect: (id: string) => void, fixedId?: string) {
   const host = useModuleHost();
   const storageKey = `chrona.chat.tabs.${host.moduleId}`;
   const [session, setSession] = useState(() => restore(storageKey));
   const params = new URL(useLocation(), location.origin).searchParams;
-  const id = params.get('conversation') ?? '';
+  const id = fixedId ?? params.get('conversation') ?? '';
   const draft = params.get('draft');
   // Consume an explicit new-chat link once. Reloading its replacement restores that draft.
   const newChat = params.get('new') === '1' && !id && !draft;
@@ -43,6 +44,7 @@ export function useChatTabs(rows: ConversationSummary[] | undefined, onSelect: (
     });
   }, [activeKey, id, newChat]);
   useEffect(() => {
+    if (fixedId) return;
     try { sessionStorage.setItem(storageKey, JSON.stringify(session)); }
     catch (error) { console.warn('Chat tab persistence failed', error); }
   }, [session, storageKey]);
@@ -141,7 +143,7 @@ export function useChatTabs(rows: ConversationSummary[] | undefined, onSelect: (
     if (key === activeKey) navigate(remaining[Math.min(index, remaining.length - 1)]!, true);
   }
   return { open, current, selection, activate, select, retain, bind, configure, close, move, closeOthers, storageKey,
-    create: (options?: DraftOptions) => activate(fresh(options)),
+    create: (options?: DraftOptions) => { const tab = fresh(options); activate(tab); return tab.key; },
     togglePin: (tab: Tab) => update(tab.key, { pinned: !tab.pinned, preview: false }),
     lastClosed: session.closed[0],
   };

@@ -1,7 +1,10 @@
 export type ProjectBinding = { hostName: string; path: string } & (
   { locality: 'local'; hostId: 'local' } | { locality: 'remote'; hostId: string }
 );
-export type ConversationWorkspace = ProjectBinding & { projectId: string | null };
+export type ConversationWorkspace = ProjectBinding & { projectId: string | null; worktree?: { base: string; source: string; conversationId?: string } };
+export type CommandTarget = { providerId: string; hash?: string; revision?: string; contextId?: string };
+export type WorkspaceReview = { head: string; changes: string; patch: string; truncated: boolean; binding: string };
+export type WorkspaceFiles = { entries: { name: string; kind: 'file' | 'directory' }[]; truncated: boolean };
 export type Project = { id: string; name: string; binding: ProjectBinding; pinned?: boolean; archived?: boolean; allowDelegation?: boolean;
   defaults?: { providerId?: string; model?: string; thinking?: string | null; tools?: string[] }; createdAt: string; updatedAt: string };
 export type ProviderEnvironment = { locality: 'local' | 'remote'; hostId: string; hostName: string; driver: string; driverLabel: string;
@@ -81,7 +84,10 @@ export type Delivery = {
   members?: (DeliveryMember & { implementationCheck: string; health: ModuleDirectory['items'][number]['health'] | null;
     pageIdentity: string; browserAcceptance: string })[];
 };
+export type TurnQueue = { version: number; paused: boolean; binding: string; error?: string;
+  items: { id: string; text: string; runId: string }[] };
 export type Conversation = {
+  queue?: TurnQueue;
   id: string; title: string; pinned: boolean; archived: boolean; draft: string; revision: number;
   origin?: { moduleId: string; name: string };
   delegation?: { parentConversationId: string };

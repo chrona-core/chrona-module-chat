@@ -11,6 +11,7 @@ import { replyReadState } from './engine/conversation-list';
 import { receiptWithMembers, submittedReceipts } from './delivery';
 import { createMindUpdatesReader } from './mind-updates';
 import { discoverTools, defaultTools } from './tool-selection';
+import { workspaceTool } from './workspace';
 import { bindDirectory, browseDirectories, inspectEnvironment, sameHost, supports } from './projects';
 import { attachDelegations, DELEGATION_REQUEST_PREFIX, projectDelegation, type DelegationInput } from './engine/delegations';
 import type { ChatMessage, Conversation, Delivery, ModuleDirectory, Project, Run, TranscriptItem } from './view-types';
@@ -19,7 +20,7 @@ import { observeConversations } from './conversation-observer';
 type ToolArgs = { id: string; requestKey: string; requestId: string; emptyTools?: boolean; observe?: boolean; cached?: boolean; patch: string;
  key: string; kind: string; input: string; confirmed: boolean; revision: number; attachmentId: string; ref: string; pursuitId?: string; type: string; receiptId?: string; runId: string; cursor?: string;
  projectId?: string; conversationId?: string; messageId?: string; replyId: string; channelModuleId?: string; admission?: string; providerId?: string; workspace?: { path: string }; path?: string; includeHidden?: boolean;
- action?: string; values?: Record<string, unknown>; name?: string; archiveConversations?: boolean; pinned?: boolean; archived?: boolean; allowDelegation?: boolean; defaults?: Project['defaults'];
+ relative?: string; base?: string; binding?: string; action?: string; values?: Record<string, unknown>; name?: string; archiveConversations?: boolean; pinned?: boolean; archived?: boolean; allowDelegation?: boolean; defaults?: Project['defaults'];
  text: string; userReply?: boolean; quote?: string; quoteRef?: string; images?: {name: string; mime: string; base64: string}[] };
 const store=new Store(chrona.paths.data,chrona.paths.content,chrona.call);
 const transfers = createHttpTransfers();
@@ -43,7 +44,7 @@ async function deliveries(c:Conversation){
  return store.save(current);
 }
 const structuredChannelTools = new Set(['channel-open', 'channel-send', 'channel-status', 'channel-record-notice', 'channel-quote']);
-const changeTools = new Set(['create', 'execute', 'edit', 'delete', 'upload', 'detach', 'draft', 'channel-open', 'channel-send', 'channel-record-notice']);
+const changeTools = new Set(['create', 'worktree', 'execute', 'edit', 'delete', 'upload', 'detach', 'draft', 'channel-open', 'channel-send', 'channel-record-notice']);
 const { live, publishConversation, wakeObserver, close } = observeConversations(store);
 function publishLater(id: string, invalidate = false) {
  // Publish after the SDK releases the tool event context.
@@ -92,6 +93,14 @@ on('tool',async event=>{
    case 'settings':
     if (event.call?.executionRunId) throw new ModelError('forbidden', '默认提供方设置需要用户操作');
     return { result: await chatSettings(a.action, a.values) };
+   case 'workspace':
+   case 'worktree': {
+    const caller = event.caller;
+    if (event.call?.executionRunId || caller?.kind !== 'owner' && !(caller?.kind === 'module' && caller.moduleId === chrona.dependencies.web))
+      throw new ModelError('forbidden', '工作区操作需要用户确认');
+    result = await workspaceTool(store, event.id, a, chrona.call, getProvider);
+    break;
+   }
    case 'browse-directories':
     if (event.call?.executionRunId) throw new ModelError('forbidden', '目录浏览需要用户操作');
     result = await browseDirectories(chrona.call, await getProvider(a.providerId), a.path, a.includeHidden); break;
@@ -123,7 +132,7 @@ on('tool',async event=>{
    }
    case 'create': {
     if (event.call?.executionRunId) throw new ModelError('forbidden', '新建会话需要用户操作');
-    if (a.requestKey.startsWith(DELEGATION_REQUEST_PREFIX)) throw new ModelError('invalid', '新建会话不能使用委派请求标识');
+    if (a.requestKey.startsWith('worktree:') || a.requestKey.startsWith(DELEGATION_REQUEST_PREFIX)) throw new ModelError('invalid', '新建会话不能使用委派请求标识');
     result = store.created(a.requestKey, a.emptyTools === true);
     if (result) break;
     if (a.projectId && a.workspace) throw new ModelError('invalid', '请选择项目或临时目录');
@@ -274,6 +283,33 @@ on('tool',async event=>{
     if (!run || run.providerId !== a.providerId) throw new ModelError('not_found', 'Run does not belong to this conversation and Provider');
     return { result: await chrona.call('agent.inspect', { runId: a.runId, query: 'preview', version: 2, args: event.args.preview as Record<string, never> }) };
    }
+   case 'run-template':
+   case 'run-commands': {
+    if (event.call?.executionRunId) throw new ModelError('forbidden', '目录和模板仅供用户查看');
+    const current = () => {
+      const run = store.get(a.id).active;
+      return run?.runId === a.runId && !run.ended && !run.stopRequested;
+    };
+    if (!current()) throw new ModelError('conflict', '原任务已结束或已切换');
+    if (event.id === 'run-template') {
+      const { data } = await chrona.call<{ data: { text: string } }>('agent.inspect', { runId: a.runId, query: 'template', version: 1, args: { name: a.name! } });
+      if (!current() || typeof data?.text !== 'string' || data.text.length > 16000) throw new ModelError('conflict', '无法核对当前模板');
+      result = { runId: a.runId, name: a.name, text: data.text };
+      break;
+    }
+    const lookup = await chrona.call('agent.inspect', { runId: a.runId, query: 'commands', version: 1, args: {} }) as { data: { commands?: unknown[] } };
+    if (!current()) throw new ModelError('conflict', '原任务已结束或已切换');
+    const commands = new Map<string, { name: string; source: string; description?: string }>();
+    for (const value of Array.isArray(lookup.data?.commands) ? lookup.data.commands : []) {
+      const entry = value as Record<string, unknown>;
+      if (!entry || typeof entry.name !== 'string' || !/^[^\s/\\\p{Cc}\p{Cf}]{1,128}$/u.test(entry.name) ||
+          typeof entry.source !== 'string' || !['skill', 'extension', 'prompt'].includes(entry.source)) continue;
+      if (!commands.has(entry.name)) commands.set(entry.name, { name: entry.name, source: entry.source,
+        ...(typeof entry.description === 'string' && { description: entry.description.slice(0, 500) }) });
+    }
+    result = { runId: a.runId, commands: [...commands.values()] };
+    break;
+   }
    case 'transcript-page': {
     const c = store.get(a.id) as Conversation;
     if (c.active?.runId !== a.runId && !c.messages.some(message => message.run?.runId === a.runId)) {
@@ -357,7 +393,8 @@ on('tool',async event=>{
    if (event.id === 'delete' && id) live.delete(id);
    if ((result as Conversation).active?.runId || event.id === 'channel-send') wakeObserver();
    if (id) {
-    const invalidate = event.id === 'delete' || event.id === 'create' || event.id === 'edit' || event.id === 'channel-open' || event.id === 'channel-send' || event.id === 'execute';
+    const invalidate = event.id === 'worktree' || event.id === 'delete' || event.id === 'create' || event.id === 'edit' || event.id === 'channel-open' || event.id === 'channel-send' || event.id === 'execute' ||
+      (event.id === 'draft' && !!(result as Conversation).queue?.paused);
     publishLater(id, invalidate);
    }
   }
@@ -370,5 +407,5 @@ on('activated',async()=>{
  const moduleId = chrona.dependencies.web;
  if (!moduleId) throw Error('web 未安装或未绑定');
  await chrona.call({moduleId,tool:'page-set'},{id:'main',title:meta.title,layout:'workspace',...('icon' in meta?{icon:meta.icon}:{}),description:meta.descriptionEn,
-  localizations:{'zh-CN':{title:meta.titleZh,description:meta.description}},content:{tool:'attachment-content'},transfer:{tool:'file-transfer'},javascript:readFileSync(join(chrona.paths.module,'dist/ui.js'),'utf8'),css:readFileSync(join(chrona.paths.module,'dist/ui.css'),'utf8'),tools:['catalog','list','project','browse-directories','create','read','mark-read','transcript-page','delegate-stop','draft','edit','delete','upload','detach','execute','delivery','observation-scope']});
+  localizations:{'zh-CN':{title:meta.titleZh,description:meta.description}},content:{tool:'attachment-content'},transfer:{tool:'file-transfer'},javascript:readFileSync(join(chrona.paths.module,'dist/ui.js'),'utf8'),css:readFileSync(join(chrona.paths.module,'dist/ui.css'),'utf8'),tools:['catalog','list','project','browse-directories','workspace','worktree','create','read','mark-read','run-commands','run-template','transcript-page','delegate-stop','draft','edit','delete','upload','detach','execute','delivery','observation-scope']});
 });

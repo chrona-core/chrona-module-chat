@@ -25,6 +25,7 @@
     "engine/delegations.ts",
     "engine/reconciler.ts",
     "engine/store.ts",
+    "engine/turn-queue.ts",
     "file-links.bun.test.ts",
     "file-links.ts",
     "host-agent.integration.test.ts",
@@ -63,6 +64,7 @@
     "ui/dialogs/image-preview.tsx",
     "ui/dialogs/model-picker.tsx",
     "ui/dialogs/settings-sheet.tsx",
+    "ui/dialogs/workspace.tsx",
     "ui/sidebar.tsx",
     "ui/thread/message-footer.tsx",
     "ui/thread/message-list.tsx",
@@ -78,17 +80,18 @@
     "ui/thread/trace.tsx",
     "ui/workbench-controls.tsx",
     "ui/workbench.tsx",
+    "workspace.ts",
     "view-types.ts",
     "web-registration.bun.test.ts"
   ],
   "artifacts": [
     {
       "path": "dist/ui.js",
-      "sha256": "a0cc423900f32265d1464f71c8d4407edb889b71370dbcc3b1b793c0e8fd2e70"
+      "sha256": "ac0a2e2d8b92407363b2b453806c22c789e271d834034b2ec73f115f87ee1d1a"
     },
     {
       "path": "dist/ui.css",
-      "sha256": "15dd2108db0fc8655f6f69034211af53c34625c6e8ab909ab2e37638fbe95b69"
+      "sha256": "2169b78d2754b2afe81e6b1d48a8d83ea874dd3355595aedac1882625909e197"
     }
   ],
   "build": {

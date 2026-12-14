@@ -1,3 +1,4 @@
+import { changeQueue, queueBinding } from './turn-queue';
 import { unlinkSync } from 'node:fs';
 import { join, posix, win32 } from 'node:path';
 import { defaultConfirmationTimeoutSeconds, defaultTools, delegatedTools, discoverTools, targetKey, validateTools } from '../tool-selection';
@@ -329,16 +330,51 @@ export class RunReconciler extends ConversationStore {
       return this.save(c);
     }
   }
+  async advanceQueue(id: string) {
+    const c = this.get(id);
+    // A crash may leave a reserved turn without its receipt. Recover only the original key.
+    const reserved = c.active?.key;
+    if (reserved?.startsWith('queued:') && !c.active.runId && c.operations.some((op: any) => op.key === reserved && op.status === 'prepared')) {
+      await this.invoke(id, reserved);
+      return;
+    }
+    const q = c.queue;
+    if (!q?.items.length || q.paused || c.active || c.operations.some(pending)) return;
+    const head = q.items[0];
+    const key = 'queued:' + digest(stable([id, head.id, q.version]));
+    try {
+      await this.perform(id, key, 'send', { queueSource: head.runId, snapshot: { draft: head.text, revision: -1, attachmentIds: [], settings: c.settings } },
+        undefined, undefined, undefined, undefined, q.version);
+    } catch (error) {
+      const latest = this.get(id);
+      if (latest.queue?.version !== q.version || latest.active) return;
+      latest.queue.paused = true;
+      latest.queue.error = error instanceof Error ? error.message : String(error);
+      latest.queue.version++;
+      this.save(latest);
+    }
+  }
   private async perform(id: string, key: string, kind: string, input: any,
-    providers?: Awaited<ReturnType<Call>>, catalog?: any[], channelImages?: ChannelImage[], environment?: ProviderEnvironment): Promise<ReturnType<ConversationStore['get']>> {
+    providers?: Awaited<ReturnType<Call>>, catalog?: any[], channelImages?: ChannelImage[], environment?: ProviderEnvironment, queueVersion?: number): Promise<ReturnType<ConversationStore['get']>> {
     let c = this.get(id);
     if (!key || key.length > 128) throw Error('需要稳定调用 key');
     const prior = c.operations.find((o: any) => o.key === key);
     if (prior) {
+      if (queueVersion !== undefined || prior.kind === 'queue' && kind === 'queue' && stable(prior.input) === stable(input)) return c;
       if (stable(prior.input) !== stable(input) || prior.kind !== kind) throw Error('同一调用 key 的请求不能改变');
       if (pending(prior) && !(prior.kind === 'send' && key.startsWith('channel:'))) await this.invoke(id, key);
       return this.reconcile(id, false);
     }
+    if (key.startsWith('queued:') && queueVersion === undefined) throw Error('无效的队列请求');
+    if (kind === 'queue') {
+      if ((input.action === 'resume' || input.action === 'add') && c.operations.some(pending)) throw Error('已有未确认请求，请先核对原请求');
+      c.queue = changeQueue(c, key, input);
+      c.operations.push({ key, kind, input, protocol: 'sync-agent-v2', status: 'succeeded', createdAt: now() });
+      return this.save(c);
+    }
+    if (kind === 'send' && c.queue?.items.length && !c.queue.paused && queueVersion === undefined) throw Error('请先暂停或清空队列');
+    if (queueVersion !== undefined && (!c.queue?.items.length || c.queue.version !== queueVersion || c.queue.paused ||
+        c.queue.binding !== queueBinding(c) || c.archived)) throw Error('会话或配置已变化，请核对后继续队列');
     const independentControl = (kind === 'stop' || kind === 'message') && c.active?.runId;
     if (!independentControl && c.operations.some(pending)) throw Error('已有未确认请求，请先核对原请求');
     if (kind === 'send' && c.active) throw Error('已有任务或未读完记录，请先核对');
@@ -354,6 +390,7 @@ export class RunReconciler extends ConversationStore {
       if (attachments.some((a: any) => !a)) throw Error('原发送引用的图片已不在待发送列表，未启动任务');
       snapshot = { draft: s.draft, revision: s.revision, attachments };
     }
+    if (kind === 'message' && c.active?.stopRequested) throw Error('正在停止');
     if (kind === 'message') snapshot = { draft: input.text, revision: input.draftSnapshot?.revision ?? -1, attachments: [] };
     const sending = { ...c, ...snapshot, settings: { ...(input.snapshot?.settings ?? c.settings), confirmTools: c.settings.confirmTools,
       confirmationTimeoutSeconds: c.settings.confirmationTimeoutSeconds ?? defaultConfirmationTimeoutSeconds } };
@@ -371,7 +408,9 @@ export class RunReconciler extends ConversationStore {
         const provider = available.items.find((entry: any) => entry.id === providerId);
         if (c.workspace && !provider?.available) throw Error(`执行节点 ${c.workspace.hostName} 当前不可用`);
         const environment = c.workspace ? await inspectEnvironment(this.call, provider) : undefined;
-        return this.perform(id, key, kind, input, available, tools, channelImages, environment);
+        if (c.workspace?.worktree && (await browseDirectories(this.call, provider, c.workspace.path)).currentPath !== c.workspace.path)
+          throw Error('工作树路径已变化，请检查目录');
+        return this.perform(id, key, kind, input, available, tools, channelImages, environment, queueVersion);
       }
       if (catalog && autoTools) sending.settings = {...sending.settings, tools:defaultTools(catalog)};
       const p = providers.items.find((p: any) => p.id === sending.settings.providerId);
@@ -381,6 +420,16 @@ export class RunReconciler extends ConversationStore {
           throw Error(`远端提供方 ${previousId} 不可用，请在新会话选择对应主机的 Pi 提供方（${previousId}-pi）`);
         }
         throw Error('请先选择可用的对话提供方');
+      }
+      const expected = input.commandTarget;
+      if (expected && (expected.providerId !== p.id || expected.hash !== p.hash || expected.revision !== p.revision ||
+          expected.contextId !== c.context?.contextId || c.revision !== snapshot.revision || !p.inspections?.some((entry: any) =>
+            entry.query === 'commands' && entry.scope === 'run' && entry.version === 1))) throw Error('提供方或上下文已变化，请重新确认命令');
+      if (queueVersion !== undefined) {
+        if (c.context && (c.context.hash !== p.hash || c.context.revision !== p.revision || c.context.applicationHash !== this.version)) throw Error('提供方或应用版本已变化');
+        if (autoTools && stable(sending.settings.tools) !== stable(c.settings.tools)) throw Error('可用工具已变化，请核对设置');
+        c.queue.items.shift();
+        c.queue.version++;
       }
       if (c.workspace && !sameHost(c.workspace, environment)) throw Error('所选提供方不在此对话绑定的执行节点上');
       if (c.context && c.context.providerId !== p.id) {
@@ -404,6 +453,7 @@ export class RunReconciler extends ConversationStore {
       c.active = { key, status: '正在提交', liveTranscript: p.capabilities.liveTranscript === true, remote: p.capabilities.remote === true, incrementalOutput: p.capabilities.incrementalOutput === true, providerId: p.id, hash: p.hash, revision: p.revision, settings: structuredClone(sending.settings), cursor: '', seen: [], events: [], interactions: [], transcript: [], baseline: c.context?.transcript ?? [] };
     } else if (kind === 'stop') {
       target = 'agent.stop'; args = { runId: c.active.runId };
+      if (c.queue?.items.length) { c.queue.paused = true; c.queue.version++; }
       c.active.stopRequested = true; c.active.status = '正在确认停止';
     } else if (kind === 'message') {
       if (!input.text?.trim()) throw Error('补充指令不能为空');
@@ -415,6 +465,7 @@ export class RunReconciler extends ConversationStore {
       target = 'agent.write'; args = { runId: c.active.runId, input: { kind: 'answer', questionId: input.questionId, answer: input.answer } };
     } else throw Error('未知操作');
     const createdAt = now();
+    if (kind === 'revoke-tool-allowances' && c.queue?.items.length) { c.queue.paused = true; c.queue.version++; }
     const sourceAdmission = this.observations.admission(id);
     if (kind === 'send') {
       args.turnSource = { conversationId: id, messageId: key, ...(sourceAdmission ? { admission: sourceAdmission } : {}),
@@ -476,8 +527,19 @@ export class RunReconciler extends ConversationStore {
       op.error = error.message; op.errorCode = error.code;
       const refusal = refusalCodes.has(error.code) && !op.effectUnknown;
       op.status = refusal ? 'rejected' : 'unknown';
-      if (!refusal) op.effectUnknown = true;
-      if (refusal && op.kind === 'send' && c.active?.key === key) c.active = null;
+      if (!refusal) {
+        op.effectUnknown = true;
+        if (c.queue?.items.length && !c.queue.paused) { c.queue.paused = true; c.queue.version++; }
+      }
+      if (refusal && op.kind === 'send' && c.active?.key === key) {
+        if (key.startsWith('queued:') && c.queue) {
+          c.queue.items.unshift({ id: key, runId: op.input.queueSource, text: op.snapshot.draft });
+          c.queue.paused = true;
+          c.queue.error = error.message;
+          c.queue.version++;
+        }
+        c.active = null;
+      }
     }
     this.save(c);
   }
@@ -543,6 +605,7 @@ export class RunReconciler extends ConversationStore {
         }
         c.messages.push({id:proof.runId,role:'assistant',text:'',at:now(),run:{...c.active,runId:proof.runId,accessBlocked:false,observedStatus:'stopped',stopConfirmed:true,status:'已停止'}});
       }
+      if (c.queue?.items.length) { c.queue.paused = true; c.queue.version++; }
       c.active = null; c.context = null;
     } else if (proof.state === 'current' && proof.runId && proof.contextId && (op.key.startsWith('channel:') || op.args?.parentRunId) && op.applicationHash === this.version) {
       op.output = { runId: proof.runId, contextId: proof.contextId, status: '已受理' };
@@ -659,6 +722,10 @@ export class RunReconciler extends ConversationStore {
         }
         c.context.transcript = a.rawTail ?? [];
         c.messages.push({ id: a.runId, role: 'assistant', text: '', at: now(), run: structuredClone(a) });
+        if (c.queue?.items.length && (a.observedStatus !== 'finished' || a.executionError || a.error || a.stopRequested || a.stopConfirmed)) {
+          c.queue.paused = true;
+          c.queue.version++;
+        }
         c.active = null;
         this.outputByConversation.delete(id);
       } else if (a.ended && !a.stopRequested) a.status = a.drained ? '执行已结束，正在读取回复' : '正在读取剩余记录';
@@ -674,6 +741,7 @@ export class RunReconciler extends ConversationStore {
         this.runReadRetry.set(runId, Date.now() + missingRunRetryMs);
       }
       a.error = e.message;
+      if (c.queue?.items.length && !c.queue.paused) { c.queue.paused = true; c.queue.version++; }
       a.status = a.stopRequested ? (a.stopConfirmed ? '已停止' : '停止未确认') : '状态暂不可核对';
     } finally {
       if (this.reads.get(id) === read) this.reads.delete(id);

@@ -4,6 +4,13 @@ Chat is Chrona's standalone conversation workbench with a Chinese interface. It 
 
 Chat requires a configured, available conversation Provider and an installed, bound Web app. See `module.json` for entry points, permissions, and tools. On activation, Chat registers the `chat:Workbench` component and the `main` workspace page.
 
+## Working with projects
+
+- Choose a working directory in a draft. On a Provider that advertises workspace inspection, type `@` and choose **Reference workspace file** to browse the selected folder. Selecting a file inserts its quoted relative path. The model receives it only when you send.
+- Open **Conversation actions → Review workspace changes** at a Git repository root. The comparison uses HEAD for an ordinary directory and the original commit for an isolated conversation. Untracked files appear in status only. The view is bounded and may include changes from other tasks.
+- To start separately, choose **Create isolated worktree**, verify HEAD and confirm. The Provider creates a detached sibling worktree if directory policy permits it. Open the new conversation and choose app tools as needed. It starts with Chrona app tools disabled. Provider tools remain available according to provider settings. Uncommitted edits stay in the original folder. Closing or deleting a conversation leaves its worktree on disk.
+- While Pi is running, use **Preview template** on a supported prompt to inspect the current Markdown body. Inserting it keeps placeholders editable. Sending a slash command after the turn ends lets Pi interpret the invocation, including arguments, under the next turn's settings. Extension commands may finish without a model reply.
+
 ## Using Chat
 
 - Create or switch conversations on the Chat page. You can search, rename, pin, archive, and delete conversations after confirmation.

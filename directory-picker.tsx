@@ -6,8 +6,8 @@ import { sameHost, supports } from './projects';
 import type { Api } from './panels';
 import type { Catalog, DirectoryListing, Project, ProjectBinding } from './view-types';
 
-export function DirectoryPicker({ api, catalog, projectOnly, choose }: {
-  api: Api; catalog: Catalog; projectOnly?: boolean;
+export function DirectoryPicker({ api, catalog, projectOnly, temporaryOnly, choose }: {
+  api: Api; catalog: Catalog; projectOnly?: boolean; temporaryOnly?: boolean;
   choose(providerId: string, binding: ProjectBinding, save: boolean, name: string): Promise<void>;
 }) {
   const t = useTranslation();
@@ -111,7 +111,7 @@ export function DirectoryPicker({ api, catalog, projectOnly, choose }: {
       {current && <code className="ui-picker-target" title={current}>{current}</code>}
       {error && entries.length > 0 && <p role="alert">{error}</p>}
       {canBrowse && <div className="ui-picker-check"><Checkbox.Root id={`${checkboxId}-hidden`} checked={hidden} disabled={blocked} onCheckedChange={next => { setLoading(true); setHidden(next); }}><Checkbox.Indicator><Check size={14} /></Checkbox.Indicator></Checkbox.Root><label htmlFor={`${checkboxId}-hidden`}>{t('显示隐藏目录')}</label></div>}
-      {!projectOnly && <div className="ui-picker-check"><Checkbox.Root id={`${checkboxId}-save`} checked={save} disabled={saving} onCheckedChange={setSave}><Checkbox.Indicator><Check size={14} /></Checkbox.Indicator></Checkbox.Root><label htmlFor={`${checkboxId}-save`}>{t('同时保存为项目')}</label></div>}
+      {!projectOnly && !temporaryOnly && <div className="ui-picker-check"><Checkbox.Root id={`${checkboxId}-save`} checked={save} disabled={saving} onCheckedChange={setSave}><Checkbox.Indicator><Check size={14} /></Checkbox.Indicator></Checkbox.Root><label htmlFor={`${checkboxId}-save`}>{t('同时保存为项目')}</label></div>}
       {save && <Input label={t('项目名称')} value={name} placeholder={breadcrumbs.at(-1)?.label} maxLength={120} onChange={event => setName(event.target.value)} />}
       <Button variant="primary" disabled={!listing || blocked} loading={saving} onClick={() => {
         if (!listing || !node) return;

@@ -74,7 +74,19 @@
 .chat-check [role="checkbox"] { display: grid; place-items: center; flex: none; width: 18px; height: 18px; border: 1px solid var(--border-strong); border-radius: 4px; cursor: pointer; }
 .chat-check [data-checked] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
 
-.chat-layout { height: 100%; min-height: 0; overflow: hidden; }
+.chat-review { min-inline-size: 0; overflow-wrap: anywhere; }
+.chat-review .ui-code pre { max-block-size: 40dvh; overflow: auto; }
+.chat-shared-folder { padding-inline: 12px; font-size: 12px; overflow-wrap: anywhere; max-block-size: 4em; overflow: auto; }
+.chat-single, .chat-panes { height: 100%; min-width: 0; min-height: 0; }
+.chat-panes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.chat-panes > .chat-single { border-inline-start: 1px solid var(--border-subtle); }
+.chat-panes .chat-header { padding-inline: 8px; }
+.chat-panes .chat-header .chat-workspace { display: none; }
+.chat-panes .chat-layout .chat-composer .composer-actions { flex-wrap: wrap; }
+.chat-mobile-tabs .chat-tab-strip { flex-direction: column; align-items: stretch; overflow: auto; max-block-size: 70dvh; }
+.chat-mobile-tabs .chat-tab { max-inline-size: none; }
+.chat-mobile-tabs button { min-block-size: 44px; min-inline-size: 44px; }
+.chat-layout { min-width: 0; height: 100%; min-height: 0; overflow: hidden; }
 .chat-tabs, .chat-tab-strip, .chat-tab { display: flex; align-items: center; min-inline-size: 0; }
 .chat-tabs { flex: none; padding: 1px 10px; gap: 4px; border-bottom: 1px solid var(--border-subtle); }
 .chat-tab-strip { overflow-x: auto; scrollbar-width: thin; gap: 3px; }
@@ -204,9 +216,14 @@
 .chat-expanded-editor { max-block-size: 55dvh; resize: vertical; }
 .chat-history-row { justify-content: start; block-size: auto; white-space: normal; text-align: start; flex-wrap: wrap; }
 .chat-command-list { display: grid; grid-template-columns: minmax(0, 1fr); max-block-size: 27dvh; overflow-y: auto; padding: 4px 12px; }
+.chat-command-row { display: flex; align-items: center; gap: 4px; }
+.chat-command-row button:first-child { flex: 1; }
 .chat-command-list button { justify-content: flex-start; flex-wrap: wrap; gap: 2px 8px; min-inline-size: 0; block-size: auto; white-space: normal; text-align: start; }
 .chat-command-list button[data-highlighted] { background: var(--accent-soft); }
 .chat-command-list code { max-inline-size: 100%; overflow-wrap: anywhere; white-space: normal; min-inline-size: 10ch; text-align: start; }
+.chat-queue, .chat-queue-add { padding: 4px 12px; font-size: 13px; overflow-wrap: anywhere; }
+.chat-queue-add { text-align: end; }
+.chat-queue-text { flex: 1 1 80px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .chat-pending-inputs:empty { display: none; }
 .chat-pending-inputs { max-block-size: 20dvh; overflow: auto; }
 .chat-reasoning { padding: 0 10px 8px; }

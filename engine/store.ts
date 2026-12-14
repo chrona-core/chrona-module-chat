@@ -32,6 +32,7 @@ export class ConversationStore {
   version = '';
   moduleId = '';
   observations: Observations;
+  onQueueReady?: (id: string) => void;
   onCompletedReply?: (id: string) => void;
   onDelegationChanged?: (parentId: string) => void;
   constructor(public data: string, public content: string, public call: Call) {
@@ -42,6 +43,7 @@ export class ConversationStore {
     this.db.run(`CREATE INDEX IF NOT EXISTS conversations_active_runs ON conversations(id) WHERE ${activeRunFilter}`);
     this.db.run(`CREATE INDEX IF NOT EXISTS conversations_delegation_parent ON conversations(json_extract(value,'$.delegation.parentConversationId'))
       WHERE json_extract(value,'$.delegation.parentConversationId') IS NOT NULL`);
+    this.db.run('CREATE TABLE IF NOT EXISTS worktree_requests (request_key TEXT PRIMARY KEY, intent TEXT NOT NULL)');
     this.db.run('CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, value TEXT NOT NULL)');
     this.db.run('CREATE TABLE IF NOT EXISTS create_requests (request_key TEXT PRIMARY KEY, empty_tools INTEGER NOT NULL, conversation_id TEXT NOT NULL)');
     this.observations = new Observations(this.db, () => ({ moduleId: this.moduleId, hash: this.version }));
@@ -65,6 +67,7 @@ export class ConversationStore {
       }
       return c.messages.slice(before?.messages.length ?? 0).some(hasCompletedReply);
     }).immediate();
+    if (c.queue?.items.length && !c.queue.paused && !c.active && !c.operations.some(pending)) this.onQueueReady?.(c.id);
     if (appendedReply) this.onCompletedReply?.(c.id);
     if (parentToRefresh) this.onDelegationChanged?.(parentToRefresh);
     return c;
@@ -126,7 +129,7 @@ export class ConversationStore {
     for (const row of this.db.query<{ value: string }, []>("SELECT value FROM conversations WHERE json_type(value,'$.delegation') IS NULL").iterate()) {
       const conversation = JSON.parse(row.value) as Conversation & { readReplyId?: string | null };
       const { messages, operations, active, deliveries: _deliveries, context: _context, attachments: _attachments,
-        draft: _draft, settings: _settings, readReplyId: _readReplyId, ...c } = conversation;
+        queue: _queue, draft: _draft, settings: _settings, readReplyId: _readReplyId, ...c } = conversation;
       const lastRun = messages.at(-1)?.run;
       const providerTasks = [...latestSubagents([...messages.map(message => message.run), active]).values()].filter(item => item.execution === 'provider');
       const waiting = parentsWaiting.has(c.id) || active?.interactions?.some(item => item.status === 'pending') === true || providerTasks.some(item => item.status === 'waiting');
@@ -135,7 +138,9 @@ export class ConversationStore {
       const failed = !!(active?.executionError || active?.error || (!active && (lastRun?.executionError || lastRun?.error)));
       const runState = waiting ? 'waiting' as const : running ? 'running' as const : failed ? 'error' as const : undefined;
       const { latestCompletedReply, unread } = replyReadState(conversation);
-      const summary = { ...c, title: conversationTitle({ ...c, messages }), messageCount: messages.length,
+      const queuePaused = !!(_queue?.paused && _queue.items.length);
+      const needsCheck = operations?.some(op => ['unknown', 'unconfirmed', 'version-blocked'].includes(op.status));
+      const summary = { ...c, ...(queuePaused && { queuePaused }), ...(needsCheck && { needsCheck }), title: conversationTitle({ ...c, messages }), messageCount: messages.length,
         ...(runState ? { runState } : {}), ...(unread ? { unread } : {}) };
       yield { summary, conversation, completedAt: latestCompletedReply?.at ?? null };
     }
@@ -195,6 +200,13 @@ export class ConversationStore {
       this.db.run('DELETE FROM projects WHERE id=?', [id]);
       return { id };
     }).immediate();
+  }
+  readyQueues() {
+    return this.db.query<{ id: string }, []>(`SELECT id FROM conversations WHERE json_array_length(value,'$.queue.items') > 0
+      AND NOT json_extract(value,'$.queue.paused') AND json_extract(value,'$.active') IS NULL
+      OR (json_extract(value,'$.active.key') GLOB 'queued:*' AND json_extract(value,'$.active.runId') IS NULL
+          AND EXISTS (SELECT 1 FROM json_each(conversations.value,'$.operations') op
+            WHERE json_extract(op.value,'$.key')=json_extract(conversations.value,'$.active.key') AND json_extract(op.value,'$.status')='prepared'))`).all();
   }
   activeRuns() {
     return this.db.query<{ id: string; active: string; delegation: string | null }, []>(`SELECT id, json_extract(value,'$.active') AS active,
@@ -257,6 +269,10 @@ export class ConversationStore {
       if (s.confirmTools !== undefined && (!s.confirmTools || typeof s.confirmTools !== 'object' || Array.isArray(s.confirmTools) ||
         Object.values(s.confirmTools).some(fields => fields !== false && (!Array.isArray(fields) || fields.length > 16 || fields.some(field => typeof field !== 'string' || !field.length || field.length > 100))))) throw Error('无效的工具确认设置');
       if (patch.autoTools === false || stable(c.settings.tools) !== stable(s.tools)) c.autoTools = false;
+      if (c.queue?.items.length && (stable(c.settings) !== stable(s) || patch.autoTools === false)) {
+        c.queue.paused = true;
+        c.queue.version++;
+      }
       c.settings = s;
     }
     c.revision++;
@@ -322,6 +338,7 @@ export class ConversationStore {
   newContext(id: string, confirmed: boolean) {
     const c = this.get(id);
     if (!confirmed || c.active || c.operations.some(pending)) throw Error('仍有未确认执行，不能切换上下文');
+    if (c.queue?.items.length) { c.queue.paused = true; c.queue.version++; }
     c.context = null; c.contextNotice = '已显式开始新执行上下文，保留 Chat 消息；旧 Provider 上下文不会续接。';
     return this.save(c);
   }

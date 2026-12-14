@@ -100,6 +100,15 @@
 | CHAT-076 | 桌面宽度至少 1024px | 新建、切换、固定、排序、关闭和恢复对话标签 | 当前浏览器会话独立保存临时草稿、配置和阅读位置。切换只挂载一个编辑器。关闭不停止执行或删除对话 | 迟到的创建响应只关联原标签，已关闭标签不抢焦点。窄屏使用原会话抽屉 | Browser `integration/chat-interactions.browser-test.ts`、`chat-viewport.browser-test.ts` | `tested` |
 | CHAT-077 | 已登记应用操作 | 在输入框或会话菜单打开弹窗 | 展示来源，用户确认后插入纯文本 | 目标会话不符、应用版本失效或草稿变化时不自动写入，取消不发送 | Browser `integration/chat-interactions.browser-test.ts` | `tested` |
 | CHAT-078 | 会话有资源记录或文件链接 | 输入美元符号或词首 @，选择建议 | 只插入上报技能的调用文本或近期文件路径 | 不发起执行，不跨上下文借用记录，不读取文件正文 | Browser `integration/chat-interactions.browser-test.ts`（模拟资源事件） | `tested` |
+| CHAT-080 | 活动 Run 支持 commands v1 | 输入 / 或 $，选择提供方命令、模板名或技能 | 目录绑定活动 Run，选择只写草稿，运行中可撤销下轮模型与思考设置 | 任务切换后不沿用旧目录，不自动发送或追加 | Browser `integration/chat-interactions.browser-test.ts` | `tested` |
+| CHAT-081 | 普通 Web 对话正在运行 | 排队、编辑、上移、移除、暂停或继续纯文本 | 服务端持久保存，正常完成后按版本领取，原键核对，保留新草稿 | 旧版本拒绝，停止、失败、断线、设置变化或结果不明时暂停后续项 | Unit reconcile.bun.test.ts，Browser integration/chat-recovery.browser-test.ts | tested |
+| CHAT-083 | 手机视口已有多个标签 | 点顶部数量切换、关闭和恢复 | 保留各标签的草稿和任务 | 仅切换不产生执行 | Browser integration/chat-interactions.browser-test.ts | tested |
+| CHAT-084 | 桌面已打开多个会话 | 在右侧打开已有会话，左侧发送或停止 | 右侧仍可回答原问题，停止核对绑定左侧原请求 | 缩窄时退出分屏，不停止任务 | Browser integration/chat-interactions.browser-test.ts | tested |
+| CHAT-085 | 同节点目录并行或已有归档回复 | 检查目录风险、审查最近一轮并选择转交目标 | 创建可编辑的独立草稿，明确发送后才启动，初始关闭应用工具 | 不传递权限和附件，文件引用不证明变更归属 | Browser integration/chat-interactions.browser-test.ts | tested |
+| CHAT-086 | 已选支持 workspace 的目录 | 浏览并引用文件、读取或刷新差异 | 仅插入相对路径，按节点和 Git 基线读取有限差异 | 不传文件内容，不把目录变更当成单次运行成果 | Browser integration/chat-interactions.browser-test.ts | tested |
+| CHAT-087 | 选择仓库根目录 | 核对 HEAD 并确认新工作树 | 新目录与原项目同级，新会话记录来源和基线，应用工具默认关闭 | 原请求恢复不重复创建，拒绝旧绑定、未确认和已删除目标 | Unit reconcile.bun.test.ts，Browser integration/chat-interactions.browser-test.ts | tested |
+| CHAT-088 | 活动 Pi 支持模板预览 | 按名预览、选择插入，或结束后确认命令 | 正文保留参数，可再编辑。原生命令核对目标后走发送路径 | 切换后撤下旧预览，取消不发，不作为运行中补充 | Browser integration/chat-interactions.browser-test.ts | tested |
+| CHAT-082 | 会话待答、队列暂停或回执待核对 | 从今天进入会话 | 摘要提供状态，不含排队正文，进入后读取现有请求 | 其他窗口处理后撤下入口 | Browser integration/chat-interactions.browser-test.ts | tested |
 | CHAT-079 | 已有对话内容 | 引用选区、展开编辑、搜索并定位消息、查看执行轮次 | 使用同一草稿，按实际记录显示时间、状态与工具数 | 不自动提交，不用工具输出代替回复正文 | Browser `integration/chat-interactions.browser-test.ts` | `tested` |
 
 ## 3. 模块级不变量与状态转换
@@ -154,6 +163,9 @@
 | :--- | :--- | :--- |
 | 2026-12-05 | CHAT-001～CHAT-056 | 初版建立，按 HEAD 和已有工作树静态映射；待执行测试及独立浏览器验收 |
 | 2026-12-06 | CHAT-057、CHAT-058 | 增加历史检索、过滤和游标分页，保存按归档回复推进的已读进度。Bun 套件和指定 Chromium 的浏览器检查通过。 |
+| 2026-12-14 | CHAT-086～088 | 工作区文件、差异、独立工作树，模板预览与命令确认。 |
+| 2026-12-14 | CHAT-083～085 | 手机标签、桌面分屏、目录提示和转交草稿。 |
+| 2026-12-14 | CHAT-080～082 | 活动执行命令目录、下一轮队列和今天待处理入口。 |
 | 2026-12-14 | CHAT-077～079 | 应用命令和会话操作、草稿确认回填、技能与近期链接建议、消息搜索和阅读编辑。 |
 | 2026-12-14 | CHAT-076 | 桌面会话标签、独立临时草稿与创建回执。浏览器覆盖倒序创建、关闭后迟到响应、重载光标、固定和拖动排序。 |
 | 2026-12-14 | CHAT-016、CHAT-023、CHAT-026、CHAT-074、CHAT-075 | 侧栏检索与筛选，运行中补充和附件受阻提示，停止确认期间保留草稿并禁止补充，内置命令与键盘操作。隔离浏览器验证通过。 |

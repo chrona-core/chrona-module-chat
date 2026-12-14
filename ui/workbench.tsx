@@ -7,6 +7,7 @@ import {
 } from '@chrona/web-ui';
 import { ChatLocale, useTranslation } from '../locale';
 import { Delivery, Scope, TranscriptHistory } from '../panels';
+import { WorkspaceBrowser, WorkspaceReviewPanel } from './dialogs/workspace';
 import { ModelPicker } from './dialogs/model-picker';
 import { ChatImagePreview } from './dialogs/image-preview';
 import { ConversationSettingsForm } from './dialogs/settings-sheet';
@@ -21,8 +22,12 @@ import { ProviderHud } from './composer/provider-hud';
 import { ChatComposer } from './composer/composer-box';
 import { menu, WorkspacePath, workspaceLabel, type Panel } from './workbench-controls';
 import { DirectoryPicker, ProjectSettings } from '../directory-picker';
-import type { Attachment, Conversation, SubagentProjection } from '../view-types';
+import type { Attachment, Conversation, ProjectBinding, SubagentProjection } from '../view-types';
 
+import { parseChatFileLink } from '../file-links';
+import { sameWorkspace, supports } from '../projects';
+import { useDraftStorage } from '../controller/use-draft-storage';
+import type { ChatTabs } from '../controller/use-chat-tabs';
 import { useChatSession } from '../controller/use-chat-session';
 
 const sidebarPrefKey = 'chrona.chat.sidebarCollapsed';
@@ -45,7 +50,10 @@ function DraftEditor({ read, subscribe, edit, close }: {
   </div>;
 }
 
-function Workbench() {
+function Workbench({ drafts, side }: { drafts: ReturnType<typeof useDraftStorage>; side?: { id: string; tabs: ChatTabs; close(): void } }) {
+  const [right, setRight] = useState<string>();
+  const [switching, setSwitching] = useState(false);
+  const [handoff, setHandoff] = useState<{ id: string; run: string; text: string; picking?: boolean; binding?: ProjectBinding; target?: Pick<Conversation['settings'], 'model' | 'providerId' | 'thinking'> }>();
   const t = useTranslation();
   const [sidebar, setSidebar] = useState(false);
   const [desktopSidebarOpen, setDesktopSidebarOpen] = useState(() => localStorage.getItem(sidebarPrefKey) !== 'true');
@@ -71,13 +79,17 @@ function Workbench() {
 
   const { id, tabs, draftId, draftEdits, uploading, readDraft, list, read, catalog, projectList, conversation, active, getDraft, subscribeDraft, workspace, projects, eligible, providerId, model,
     providerConfig, remoteOffline, modelLabel, effort, thinking, chooseThinking, telemetry, api, action, pending, error, setError,
-    unresolvedCreation, unknown, stopUnknown, stopping, startingSend, sendBlocked, requiresText, send, select, edit, editDraft, deleteConversation, resetContext,
+    unresolvedCreation, changeQueue, unknown, stopUnknown, stopping, startingSend, sendBlocked, requiresText, send, select: selectHere, edit, editDraft, deleteConversation, resetContext,
     saveSettings, chosenModel, control, checkReceipt, checkCreation, upload, detach, changeProject, selectProject,
-    setNewWorkspace, setNewModel, contentUrl, openFileLink, editProjectArchive, rows, localPreviews, markRead } = useChatSession({
+    setNewWorkspace, setNewModel, contentUrl, openFileLink, editProjectArchive, rows, localPreviews, markRead } = useChatSession({ drafts, fixedId: side?.id,
     onSelect(target) { if (!target) setArchived(false); setSidebar(false); setPanel(undefined); setSubagentSelection(undefined); },
     closePanel() { setPanel(undefined); },
     chooseModel() { setPanel({ kind: 'model' }); },
   });
+  const select = side?.tabs.select ?? selectHere;
+  const secondary = desktop && right !== id && tabs.open.some(tab => tab.id === right) ? right : undefined;
+  useEffect(() => { if (!secondary && right) setRight(undefined); }, [secondary, right]);
+  useEffect(() => { setHandoff(undefined); }, [id]);
   const positionKey = tabs.storageKey + '.position.' + draftId;
   useLayoutEffect(() => {
     const input = composerInput.current;
@@ -98,10 +110,10 @@ function Workbench() {
     return () => { window.removeEventListener('pagehide', save); save(); };
   }, [positionKey]);
   useEffect(() => {
-    if (panel || sidebar || window.matchMedia('(pointer: coarse)').matches) return;
+    if (side || switching || handoff || panel || sidebar || window.matchMedia('(pointer: coarse)').matches) return;
     const frame = requestAnimationFrame(() => composerInput.current?.focus({ preventScroll: true }));
     return () => cancelAnimationFrame(frame);
-  }, [draftId, panel, sidebar]);
+  }, [draftId, panel, sidebar, switching, handoff]);
   const tasks = useMemo(() => conversationTasks(conversation), [conversation]);
   const activeTasks = orderTasks(tasks.filter(isActiveTask));
   const waitingCount = activeTasks.filter(item => item.status === 'waiting').length;
@@ -225,19 +237,40 @@ function Workbench() {
     editDraft(draftId, text);
   }
   const editorAction: [string, () => void] = [t('展开编辑'), () => setPanel({ kind: 'editor' })];
+  const latest = conversation?.messages.findLast(message => message.role === 'assistant' && message.run?.runId);
+  const reviewFiles = useMemo(() => {
+    if (!handoff || latest?.run?.runId !== handoff.run) return [];
+    const files = new Map<string, string>();
+    const root = workspace?.path ?? providerConfig?.environment?.defaultCwd;
+    for (const match of runPlainText(latest.run, latest.text).matchAll(/\]\(([^()\n]{1,4096})\)/g)) {
+      const file = parseChatFileLink(match[1], root);
+      if (file) files.set(file.path, match[1]);
+      if (files.size >= 25) break;
+    }
+    return [...files];
+  }, [handoff?.run, latest, workspace, providerConfig]);
+  const workspaceProvider = eligible.find(item => item.id === providerId);
+  const canInspect = workspace && workspaceProvider && !conversation?.origin && !conversation?.delegation && supports(workspaceProvider, 'workspace');
+  const inspectSource = canInspect && workspace ? { id: draftId, providerId, workspace: conversation?.workspace ?? { ...workspace, projectId: null } } : undefined;
+  const inspectionActions: [string, () => void][] = inspectSource ? [
+    [t('引用工作区文件'), () => setPanel({ kind: 'files' })],
+    [t('审查工作区变更'), () => setPanel({ kind: 'review' })],
+  ] : [];
   const conversationActions = menu(t('对话操作'), conversation ? [
     editorAction, [t('搜索消息'), () => setPanel({ kind: 'find' })],
+    [t('审查并转交'), () => { if (latest?.run?.runId) setHandoff({ id, run: latest.run.runId, text: runPlainText(latest.run, latest.text) }); }, !latest || !!active],
+    ...inspectionActions,
     ...extraActions(id),
     [t('对话设置'), () => setPanel({ kind: 'settings' })], [t('执行记录'), () => setPanel({ kind: 'history' })], [t('学习范围'), () => setPanel({ kind: 'scope' })],
     [t('交付回执'), () => { setDelivery(undefined); setPanel({ kind: 'delivery' }); }], [t('清空上下文'), () => setPanel({ kind: 'context' }), !!active],
     ...(conversation.workspace && !conversation.workspace.projectId ? [[t('存为项目'), () => setPanel({ kind: 'project-save' })] as [string, () => void]] : []),
-  ] : [editorAction, [t('选择工作目录'), () => setPanel({ kind: 'directories' }), !!id || !!unresolvedCreation || startingSend || uploading]], <Settings aria-hidden="true" />);
+  ] : [editorAction, ...inspectionActions, [t('选择工作目录'), () => setPanel({ kind: 'directories' }), !!id || !!unresolvedCreation || startingSend || uploading]], <Settings aria-hidden="true" />);
   const recorded = conversation?.messages ?? [];
   const recordedIds = new Set(recorded.map(message => message.id));
   const messages = [...recorded, ...localPreviews.filter(preview => !recordedIds.has(preview.id))];
   const pendingInputs = active ? runUserMessages(active, messages).unconfirmed : [];
-  const composer = <ChatComposer provider={eligible.find(item => item.id === providerId)} appActions={actions} openAction={item => launch(item, draftId, true)} key={draftId} uploading={uploading} openCommand={name => {
-    if (name === 'new') select();
+  const composer = <ChatComposer browseFiles={inspectSource ? () => setPanel({ kind: 'files' }) : undefined} changeQueue={changeQueue} provider={eligible.find(item => item.id === providerId)} appActions={actions} openAction={item => launch(item, draftId, true)} key={draftId} uploading={uploading} openCommand={name => {
+    if (name === 'new') (side?.tabs ?? tabs).select();
     else setPanel({ kind: name === 'tools' ? 'settings' : name, target: name === 'tools' ? 'tools' : undefined });
   }} pendingInputs={pendingInputs.map(input => <div key={input.id} className="chat-receipt" role="status">
     <strong>{t(active?.ended ? '未确认插入' : '待插入')}</strong> <span className="chat-user-text">{input.text}</span>{receiptText(input.id)}
@@ -246,12 +279,26 @@ function Workbench() {
     composerInput={composerInput} getDraft={getDraft} subscribeDraft={subscribeDraft} editDraft={changeDraft} pending={pending} startingSend={startingSend}
     sendBlocked={sendBlocked} requiresText={requiresText} stopUnknown={stopUnknown} stopping={stopping} send={send}
     stop={() => control('stop', { runId: active?.runId }, `stop:${id}`)} chooseModel={() => setPanel({ kind: 'model' })}
+    restoreModel={() => { if (active?.settings && active.providerId) chosenModel({ providerId: active.providerId, model: active.settings.model ?? '', thinking: active.settings.thinking ?? '' }); }}
     model={model} modelLabel={modelLabel} thinking={thinking} effort={effort} chooseThinking={chooseThinking} conversationActions={conversationActions}
     upload={upload} detach={detach}
     showImage={file => setImage({ file, id })} contentUrl={contentUrl} />;
   const hasThread = localPreviews.length > 0 || !!(conversation?.messages.length || active || conversation?.mindUpdates?.length);
-  const panels: Record<Panel, Parameters<typeof t>[0]> = { find: '搜索消息', editor: '展开编辑', model: '选择模型', settings: '对话设置', scope: '学习范围', delivery: '交付回执', history: '执行记录', rename: '重命名', delete: '删除对话？', context: '清空上下文', directories: '选择工作目录', 'project-create': '新建项目', 'project-edit': '项目设置', 'project-remove': '删除项目', 'project-save': '存为项目' };
+  const panels: Record<Panel, Parameters<typeof t>[0]> = { files: '引用工作区文件', review: '审查工作区变更', find: '搜索消息', editor: '展开编辑', model: '选择模型', settings: '对话设置', scope: '学习范围', delivery: '交付回执', history: '执行记录', rename: '重命名', delete: '删除对话？', context: '清空上下文', directories: '选择工作目录', 'project-create': '新建项目', 'project-edit': '项目设置', 'project-remove': '删除项目', 'project-save': '存为项目' };
   let dialog: ReactNode;
+  if (inspectSource && panel?.kind === 'files') dialog = <WorkspaceBrowser key={draftId} {...inspectSource} insert={path => {
+    const text = getDraft();
+    const start = composerInput.current?.selectionStart ?? text.length;
+    const end = composerInput.current?.selectionEnd ?? start;
+    const prefix = text.slice(0, start).replace(/(^|\s)@[^\s@]*$/, '$1');
+    const next = prefix + (prefix && !/\s$/.test(prefix) ? ' ' : '') + JSON.stringify(path) + ' ';
+    changeDraft(next + text.slice(end));
+    closePanel();
+    requestAnimationFrame(() => { if (tabs.selection.current === draftId) composerInput.current?.setSelectionRange(next.length, next.length); });
+  }} />;
+  if (inspectSource && panel?.kind === 'review') dialog = <WorkspaceReviewPanel key={draftId} {...inspectSource} open={target => {
+    closePanel(); select(target);
+  }} />;
   if (panel?.kind === 'editor') dialog = <DraftEditor read={getDraft} subscribe={subscribeDraft} edit={changeDraft} close={closePanel} />;
   if (panel?.kind === 'find') {
     const items = recorded.flatMap(message => {
@@ -334,12 +381,20 @@ function Workbench() {
   </form>;
   const confirm = panel?.kind === 'delete' || panel?.kind === 'context';
   const displayNew = !hasThread && !read.isError && (!id || !!conversation);
-  return <div ref={surface} className="chat-layout">
-    <SplitWorkspace toolbar="hidden" sidebar={sidebarContent} sidebarLabel={t('所有对话')} mainLabel={t('对话')} sidebarOpen={desktopSidebarOpen} onSidebarOpenChange={toggleDesktopSidebar} mobileSidebarOpen={false}>
+  const other = workspace && rows.find(row => row.id !== id && (row.runState === 'running' || row.runState === 'waiting') &&
+    sameWorkspace(workspace, row.workspace ?? undefined));
+  const recipient = catalog.data?.providers.find(provider => provider.id === handoff?.target?.providerId);
+  const tabProps = { tabs, rows, subscribe: subscribeDraft, read: readDraft };
+  return <div className={secondary ? 'chat-panes' : 'chat-single'}><div ref={surface} className="chat-layout" data-side={!!side}>
+    {switching && <Sheet open title={t('已打开的对话')} closeLabel={t('关闭弹窗')} onClose={() => setSwitching(false)}>
+      <ChatTabBar {...tabProps} mobile dismiss={() => setSwitching(false)} />
+    </Sheet>}
+    <SplitWorkspace toolbar="hidden" sidebar={sidebarContent} sidebarLabel={t('所有对话')} mainLabel={t('对话')} sidebarOpen={!side && !secondary && desktopSidebarOpen} onSidebarOpenChange={toggleDesktopSidebar} mobileSidebarOpen={false}>
       <div className="chat-main">
         <div className="chat-header">
-          <Button className="chat-mobile-toggle" variant="ghost" size="icon-sm" aria-label={t('所有对话')} onClick={() => setSidebar(true)}><List size={16} strokeWidth={1.5} /></Button>
-          <Button className="chat-sidebar-toggle" variant="ghost" size="icon-sm" aria-label={t(desktopSidebarOpen ? '收起会话列表' : '展开会话列表')} title={t(desktopSidebarOpen ? '收起会话列表' : '展开会话列表')} aria-expanded={desktopSidebarOpen} onClick={() => toggleDesktopSidebar()}>{desktopSidebarOpen ? <PanelLeftClose size={16} strokeWidth={1.5} /> : <PanelLeftOpen size={16} strokeWidth={1.5} />}</Button>
+          {!desktop && <div className="chat-actions"><Button className="chat-mobile-toggle" variant="ghost" size="icon-sm" aria-label={t('所有对话')} onClick={() => setSidebar(true)}><List size={16} strokeWidth={1.5} /></Button>
+          <Button size="icon-sm" variant="outline" aria-label={t('切换标签（{0}）', tabs.open.length)} onClick={() => setSwitching(true)}>{tabs.open.length}</Button></div>}
+          {side ? <Button size="icon-sm" variant="ghost" aria-label={t('关闭分屏')} onClick={side.close}><X /></Button> : secondary ? <Button size="sm" variant="ghost" onClick={() => setRight(undefined)}>{t('关闭分屏')}</Button> : <Button className="chat-sidebar-toggle" variant="ghost" size="icon-sm" aria-label={t(desktopSidebarOpen ? '收起会话列表' : '展开会话列表')} title={t(desktopSidebarOpen ? '收起会话列表' : '展开会话列表')} aria-expanded={desktopSidebarOpen} onClick={() => toggleDesktopSidebar()}>{desktopSidebarOpen ? <PanelLeftClose size={16} strokeWidth={1.5} /> : <PanelLeftOpen size={16} strokeWidth={1.5} />}</Button>}
           <WorkspaceHeader title={conversation?.title || t('新对话')} status={active && !active.ended ? t('执行中') : undefined} statusTone="neutral" />
           {!!activeTasks.length && <div className="chat-task-header" data-waiting={waitingCount > 0}>
             <Button size="xs" variant="outline" className="chat-task-header-pill" onClick={() => taskActions.inspect(activeTasks[0]!)}>
@@ -353,7 +408,9 @@ function Workbench() {
             <WorkspacePath label={workspaceLabel(t, conversation.workspace)} />
           </div>}
         </div>
-        {desktop && <ChatTabBar tabs={tabs} rows={rows} subscribe={subscribeDraft} read={readDraft} />}
+        {desktop && !side && <ChatTabBar {...tabProps} split={setRight} />}
+        {conversation?.workspace?.worktree && <div className="chat-actions chat-column"><Button size="xs" variant="outline" disabled={!canInspect} onClick={() => setPanel({ kind: 'review' })}>{t('独立工作树')} · {conversation.workspace.worktree.base.slice(0, 10)}</Button></div>}
+        {tabs.current.options?.emptyTools && !id && <div className="chat-receipt" role="status">{t('初始关闭 Chrona 应用工具，提供方自有工具不受此设置限制。')}</div>}
         <div className="chat-task-workspace">
           <div className="chat-task-main">
             {parentId && <div className="chat-parent-banner">
@@ -383,6 +440,7 @@ function Workbench() {
                 {unknown.filter(item => item.args.kind !== 'send' && item.args.kind !== 'message').map(item => <div key={item.requestKey} className="chat-column">{receiptText(item.requestKey)}</div>)}
               </>}
               <TaskDock key={id} active={activeTasks} finished={finishedTasks} actions={taskActions} dismiss={() => setFinished(undefined)} />
+              {other && <div className="chat-receipt chat-column chat-shared-folder" role="status">{t('与「{0}」共用工作目录，修改可能互相影响。', other.title)}</div>}
               {composer}
                 {displayNew && !id && <div className="chat-actions chat-column chat-welcome-dir"><Button className="chat-workspace" variant="ghost" size="sm" aria-label={t('选择工作目录')} onClick={() => setPanel({ kind: 'directories' })} disabled={!!unresolvedCreation || startingSend || uploading}>
                   <FolderPlus /><span title={workspace ? workspaceLabel(t, workspace) : undefined}>{workspace ? workspaceLabel(t, workspace) : t('选择工作目录')}</span></Button></div>}
@@ -402,6 +460,38 @@ function Workbench() {
     </SplitWorkspace>
     {sidebar && <Sheet open title={t('所有对话')} className="chat-sidebar-sheet" closeLabel={t('关闭会话列表')} onClose={() => setSidebar(false)}>{sidebarContent}</Sheet>}
     {!desktop && inspector && <Sheet open closeLabel={t('关闭子代理详情')} title={t('子代理详情')} className="chat-subagent-sheet" onClose={() => closeInspector()}>{inspector}</Sheet>}
+    {handoff && handoff.id === id && <Dialog open title={t('审查并转交')} closeLabel={t('关闭弹窗')} onClose={() => setHandoff(undefined)}>
+      <div className="chat-stack">
+        <strong>{conversation?.title} · {latest?.run?.providerId}</strong>
+        {workspace && <WorkspacePath label={workspaceLabel(t, workspace)} />}
+        <div>{t('来源执行')} · {handoff.run} · {latest?.run?.stopConfirmed ? t('已停止') : latest?.run?.executionError || latest?.run?.error ? t('执行未完成') : latest?.run?.observedStatus === 'finished' ? t('已完成') : t('查看执行记录')}</div>
+        {!!reviewFiles.length && <div className="chat-stack">
+          <strong>{t('回复引用的文件（未核实变更归属）')}</strong>
+          {reviewFiles.map(([path, href]) => <Button key={path} variant="outline" size="sm" title={path} onClick={() => openFileLink(href, latest?.run?.providerId, handoff.run)}><span className="chat-tab-title">{path}</span></Button>)}
+        </div>}
+        <div>{t('仅转交下方文字。新会话使用自己的目录和工具权限，不传递附件。')}</div>
+        <div>{t('初始关闭 Chrona 应用工具，提供方自有工具不受此设置限制。')}</div>
+        <Textarea label={t('转交摘要')} rows={6} value={handoff.text} onChange={event => setHandoff({ ...handoff, text: event.target.value })} />
+        {active || latest?.run?.runId !== handoff.run ? <Alert>{t('原任务已变化，请重新确认')}</Alert> : <>
+          {handoff.picking && recipient && catalog.data ? <DirectoryPicker temporaryOnly api={api} catalog={{ ...catalog.data, providers: [recipient] }} choose={async (_, binding) => {
+            setHandoff({ ...handoff, picking: false, binding });
+          }} /> : handoff.target ? <div className="chat-actions">
+            <strong>{handoff.target.providerId} · {handoff.target.model || t('提供方默认')}</strong>
+            <div>{handoff.binding ? workspaceLabel(t, handoff.binding) : t('使用提供方默认目录')}</div>
+            {handoff.binding && workspace && sameWorkspace(workspace, handoff.binding) && <Alert>{t('与原会话共用工作目录')}</Alert>}
+            {recipient && supports(recipient, 'directories') && <Button variant="outline" onClick={() => setHandoff({ ...handoff, picking: true })}>{t('选择工作目录')}</Button>}
+            <Button variant="outline" onClick={() => setHandoff({ ...handoff, target: undefined, binding: undefined })}>{t('选择模型')}</Button>
+            <Button disabled={!handoff.text.trim() || !recipient?.available || !!catalog.data?.configs[recipient.id]?.offline} onClick={() => {
+              const key = (side?.tabs ?? tabs).create({ model: handoff.target, emptyTools: true,
+                ...(handoff.binding && { workspace: { binding: handoff.binding, providerId: handoff.target?.providerId } }) });
+              editDraft(key, handoff.text);
+              setHandoff(undefined);
+            }}>{t('创建转交草稿')}</Button>
+          </div> : catalog.data ? <ModelPicker catalog={catalog.data} providerId="" model="" busy={false}
+            choose={({ providerId, model, thinking }) => setHandoff({ ...handoff, target: { providerId, model, thinking } })} /> : <Button onClick={() => void catalog.refetch()}>{t('重试')}</Button>}
+        </>}
+      </div>
+    </Dialog>}
     {proposal && <Dialog open title={proposal.source.title + ' · ' + proposal.source.module} closeLabel={t('关闭弹窗')} onClose={() => { if (!checking) setProposal(undefined); }}>
       <div className="chat-stack">
         <Textarea label={t('应用提供的文本')} readOnly rows={6} value={proposal.text} />
@@ -418,10 +508,13 @@ function Workbench() {
     </AlertDialog>}
     {image && <ChatImagePreview key={`${image.id}:${image.file.id}`} name={image.file.name}
       src={contentUrl(image.file, image.id)} onClose={() => setImage(undefined)} />}
+  </div>
+    {secondary && <Workbench key={secondary} drafts={drafts} side={{ id: secondary, tabs, close: () => setRight(undefined) }} />}
   </div>;
 }
 
 export default defineChronaPage(function ChatPage() {
   const locale = useLocale();
-  return <ChatLocale.Provider value={locale === 'zh-CN' ? 'zh-CN' : 'en'}><Workbench /></ChatLocale.Provider>;
+  const drafts = useDraftStorage();
+  return <ChatLocale.Provider value={locale === 'zh-CN' ? 'zh-CN' : 'en'}><Workbench drafts={drafts} /></ChatLocale.Provider>;
 });
