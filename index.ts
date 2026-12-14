@@ -85,7 +85,7 @@ on('tool',async event=>{
     const web = caller?.kind === 'module' && caller.moduleId === chrona.dependencies.web;
     if (event.call?.executionRunId || caller?.kind !== 'owner' && !web) throw new ModelError('forbidden', '已读确认仅供所有者和已绑定的 Web 使用');
     const marked = store.markRead(a.id, a.replyId);
-    if (marked.changed) publishLater(a.id);
+    if (marked.changed) publishLater(a.id, true);
     result = marked;
     break;
    }

@@ -114,7 +114,9 @@ export function Thread({ positions, conversation, messages, contentUrl, showImag
             return input && <div className="chat-run-user">{renderUser(input, item.at || input.at)}</div>;
           }} /> : plain}
         {running && !active.transcript?.some(item => item.kind !== 'user' || item.inputId) && !active.liveReply && !active.error && <p role="status">{t('正在准备回复…')}</p>}
-        {message.run?.interactions?.filter(item => item.status === 'pending' ? running : item.source === 'tool-confirmation').map(item => <Question key={item.id} item={item} disabled={!running || answering(item.id)} answer={answer.bind(null, item.id)} />)}
+        {message.run?.interactions?.filter(item => item.status === 'pending' ? running : item.source === 'tool-confirmation').map(item => <div key={item.id} id={running && item.status === 'pending' ? 'chat-question-' + item.id : undefined} tabIndex={-1}>
+          <Question item={item} disabled={!running || answering(item.id)} answer={answer.bind(null, item.id)} />
+        </div>)}
         {!running && <>
         {message.attachments?.map(file => <Button key={file.id} variant="outline" size="sm" className="chat-thumbnail" onClick={() => showImage(file)}><img src={contentUrl(file)} alt="" />{file.name}</Button>)}
         {inputs?.unconfirmed.map(input => <div key={input.id} className="chat-receipt"><strong>{t('未确认插入')}</strong> <span className="chat-user-text">{input.text}</span>{receipt(input.id)}</div>)}

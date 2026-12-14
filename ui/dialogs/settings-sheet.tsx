@@ -5,7 +5,8 @@ import { useTranslation } from '../../locale';
 import { defaultConfirmationTimeoutSeconds, targetKey } from '../../tool-selection';
 import type { Catalog, Conversation } from '../../view-types';
 
-export function ConversationSettingsForm({ conversation, catalog, effortOptions, busy, save }: {
+export function ConversationSettingsForm({ conversation, catalog, effortOptions, busy, save, focusTools }: {
+  focusTools?: boolean;
   conversation: Conversation; catalog: Catalog; effortOptions: string[]; busy: boolean;
   save(next: Conversation['settings'], manualTools: boolean): Promise<void>;
 }) {
@@ -42,7 +43,7 @@ export function ConversationSettingsForm({ conversation, catalog, effortOptions,
     <Input label={t('工具确认等待时间（分钟）')} type="number" name="minutes" min={1} max={1440} required value={minutes} onChange={e => setMinutes(e.target.value)} />
     <div className="chat-stack">
       <div>
-        <Input label={t("搜索工具")} id="chat-tool-search" placeholder={t("搜索应用或工具")} value={query} onChange={e => setQuery(e.target.value)} />
+        <Input autoFocus={focusTools} label={t("搜索工具")} id="chat-tool-search" placeholder={t("搜索应用或工具")} value={query} onChange={e => setQuery(e.target.value)} />
       </div>
       <div className="chat-actions">
         <span className="chat-muted chat-selected-count">{t('已选 {0}', selected.size)}</span>

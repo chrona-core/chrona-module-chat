@@ -1,6 +1,7 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { useInfiniteQuery } from '@tanstack/react-query';
 import { Archive, ChevronDown, ChevronRight, FolderGit2, FolderPlus, MessageSquare, Plus, Search, Server, X } from 'lucide-react';
-import { Alert, Badge, Button, EmptyState } from '@chrona/web-ui';
+import { Alert, Badge, Button, EmptyState, Select, useModuleHost } from '@chrona/web-ui';
 import { useTranslation } from '../locale';
 import { sameHost } from '../projects';
 import type { Catalog, Conversation, ConversationRunState, ConversationSummary, Project } from '../view-types';
@@ -9,7 +10,7 @@ import { menu, workspaceLabel, type Panel } from './workbench-controls';
 type Props = {
   id: string; active?: Conversation['active']; rows: ConversationSummary[]; projects: Project[]; catalog?: Catalog;
   projectsLoading: boolean; projectsFailed: boolean; retryProjects(): void;
-  search: string; setSearch(value: string): void; archived: boolean; setArchived(value: boolean): void;
+  search: string; setSearch(value: string): void; filter: string; setFilter(value: string): void; archived: boolean; setArchived(value: boolean): void;
   loading: boolean; failed: boolean; retry(): void; pending: Record<string, boolean>;
   select(id?: string): void; edit(row: ConversationSummary, patch: Partial<ConversationSummary>): void;
   setSidebar(open: boolean): void; setPanel(panel: { kind: Panel; target?: string }): void;
@@ -26,13 +27,37 @@ function groupRunState(rows: ConversationSummary[]): 'waiting' | 'running' | und
   if (rows.some(row => row.runState === 'running')) return 'running';
   return undefined;
 }
-export function Sidebar({ id, active, rows, projects, catalog, search, setSearch, archived, setArchived,
+export function Sidebar({ id, active, rows, projects, catalog, search, setSearch, filter, setFilter, archived, setArchived,
   loading, failed, retry, projectsLoading, projectsFailed, retryProjects, pending, select, edit, setSidebar, setPanel, selectProject, pinProject, editProjectArchive }: Props) {
   const t = useTranslation();
   const searchInput = useRef<HTMLInputElement>(null);
   const [visibleCounts, setVisibleCounts] = useState<Record<string, number>>({});
   const query = search.trim().toLowerCase();
-  const filtered = rows.filter(row => row.archived === archived && `${row.title} ${row.origin?.name ?? ''}`.toLowerCase().includes(query));
+  const host = useModuleHost();
+  const [term, setTerm] = useState(query);
+  useEffect(() => {
+    const timer = setTimeout(() => setTerm(query), 180);
+    return () => clearTimeout(timer);
+  }, [query]);
+  const searching = !!query || filter !== 'all';
+  const args = { archived, limit: conversationPageSize, ...(term && { query: term }),
+    ...(filter === 'unread' ? { unread: true } : filter !== 'all' && { statuses: [filter] }) };
+  const results = useInfiniteQuery({
+    queryKey: ['chrona-module', host.moduleId, host.hash, 'list', 'search', args],
+    enabled: searching && term === query,
+    initialPageParam: null as string | null,
+    queryFn: ({ pageParam }) => host.call<{ items: ConversationSummary[]; nextCursor: string | null }>(
+      'list', pageParam ? { ...args, cursor: pageParam } : args),
+    getNextPageParam: page => page.nextCursor,
+  });
+  const filtered = rows.filter(row => row.archived === archived);
+  const matches = new Map<string, ConversationSummary>();
+  for (const page of results.data?.pages ?? []) for (const row of page.items) matches.set(row.id, row);
+  // Origin labels are available in the summary but not indexed by message search.
+  if (query) for (const row of filtered) {
+    if (row.origin?.name.toLowerCase().includes(query) &&
+      (filter === 'all' || (filter === 'unread' ? row.unread : row.runState === filter))) matches.set(row.id, row);
+  }
   function renderRunDot(state?: ConversationRunState, className?: string) {
     if (!state) return null;
     const label = state === 'waiting' ? t('需要你回复') : state === 'running' ? t('执行中') : t('执行未完成');
@@ -73,7 +98,7 @@ export function Sidebar({ id, active, rows, projects, catalog, search, setSearch
   function renderPagedRows(group: string, groupRows: ConversationSummary[], hideOrigin = false) {
     const key = `${archived}:${group}`;
     const limit = visibleCounts[key] ?? conversationPageSize;
-    const visibleRows = query ? groupRows : groupRows.filter((row, index) => index < limit || row.id === id);
+    const visibleRows = groupRows.filter((row, index) => index < limit || row.id === id);
     return <>
       <ul>{visibleRows.map(row => renderRow(row, hideOrigin))}</ul>
       {visibleRows.length < groupRows.length && <Button className="chat-show-more" variant="ghost" size="sm"
@@ -101,12 +126,24 @@ export function Sidebar({ id, active, rows, projects, catalog, search, setSearch
       <Button variant="outline" aria-label={t('新建项目')} title={t('新建项目')} onClick={() => { setSidebar(false); setPanel({ kind: 'project-create' }); }}><FolderPlus /></Button></div>
       <div className="chat-search-box">
         <span className="chat-search-icon" aria-hidden="true"><Search size={14} /></span>
-        <input ref={searchInput} className="ui-control" aria-label={t('搜索对话')} placeholder={t('搜索对话')} value={search} onChange={event => setSearch(event.target.value)} />
+        <input ref={searchInput} className="ui-control" aria-label={t('搜索对话')} placeholder={t('搜索对话')} maxLength={300} value={search} onChange={event => setSearch(event.target.value)} />
         {search && <button type="button" className="ui-picker-clear" aria-label={t('关闭搜索')} onClick={() => { setSearch(''); searchInput.current?.focus(); }}><X size={14} aria-hidden="true" /></button>}
       </div>
+      <Select hideLabel label={t('筛选对话')} value={filter} onChange={setFilter} options={[
+        { value: 'all', label: t('所有对话') }, { value: 'waiting', label: t('需要你回复') },
+        { value: 'running', label: t('执行中') }, { value: 'unread', label: t('未读回复') },
+        { value: 'error', label: t('执行未完成') },
+      ]} />
       {archived && <div className="chat-actions" role="status">{t('正在查看已归档')}<Button variant="ghost" size="xs" onClick={() => setArchived(false)}>{t('返回所有对话')}</Button></div>}
       </div>
       <div className="chat-sidebar-scroll">
+      {searching ? (query !== term || results.isPending ? <p role="status">{t('正在读取对话…')}</p> : <>
+        {results.isError && <Alert>{t('读取对话失败')} <Button variant="ghost" onClick={() => void (results.isFetchNextPageError ? results.fetchNextPage() : results.refetch())}>{t('重试')}</Button></Alert>}
+        {!results.isError && !matches.size && <EmptyState title={t('没有匹配的对话')} />}
+        <div className="chat-group" data-group="results"><ul>{Array.from(matches.values(), row => renderRow(row))}</ul></div>
+        {results.hasNextPage && !results.isFetchNextPageError && <Button className="chat-show-more" variant="ghost" size="sm"
+          loading={results.isFetchingNextPage} disabled={results.isFetching} onClick={() => void results.fetchNextPage()}>{t('显示更多对话')}</Button>}
+      </>) : <>
       {loading && <p role="status">{t('正在读取对话…')}</p>}
       {failed && <Alert>{t('读取对话失败')} <Button variant="ghost" onClick={() => void retry()}>{t('重试')}</Button></Alert>}
       {projectsLoading && <p role="status">{t('正在读取项目…')}</p>}
@@ -121,7 +158,7 @@ export function Sidebar({ id, active, rows, projects, catalog, search, setSearch
           const offline = project.binding.locality === 'remote' && catalog && !catalog.providers.some(provider => provider.available && !catalog.configs[provider.id]?.offline && sameHost(project.binding, catalog.configs[provider.id]?.environment));
           const aggState = groupRunState(projectRows);
           return <div className="chat-project" key={project.id}>
-            <details open={!!query || projectRows.some(row => row.id === id) || undefined}>
+            <details open={projectRows.some(row => row.id === id) || undefined}>
               <summary title={workspaceLabel(t, project.binding)}><ChevronRight size={14} aria-hidden="true" />
                 {project.binding.locality === 'local' ? <FolderGit2 size={14} aria-hidden="true" /> : <Server size={14} aria-hidden="true" />}
                 <span>{project.name}</span>
@@ -147,7 +184,7 @@ export function Sidebar({ id, active, rows, projects, catalog, search, setSearch
         {[...channelMap.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([channel, channelRows]) => {
           const aggState = groupRunState(channelRows);
           return <div className="chat-project chat-channel" key={channel}>
-            <details open={!!query || channelRows.some(row => row.id === id) || undefined}>
+            <details open={channelRows.some(row => row.id === id) || undefined}>
               <summary><ChevronRight size={14} aria-hidden="true" />
                 <MessageSquare size={14} aria-hidden="true" />
                 <span>{channelDisplayName(channel)}</span>
@@ -163,6 +200,7 @@ export function Sidebar({ id, active, rows, projects, catalog, search, setSearch
       {recentRows.length > 0 && <div className="chat-group" data-group="recent"><h2 className="chat-group-header">{t('最近')}</h2>
         {renderPagedRows('recent', recentRows)}
       </div>}
+      </>}
       </div>
       <div className="chat-sidebar-footer"><Button variant="ghost" size="sm" aria-pressed={archived} onClick={() => setArchived(!archived)}><Archive size={14} />{t('已归档')}</Button></div>
     </div>;

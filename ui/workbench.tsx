@@ -38,6 +38,7 @@ function Workbench() {
   const [sidebar, setSidebar] = useState(false);
   const [desktopSidebarOpen, setDesktopSidebarOpen] = useState(() => localStorage.getItem(sidebarPrefKey) !== 'true');
   const [search, setSearch] = useState('');
+  const [filter, setFilter] = useState('all');
   const [archived, setArchived] = useState(false);
   const [panel, setPanel] = useState<{ kind: Panel; target?: string }>();
   const [subagentSelection, setSubagentSelection] = useState<{ conversationId: string; taskId: string }>();
@@ -59,7 +60,7 @@ function Workbench() {
 
   const { id, list, read, catalog, projectList, conversation, active, getDraft, subscribeDraft, workspace, projects, eligible, providerId, model,
     providerConfig, remoteOffline, modelLabel, effort, thinking, chooseThinking, telemetry, api, action, pending, error, setError,
-    unresolvedCreation, unknown, startingSend, sendBlocked, requiresText, send, select, edit, editDraft, deleteConversation, resetContext,
+    unresolvedCreation, unknown, stopUnknown, stopping, startingSend, sendBlocked, requiresText, send, select, edit, editDraft, deleteConversation, resetContext,
     saveSettings, chosenModel, control, checkReceipt, checkCreation, upload, detach, changeProject, selectProject,
     setNewWorkspace, setNewModel, contentUrl, openFileLink, editProjectArchive, rows, localPreviews, markRead } = useChatSession({
     onSelect(target) { if (!target) setArchived(false); setSidebar(false); setPanel(undefined); setSubagentSelection(undefined); },
@@ -130,7 +131,7 @@ function Workbench() {
   const targetRow = rows.find(row => row.id === panel?.target);
   const targetProject = projects.find(project => project.id === panel?.target);
   const sidebarContent = <Sidebar id={id} active={active} rows={rows} projects={projects} catalog={catalog.data}
-    search={search} setSearch={setSearch} archived={archived} setArchived={setArchived}
+    search={search} setSearch={setSearch} filter={filter} setFilter={setFilter} archived={archived} setArchived={setArchived}
     loading={list.isPending} failed={list.isError} retry={() => void list.refetch()} pending={pending}
     projectsLoading={projectList.isPending} projectsFailed={projectList.isError} retryProjects={() => void projectList.refetch()}
     select={select} edit={edit} setSidebar={setSidebar} setPanel={setPanel} selectProject={selectProject}
@@ -150,12 +151,15 @@ function Workbench() {
   const recordedIds = new Set(recorded.map(message => message.id));
   const messages = [...recorded, ...localPreviews.filter(preview => !recordedIds.has(preview.id))];
   const pendingInputs = active ? runUserMessages(active, messages).unconfirmed : [];
-  const composer = <ChatComposer pendingInputs={pendingInputs.map(input => <div key={input.id} className="chat-receipt" role="status">
+  const composer = <ChatComposer openCommand={name => {
+    if (name === 'new') select();
+    else setPanel({ kind: name === 'tools' ? 'settings' : name, target: name === 'tools' ? 'tools' : undefined });
+  }} pendingInputs={pendingInputs.map(input => <div key={input.id} className="chat-receipt" role="status">
     <strong>{t(active?.ended ? '未确认插入' : '待插入')}</strong> <span className="chat-user-text">{input.text}</span>{receiptText(input.id)}
   </div>)} hud={<ProviderHud {...telemetry} />} id={id} conversation={conversation} workspace={workspace} remoteOffline={remoteOffline}
     offlineReason={providerConfig?.offlineReason ?? catalog.error?.message} probing={catalog.isFetching} retry={() => void catalog.refetch()}
     composerInput={composerInput} getDraft={getDraft} subscribeDraft={subscribeDraft} editDraft={text => editDraft(id, text)} pending={pending} startingSend={startingSend}
-    sendBlocked={sendBlocked} requiresText={requiresText} stopUnknown={unknown.some(receipt => receipt.args.kind === 'stop')} send={send}
+    sendBlocked={sendBlocked} requiresText={requiresText} stopUnknown={stopUnknown} stopping={stopping} send={send}
     stop={() => control('stop', { runId: active?.runId }, `stop:${id}`)} chooseModel={() => setPanel({ kind: 'model' })}
     model={model} modelLabel={modelLabel} thinking={thinking} effort={effort} chooseThinking={chooseThinking} conversationActions={conversationActions}
     upload={upload} detach={detach}
@@ -171,7 +175,7 @@ function Workbench() {
   if (panel?.kind === 'settings' && conversation) {
     const effort = providerConfig?.models.find(item => item.value === (model || providerConfig.defaultModel))?.effort;
     dialog = <div className="chat-stack">
-      <ConversationSettingsForm key={id} conversation={conversation} catalog={catalog.data ?? { tools: [], configs: {}, providers: [] }} effortOptions={effort?.options ?? []} busy={!!pending[`settings:${id}`]} save={(settings, manualTools) => action(`settings:${id}`, async () => { await saveSettings(conversation, settings, manualTools); setPanel(undefined); })} />
+      <ConversationSettingsForm key={id} focusTools={panel.target === 'tools'} conversation={conversation} catalog={catalog.data ?? { tools: [], configs: {}, providers: [] }} effortOptions={effort?.options ?? []} busy={!!pending[`settings:${id}`]} save={(settings, manualTools) => action(`settings:${id}`, async () => { await saveSettings(conversation, settings, manualTools); setPanel(undefined); })} />
       {conversation.context?.contextId && <Button variant="outline" disabled={pending[`revoke:${id}`] || unknown.some(receipt => receipt.args.kind === 'revoke-tool-allowances')} onClick={() => control('revoke-tool-allowances', { contextId: conversation.context?.contextId }, `revoke:${id}`)}>{t('撤销本次对话的工具允许')}</Button>}
     </div>;
   }

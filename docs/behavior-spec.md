@@ -95,6 +95,8 @@
 
 ---
 | CHAT-073 | Web 对话输出超过 300 个增量，浏览器在执行中断线 | 重连 SSE 后继续观察 | 补上断线期间的输出并显示完整终态；进行中不拉 Provider 转录 | 已应用增量不产生重复文本；终态获取一次转录 | `Browser` [chat-recovery.browser-test.ts](../../chrona-module-web/integration/chat-recovery.browser-test.ts)（`[CHAT-073]`，三种视口） | `tested` |
+| CHAT-074 | 侧栏检索或筛选 | 输入已存正文，选择等待、运行、未读或异常 | 按条件分页并保留来源匹配，切换关键词丢弃旧结果，待答入口可定位问题 | 空结果不展示空项目，浏览结果不改变当前草稿 | Browser `integration/chat-interactions.browser-test.ts`，正文检索、延迟响应和跨标签等待 | `tested` |
+| CHAT-075 | 输入框键入单行斜杠命令 | 键盘补全、确认或点选本地操作 | 打开对应界面，未绑定会话或当前不可用的操作显示说明 | 不创建 Run，输入法组词、路径和多行文本不触发，Esc 收起并保留文字 | Browser `integration/chat-interactions.browser-test.ts`、`chat-viewport.browser-test.ts` | `tested` |
 
 ## 3. 模块级不变量与状态转换
 
@@ -148,4 +150,5 @@
 | :--- | :--- | :--- |
 | 2026-12-05 | CHAT-001～CHAT-056 | 初版建立，按 HEAD 和已有工作树静态映射；待执行测试及独立浏览器验收 |
 | 2026-12-06 | CHAT-057、CHAT-058 | 增加历史检索、过滤和游标分页，保存按归档回复推进的已读进度。Bun 套件和指定 Chromium 的浏览器检查通过。 |
+| 2026-12-14 | CHAT-016、CHAT-023、CHAT-026、CHAT-074、CHAT-075 | 侧栏检索与筛选，运行中补充和附件受阻提示，停止确认期间保留草稿并禁止补充，内置命令与键盘操作。隔离浏览器验证通过。 |
 | 2026-12-10 | CHAT-066～CHAT-069 | 新增子代理与后台任务展示功能清单（[subagent-display-spec.md](subagent-display-spec.md)），规划输入框上方常驻后台任务托盘、顶部锚点、卡片生命周期自适应、桌面端右侧 Inspector 分栏、轨迹配对及子会话返回父对话导航。 |

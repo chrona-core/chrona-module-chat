@@ -20,6 +20,9 @@ export function observeConversations(store: Store) {
   const moduleId = chrona.dependencies.web;
   if (moduleId) await chrona.call({ moduleId, tool: 'publish' }, { topic: 'conversation.output', payload });
  });
+ function waiting(state: Conversation['active']) {
+  return !!state?.interactions?.some(item => item.status === 'pending');
+ }
  function visibleRun(run: Conversation['active'], reply?: string | null) {
   return JSON.stringify(run && [run.runId, run.transcript, run.events?.length, run.interactions, run.ended, run.observedStatus, run.stopRequested, run.stopConfirmed, run.executionError, run.error, reply]);
  }
@@ -54,6 +57,7 @@ export function observeConversations(store: Store) {
      const visible = next.active;
      if (visible) delay = Math.min(delay, Math.max(250, Math.min(store.runReadRetryAt(visible.runId), deadline) - Date.now()));
      const ended = !visible || !run.ended && !!visible.ended;
+     const refreshList = ended || waiting(run) !== waiting(visible);
      if (visible?.runId && !visible.ended && visible.outputSequence && visible.outputSequence !== previous?.sequence) {
       const prior = previous?.runId === visible.runId ? previous : undefined;
       const text = visible.liveReply ?? '', before = prior?.reply ?? '';
@@ -64,7 +68,7 @@ export function observeConversations(store: Store) {
      }
      if (visible?.runId && !visible.ended) live.set(row.id, {runId: visible.runId, reply: visible.liveReply, transcript: visible.transcript, sequence: visible.outputSequence});
      else live.delete(row.id);
-     if (ended || visibleRun(run && previous && previous.runId === run.runId ? { ...run, transcript: previous.transcript } : run, previous?.sequence === undefined ? previous?.reply : undefined) !== visibleRun(visible, visible?.outputSequence === undefined ? visible?.liveReply : undefined)) await publishConversation(row.id, ended);
+     if (refreshList || visibleRun(run && previous && previous.runId === run.runId ? { ...run, transcript: previous.transcript } : run, previous?.sequence === undefined ? previous?.reply : undefined) !== visibleRun(visible, visible?.outputSequence === undefined ? visible?.liveReply : undefined)) await publishConversation(row.id, refreshList);
      if (row.delegation && previous?.reply !== visible?.liveReply) await publishConversation(row.delegation.parentConversationId);
     } catch (error) {
      delay = Math.min(delay, 250);

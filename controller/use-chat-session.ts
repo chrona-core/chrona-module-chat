@@ -257,11 +257,13 @@ export function useChatSession({ onSelect, closePanel, chooseModel }: {
   }
   const activeRunId = active && !active.ended ? active.runId : undefined;
   const startingSend = !activeRunId && (!!pending[sendScope] || !!pending['send:']);
-  const sendBlocked = remoteOffline || (workspace?.locality === 'remote' && !catalog.data) || (!id && !!unresolvedCreation) || startingSend || !!pending[`upload:${id}`] || !!pending['upload:'] || (!activeRunId && sendUnknown) || !!(id && !conversation) || !!(active && !activeRunId);
+  const stopUnknown = unknown.some(receipt => receipt.args.kind === 'stop');
+  const stopping = !!(active?.stopRequested || pending[`stop:${id}`] || stopUnknown);
+  const sendBlocked = stopping || remoteOffline || (workspace?.locality === 'remote' && !catalog.data) || (!id && !!unresolvedCreation) || startingSend || !!pending[`upload:${id}`] || !!pending['upload:'] || (!activeRunId && sendUnknown) || !!(id && !conversation) || !!(active && !activeRunId);
   const requiresText = !conversation?.attachments.length || !!active;
   function send() {
     const draft = getDraft();
-    if (sendBlocked || (requiresText && !draft.trim())) return;
+    if (sendBlocked || locks.current.has(`stop:${id}`) || (requiresText && !draft.trim())) return;
     if (id && !providerId && !active) { chooseModel(); return; }
     const key = crypto.randomUUID();
     let draftEdit = draftEdits.current.get(id);
@@ -316,7 +318,11 @@ export function useChatSession({ onSelect, closePanel, chooseModel }: {
     });
   }
   function upload(files: File[]) {
-    if (!files.length || active || locks.current.has(sendScope) || locks.current.has('send:') || pending[`upload:${id}`] || pending['upload:']) return;
+    if (!files.length) return;
+    if (active) return setError(t('本轮执行中，无法添加图片。请在结束后重试。'));
+    if (locks.current.has(sendScope) || locks.current.has('send:') || locks.current.has(`upload:${id}`) || locks.current.has('upload:')) {
+      return setError(t('正在发送或上传，请稍后再添加图片。'));
+    }
     void action(`upload:${id}`, async () => {
       const oversized = files.find(file => file.size > 2 * 1024 * 1024);
       if (oversized) throw new Error(t('{0} 超过 2 MiB', oversized.name));
@@ -403,7 +409,7 @@ export function useChatSession({ onSelect, closePanel, chooseModel }: {
   return { id, list, read, catalog, projectList, conversation: visibleConversation, active, getDraft, subscribeDraft, workspace, projects, eligible, providerId, model,
     providerConfig, remoteOffline, modelLabel: modelOption?.label, effort: modelOption?.effort, thinking, chooseThinking,
     telemetry: providerTelemetry(conversation), api, action, pending, error: error || (unsaved.has(id) ? t('草稿未能保存，刷新页面会丢失本次编辑。') : ''), setError,
-    unresolvedCreation, unknown, startingSend, sendBlocked, requiresText, send, select, edit, editDraft, deleteConversation, resetContext,
+    unresolvedCreation, unknown, stopUnknown, stopping, startingSend, sendBlocked, requiresText, send, select, edit, editDraft, deleteConversation, resetContext,
     saveSettings, chosenModel, control, checkReceipt, checkCreation, upload, detach, changeProject, selectProject,
     setNewWorkspace, setNewModel, contentUrl, openFileLink, editProjectArchive, rows, localPreviews, markRead };
 }

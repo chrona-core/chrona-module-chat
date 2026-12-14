@@ -192,11 +192,15 @@
 .chat-model-picker .chat-model-group-toggle { flex: 1; justify-content: start; padding-inline: 0; white-space: normal; }
 .chat-model-group-toggle[aria-expanded="false"] > svg { rotate: -90deg; }
 .chat-model-picker .ui-picker-item.ui-button { display: grid; inline-size: 100%; block-size: auto; border-radius: 0; white-space: normal; }
+.chat-command-list { display: grid; grid-template-columns: minmax(0, 1fr); max-block-size: 27dvh; overflow-y: auto; padding: 4px 12px; }
+.chat-command-list button { justify-content: flex-start; flex-wrap: wrap; gap: 2px 8px; min-inline-size: 0; block-size: auto; white-space: normal; text-align: start; }
+.chat-command-list button[data-highlighted] { background: var(--accent-soft); }
+.chat-command-list code { min-inline-size: 10ch; text-align: start; }
 .chat-pending-inputs:empty { display: none; }
 .chat-pending-inputs { max-block-size: 20dvh; overflow: auto; }
 .chat-reasoning { padding: 0 10px 8px; }
 .chat-draft-files, .chat-receipt { padding: 4px 12px; }
-.chat-receipt { font-size: 13px; color: var(--muted); }
+.chat-receipt { overflow-wrap: anywhere; font-size: 13px; color: var(--muted); }
 .chat-thumbnail { max-width: 100%; }
 .chat-thumbnail img { inline-size: 26px; block-size: 26px; border-radius: 4px; object-fit: cover; }
 .chat-preview-viewport { max-block-size: 65dvh; overflow: auto; overscroll-behavior: contain; }
