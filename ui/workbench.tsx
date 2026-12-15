@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
-import { FolderPlus, Laptop, List, PanelLeftClose, PanelLeftOpen, Server, Settings, X } from 'lucide-react';
+import { FolderPlus, Laptop, List, PanelLeftClose, PanelLeftOpen, PanelRight, Server, Settings, X } from 'lucide-react';
 import {
   Alert, AlertDialog, Badge, Button, Dialog, FilterablePicker, InlineRenderer, Input,
   Sheet, SplitWorkspace, WorkspaceHeader, defineChronaPage,
@@ -172,7 +172,15 @@ function Workbench({ drafts, side }: { drafts: ReturnType<typeof useDraftStorage
   const closePanel = () => { setPanel(undefined); setError(''); };
   const targetRow = rows.find(row => row.id === panel?.target);
   const targetProject = projects.find(project => project.id === panel?.target);
-  const actions = useModuleHost().chatActions ?? [];
+  const { chatActions: actions = [], renderSidebar } = useModuleHost();
+  const [extensions, setExtensions] = useState(false);
+  const extensionToggle = useRef<HTMLButtonElement>(null);
+  const drawer = !desktop || !!side || !!secondary;
+  useEffect(() => { if (!renderSidebar || selectedSubagent) setExtensions(false); }, [renderSidebar, selectedSubagent]);
+  function closeExtensions() {
+    setExtensions(false);
+    extensionToggle.current?.focus({ preventScroll: true });
+  }
   const [proposal, setProposal] = useState<{
     source: ChatAction; text: string; target: string; edit?: number; original: string; start: number; end: number;
   }>();
@@ -392,9 +400,13 @@ function Workbench({ drafts, side }: { drafts: ReturnType<typeof useDraftStorage
     <SplitWorkspace toolbar="hidden" sidebar={sidebarContent} sidebarLabel={t('所有对话')} mainLabel={t('对话')} sidebarOpen={!side && !secondary && desktopSidebarOpen} onSidebarOpenChange={toggleDesktopSidebar} mobileSidebarOpen={false}>
       <div className="chat-main">
         <div className="chat-header">
-          {!desktop && <div className="chat-actions"><Button className="chat-mobile-toggle" variant="ghost" size="icon-sm" aria-label={t('所有对话')} onClick={() => setSidebar(true)}><List size={16} strokeWidth={1.5} /></Button>
-          <Button size="icon-sm" variant="outline" aria-label={t('切换标签（{0}）', tabs.open.length)} onClick={() => setSwitching(true)}>{tabs.open.length}</Button></div>}
+          <div className="chat-actions">
+          {!desktop && <><Button className="chat-mobile-toggle" variant="ghost" size="icon-sm" aria-label={t('所有对话')} onClick={() => setSidebar(true)}><List size={16} strokeWidth={1.5} /></Button>
+          <Button size="icon-sm" variant="outline" aria-label={t('切换标签（{0}）', tabs.open.length)} onClick={() => setSwitching(true)}>{tabs.open.length}</Button></>}
           {side ? <Button size="icon-sm" variant="ghost" aria-label={t('关闭分屏')} onClick={side.close}><X /></Button> : secondary ? <Button size="sm" variant="ghost" onClick={() => setRight(undefined)}>{t('关闭分屏')}</Button> : <Button className="chat-sidebar-toggle" variant="ghost" size="icon-sm" aria-label={t(desktopSidebarOpen ? '收起会话列表' : '展开会话列表')} title={t(desktopSidebarOpen ? '收起会话列表' : '展开会话列表')} aria-expanded={desktopSidebarOpen} onClick={() => toggleDesktopSidebar()}>{desktopSidebarOpen ? <PanelLeftClose size={16} strokeWidth={1.5} /> : <PanelLeftOpen size={16} strokeWidth={1.5} />}</Button>}
+          {renderSidebar && !inspector && <Button ref={extensionToggle} size="icon-sm" variant="ghost" aria-expanded={extensions}
+            aria-label={t('扩展面板')} title={t('扩展面板')} onClick={() => setExtensions(!extensions)}><PanelRight size={16} /></Button>}
+          </div>
           <WorkspaceHeader title={desktop && !side && !secondary ? projects.find(project => project.id === conversation?.workspace?.projectId)?.name || t('对话') : conversation?.title || t('新对话')} status={active && !active.ended ? t('执行中') : undefined} statusTone="neutral" />
           {!!activeTasks.length && <div className="chat-task-header" data-waiting={waitingCount > 0}>
             <Button size="xs" variant="outline" className="chat-task-header-pill" onClick={() => taskActions.inspect(activeTasks[0]!)}>
@@ -434,7 +446,7 @@ function Workbench({ drafts, side }: { drafts: ReturnType<typeof useDraftStorage
                   composerInput.current?.focus();
                 }} positionKey={positionKey + '.scroll'} conversation={conversation} messages={messages} onFileLink={openFileLink} receipt={receiptText} contentUrl={contentUrl} showImage={file => setImage({ file, id })}
                   taskActions={taskActions}
-                  markRead={!sidebar && !panel && !image && (!selectedSubagent || desktop) && !read.isError && conversation?.id === id ? markRead : undefined}
+                  markRead={!sidebar && !panel && !image && !(extensions && drawer) && (!selectedSubagent || desktop) && !read.isError && conversation?.id === id ? markRead : undefined}
                   openHistory={runId => setPanel({ kind: 'history', target: runId })} answering={questionId => !!pending[`answer:${questionId}`] || unknown.some(receipt => (receipt.args.input as Record<string, unknown>).questionId === questionId)}
                   answer={(questionId, answer) => control('answer', { questionId, answer, runId: active?.runId }, `answer:${questionId}`)} /></div>
                 {unknown.filter(item => item.args.kind !== 'send' && item.args.kind !== 'message').map(item => <div key={item.requestKey} className="chat-column">{receiptText(item.requestKey)}</div>)}
@@ -447,6 +459,8 @@ function Workbench({ drafts, side }: { drafts: ReturnType<typeof useDraftStorage
                 {displayNew && !id && !!unresolvedCreation && <div className="chat-receipt chat-column" role="status">{t('暂时无法确认新对话是否已创建。')} <Button variant="outline" size="xs" loading={pending.create} onClick={checkCreation}>{t('核对原请求')}</Button></div>}
             </div>
           </div>
+          {extensions && !inspector && renderSidebar?.({ drawer, onClose: closeExtensions,
+            conversationId: id || undefined, contextId: id && conversation?.id === id ? conversation.context?.contextId : undefined })}
           {desktop && inspector && <aside className="chat-task-inspector" aria-label={t('子代理详情')} onKeyDown={event => {
             if (event.key === 'Escape' && !event.defaultPrevented) { event.stopPropagation(); closeInspector(); }
           }}>
