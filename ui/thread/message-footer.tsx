@@ -1,22 +1,29 @@
-import { useState } from 'react';
-import { Button, useLocale } from '@chrona/web-ui';
-import { Check, Copy } from 'lucide-react';
+import { Button, useLocale, useToast } from '@chrona/web-ui';
+import { Copy, ChevronDown } from 'lucide-react';
 import { useTranslation } from '../../locale';
 import type { ProviderUsage } from '../../view-types';
+import { menu } from '../workbench-controls';
 
-export function CopyReplyButton({ text, label = '复制消息' }: { text: string; label?: '复制消息' | '复制本次输出' }) {
+export function CopyReplyButton({ text, outputs }: { text: string; outputs: string[] }) {
   const t = useTranslation();
-  const [copied, setCopied] = useState(false);
+  const toast = useToast();
   if (!text.trim()) return null;
-  const title = t(copied ? '已复制' : label);
-  return <span className="message-actions" data-copied={copied || undefined}>
-    <Button type="button" variant="ghost" size="icon-sm" aria-label={title} title={title} onClick={() => {
-      void navigator.clipboard?.writeText(text).then(() => {
-        setCopied(true);
-        setTimeout(() => setCopied(false), 1600);
-      });
-    }}>{copied ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}</Button>
-  </span>;
+  async function copy(value: string) {
+    try {
+      await navigator.clipboard.writeText(value);
+      toast.add({ title: t('已复制'), timeout: 1600 });
+    } catch (error) {
+      console.error(JSON.stringify({ component: 'chat', event: 'copy_failed', error: String(error) }));
+      toast.add({ title: t('复制失败') });
+    }
+  }
+  return <>
+    <Button type="button" variant="ghost" size="icon-sm" aria-label={t('复制消息')} title={t('复制消息')} onClick={() => void copy(text)}><Copy aria-hidden="true" /></Button>
+    {outputs.length > 0 && menu(t('分段复制'), outputs.map((value, index) => {
+      const summary = value.trim().replace(/\s+/g, ' ');
+      return [String(index + 1) + ' · ' + summary.slice(0, 36) + (summary.length > 36 ? '…' : ''), () => void copy(value)];
+    }), <>{t('分段复制')}<ChevronDown aria-hidden="true" /></>)}
+  </>;
 }
 
 export function MessageFooter({ usage }: { usage?: ProviderUsage }) {

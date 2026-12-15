@@ -72,7 +72,7 @@
 | CHAT-047 | 存在执行用量及上下文快照 | 对话用量栏 | 每 Run 最新用量计一次，上下文按最新快照独立显示，零费用可见 | 活动执行缺少用量标覆盖不完整 | Unit `provider-telemetry.bun.test.ts` — `latest usage is counted once per Run and session totals do not inflate cost`、`Context uses the latest available snapshot independently of cost`、`zero cost remains visible and missing active usage makes coverage partial` | `tested` |
 | CHAT-048 | 消息含本地文件路径或编码文件链接 | 打开文件入口 | 保留原路径和行范围，解析有效文件链接 | 非文件导航保持原行为，非法编码、控制字符或非本地文件 authority 拒绝 | Unit `file-links.bun.test.ts` — `file links preserve disk paths and select source lines`、`navigation and invalid links retain their existing behavior`、`encoded local file links round-trip paths and line ranges`、`file links reject foreign authorities, invalid escapes and control characters` | `tested` |
 | CHAT-049 | Chat 已在 Web 会话中打开，存在后台更新 | 接收事件、切换会话或重新读取 | 更新指定会话及摘要，不替换较新 revision；当前回复可逐步增长 | Web 发布失败不等同执行失败，重读可核对原事实；晚到更新不污染其他会话 | `Browser` 局部 `../chrona-module-web/integration/chat-recovery.browser-test.ts`（`[JOURNEY-004]`，真实 SSE、并发会话、原 Run 渐进文本和重载后的消息、操作回执一致）；事件丢失和迟到 revision 专项待补 | `implemented` |
-| CHAT-050 | 页面切换、重载、中断 | 编辑草稿、自动恢复、发送 | 同一工作台内切回已上翻会话恢复阅读位置，贴底会话跟随最新；每会话保存本地输入；输入只更新编辑区，历史消息不随按键重新渲染；新会话首次发送或上传才创建；普通发送立即将该份草稿显示成一条消息，然后异步提交；回执成功后按请求身份合并并清除该份草稿 | 明确失败恢复原草稿，请求未知显示核对原请求，后输入不被清除，已有活动执行可连续发送补充指令 | Browser 局部 `../chrona-module-web/chat-viewport.browser-test.ts` — `Chat preserves viewport, inline renderer, preview and conversation behavior`；`../chrona-module-web/integration/chat-recovery.browser-test.ts`（`[JOURNEY-004]`，首次发送/上传、重载恢复草稿及原发送回执）；完整创建未知与跨重载竞态待补 | `implemented` |
+| CHAT-050 | 页面切换、重载、中断 | 编辑草稿、自动恢复、发送 | 同一工作台内切回已上翻会话恢复阅读位置，贴底会话跟随最新，上翻后展开或收起已有记录不提示新消息；每会话保存本地输入；输入只更新编辑区，历史消息不随按键重新渲染；新会话首次发送或上传才创建；普通发送立即显示该份草稿和发送状态，确认后无内容时显示准备回复，等待用户决定或发生错误时撤下加载提示；回执成功后按请求身份合并并清除该份草稿 | 明确失败恢复原草稿，请求未知显示核对原请求，后输入不被清除，已有活动执行可连续发送补充指令 | Browser 局部 `../chrona-module-web/chat-viewport.browser-test.ts` — `Chat preserves viewport, inline renderer, preview and conversation behavior`；`../chrona-module-web/integration/chat-recovery.browser-test.ts`（`[JOURNEY-004]`，首次发送/上传、重载恢复草稿及原发送回执）；完整创建未知与跨重载竞态待补 | `implemented` |
 | CHAT-051 | 工作区绑定目录或 Provider | 选择模型/设置工具/切换项目 | 输入区始终显示思考档位和对话操作；弹窗模型选择按可折叠的提供商分组，工具可搜索筛选，设置保存用于下一轮；侧栏独立读取项目，在模型和工具目录返回前即可显示项目，支持项目与历史搜索、置顶、归档 | 目录节点不匹配、远端离线或模型不可用时保留历史和草稿，提示选择或重试 | `Browser` 局部 `../chrona-module-web/integration/chat-recovery.browser-test.ts`（`[JOURNEY-004]`，真实目录、项目创建及复用、目录请求挂起时侧栏仍显示项目、Provider 和模型选择）；工具筛选、键盘、多语言与离线状态待补 | `implemented` |
 | CHAT-052 | 执行包含工具调用、结果或交互问题 | 阅读消息轨迹、展开详情、回答 | 每调用 ID 一条轨迹，标题直接显示工具名及单行摘要，展开显示输出或错误，成功的编辑展示工具报告或调用所确认的修改；交互问题显示待决定动作，历史图片可预览 | 缺失结果仍保留调用；工具错误可辨识，内联扩展缺失时保持原显示；未知答复避免重复操作 | Browser 局部 `../chrona-module-web/chat-viewport.browser-test.ts` — `Chat preserves viewport, inline renderer, preview and conversation behavior`；`../chrona-module-web/integration/chat-recovery.browser-test.ts`（`[JOURNEY-004]`，真实 Run 工具轨迹展开、交互问题、原 Run 回复及附件）；完整配对/截断及异常状态待补；流式工具展示的分阶段验证见 §4.3 | `implemented` |
 | CHAT-053 | 新会话、加载、失败、执行中/待决定、终态 | 打开和操作真实 Chat 页面 | 五态及主要操作符合第 4.1 节 | 读失败可重试，等待决定与后台执行可区分，终态显示真实结果 | Browser/Manual 待完整五态验收；现有页面实现见 [ui/workbench.tsx](../ui/workbench.tsx) | `implemented` |
@@ -97,7 +97,7 @@
 | CHAT-073 | Web 对话输出超过 300 个增量，浏览器在执行中断线 | 重连 SSE 后继续观察 | 补上断线期间的输出并显示完整终态；进行中不拉 Provider 转录 | 已应用增量不产生重复文本；终态获取一次转录 | `Browser` [chat-recovery.browser-test.ts](../../chrona-module-web/integration/chat-recovery.browser-test.ts)（`[CHAT-073]`，三种视口） | `tested` |
 | CHAT-074 | 侧栏检索或筛选 | 输入已存正文，选择等待、运行、未读或异常 | 按条件分页并保留来源匹配，切换关键词丢弃旧结果，待答入口可定位问题 | 空结果不展示空项目，浏览结果不改变当前草稿 | Browser `integration/chat-interactions.browser-test.ts`，正文检索、延迟响应和跨标签等待 | `tested` |
 | CHAT-075 | 输入框键入单行斜杠命令 | 键盘补全、确认或点选本地操作 | 打开对应界面，未绑定会话或当前不可用的操作显示说明 | 不创建 Run，输入法组词、路径和多行文本不触发，Esc 收起并保留文字 | Browser `integration/chat-interactions.browser-test.ts`、`chat-viewport.browser-test.ts` | `tested` |
-| CHAT-076 | 桌面宽度至少 1024px | 新建、切换、固定、排序、关闭和恢复对话标签 | 当前浏览器会话独立保存临时草稿、配置和阅读位置。切换只挂载一个编辑器。关闭不停止执行或删除对话 | 迟到的创建响应只关联原标签，已关闭标签不抢焦点。窄屏使用原会话抽屉 | Browser `integration/chat-interactions.browser-test.ts`、`chat-viewport.browser-test.ts` | `tested` |
+| CHAT-076 | 桌面宽度至少 1024px | 新建、切换、固定、排序、关闭和恢复对话标签 | 桌面单栏由活动标签显示会话名，顶部显示项目或工作区。当前浏览器会话独立保存临时草稿、配置和阅读位置。切换只挂载一个编辑器。关闭不停止执行或删除对话 | 迟到的创建响应只关联原标签，已关闭标签不抢焦点。窄屏使用原会话抽屉 | Browser `integration/chat-interactions.browser-test.ts`、`chat-viewport.browser-test.ts` | `tested` |
 | CHAT-077 | 已登记应用操作 | 在输入框或会话菜单打开弹窗 | 展示来源，用户确认后插入纯文本 | 目标会话不符、应用版本失效或草稿变化时不自动写入，取消不发送 | Browser `integration/chat-interactions.browser-test.ts` | `tested` |
 | CHAT-078 | 会话有资源记录或文件链接 | 输入美元符号或词首 @，选择建议 | 只插入上报技能的调用文本或近期文件路径 | 不发起执行，不跨上下文借用记录，不读取文件正文 | Browser `integration/chat-interactions.browser-test.ts`（模拟资源事件） | `tested` |
 | CHAT-080 | 活动 Run 支持 commands v1 | 输入 / 或 $，选择提供方命令、模板名或技能 | 目录绑定活动 Run，选择只写草稿，运行中可撤销下轮模型与思考设置 | 任务切换后不沿用旧目录，不自动发送或追加 | Browser `integration/chat-interactions.browser-test.ts` | `tested` |
@@ -109,7 +109,7 @@
 | CHAT-087 | 选择仓库根目录 | 核对 HEAD 并确认新工作树 | 新目录与原项目同级，新会话记录来源和基线，应用工具默认关闭 | 原请求恢复不重复创建，拒绝旧绑定、未确认和已删除目标 | Unit reconcile.bun.test.ts，Browser integration/chat-interactions.browser-test.ts | tested |
 | CHAT-088 | 活动 Pi 支持模板预览 | 按名预览、选择插入，或结束后确认命令 | 正文保留参数，可再编辑。原生命令核对目标后走发送路径 | 切换后撤下旧预览，取消不发，不作为运行中补充 | Browser integration/chat-interactions.browser-test.ts | tested |
 | CHAT-082 | 会话待答、队列暂停或回执待核对 | 从今天进入会话 | 摘要提供状态，不含排队正文，进入后读取现有请求 | 其他窗口处理后撤下入口 | Browser integration/chat-interactions.browser-test.ts | tested |
-| CHAT-079 | 已有对话内容 | 引用选区、展开编辑、搜索并定位消息、查看执行轮次 | 使用同一草稿，按实际记录显示时间、状态与工具数 | 不自动提交，不用工具输出代替回复正文 | Browser `integration/chat-interactions.browser-test.ts` | `tested` |
+| CHAT-079 | 已有对话内容 | 引用选区、展开编辑、搜索并定位消息、查看执行轮次 | 整轮复制和引用位于正文末尾，可按摘要复制不同的分段，分段复制不独占工具间距。使用同一草稿，按实际记录显示时间、状态与工具数 | 不自动提交，不用工具输出代替回复正文 | Browser `integration/chat-interactions.browser-test.ts` | `tested` |
 
 ## 3. 模块级不变量与状态转换
 
@@ -157,12 +157,23 @@
 
 ---
 
+### 4.4 基础体验复测
+
+2026-12-14，在隔离浏览器和测试 Provider 上复测，未发布。以下路径均相对 `chrona-module-web`。
+
+- `chat-viewport.browser-test.ts` 覆盖 1440×900、1024×768、390×844，中英文与深浅色。新增组合样例包含五次工具调用、一次失败、两段说明、表格和代码。无扩展时输出页脚无可见空行，相邻工具间隙在 0～12px 之间。十二行表格直接展示，十六行表格预览八行，可用键盘展开。启用测试扩展后收到十二行和两段输出标识。窗口以外的长内容仍可滚动。
+- `integration/chat-recovery.browser-test.ts` 阻塞新建和发送回执时，用户消息与发送提示已可见，继续输入不会丢失。单独阻塞首段输出时准备提示和停止按钮可见，减少动态效果时旋转停止，回复完成后提示消失。两次 Enter 的 Trace 分别在操作开始后约 18、19ms 记录到发送提示的 DOM 快照。样本只证明成功显示，不能代替首帧计时或线上延迟分布。
+- `live tools between replies` 三组均通过，包括增量、非增量、远程增量且无进度事件。工具等待、中间更新、成功和失败分别核对。整条与分段复制核对剪贴板内容。`integration/chat-interactions.browser-test.ts` 另覆盖三个视口的两种 Markdown 输出、搜索、引用、草稿、十标签、倒序创建和分屏操作。
+- 复测发现并修正了侧栏点击高度不足、历史内容展开触发新消息提示、列表未包含活动会话时标题停在加载中。保留 38px 最小会话行高。上翻后真实流式更新仍可跳到最新。内容标识按消息、轮次、序列及输出长度等变化判断，未覆盖无序列的等长文本替换。
+- 仍需独立真人无提示任务和实机跨端体验。未对其他产品做同数据实机对照，未据此推断长期体验、生产网速或完成原 07、09、12、13 的实机验收。
+
 ## 5. 变更记录（仅记录行为级变更）
 
 | 日期 | 涉及 ID | 变更说明 |
 | :--- | :--- | :--- |
 | 2026-12-05 | CHAT-001～CHAT-056 | 初版建立，按 HEAD 和已有工作树静态映射；待执行测试及独立浏览器验收 |
 | 2026-12-06 | CHAT-057、CHAT-058 | 增加历史检索、过滤和游标分页，保存按归档回复推进的已读进度。Bun 套件和指定 Chromium 的浏览器检查通过。 |
+| 2026-12-14 | CHAT-050、CHAT-076、CHAT-079 | 区分发送与等待，工具间不插入复制行，桌面标题与标签分工，展开旧内容不触发新消息提示。 |
 | 2026-12-14 | CHAT-086～088 | 工作区文件、差异、独立工作树，模板预览与命令确认。 |
 | 2026-12-14 | CHAT-083～085 | 手机标签、桌面分屏、目录提示和转交草稿。 |
 | 2026-12-14 | CHAT-080～082 | 活动执行命令目录、下一轮队列和今天待处理入口。 |

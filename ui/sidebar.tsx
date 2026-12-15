@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useInfiniteQuery } from '@tanstack/react-query';
 import { Archive, ChevronDown, ChevronRight, FolderGit2, FolderPlus, MessageSquare, Plus, Search, Server, X } from 'lucide-react';
-import { Alert, Badge, Button, EmptyState, Select, useModuleHost } from '@chrona/web-ui';
+import { Alert, Badge, Button, EmptyState, Input, Select, useModuleHost } from '@chrona/web-ui';
 import { useTranslation } from '../locale';
 import { sameHost } from '../projects';
 import type { Catalog, Conversation, ConversationRunState, ConversationSummary, Project } from '../view-types';
@@ -76,7 +76,7 @@ export function Sidebar({ id, desktop, extraActions, active, rows, projects, cat
     const origin = !hideOrigin && row.origin ? channelDisplayName(row.origin.name) : '';
     const workspace = row.workspace && !row.workspace.projectId ? workspaceLabel(t, row.workspace) : '';
     return <li key={row.id} data-selected={row.id === id} data-run-state={liveState}>
-      <Button variant="ghost" title={row.title} aria-current={row.id === id ? 'page' : undefined} onClick={event => select(row.id, desktop && !event.ctrlKey && !event.metaKey && event.detail < 2)}
+      <Button size="sm" variant="ghost" title={row.title} aria-current={row.id === id ? 'page' : undefined} onClick={event => select(row.id, desktop && !event.ctrlKey && !event.metaKey && event.detail < 2)}
         onAuxClick={event => { if (desktop && event.button === 1) select(row.id); }}>
         {row.unread && renderUnreadDot()}
         {renderRunDot(liveState)}
@@ -130,8 +130,8 @@ export function Sidebar({ id, desktop, extraActions, active, rows, projects, cat
       <Button variant="outline" aria-label={t('新建项目')} title={t('新建项目')} onClick={() => { setSidebar(false); setPanel({ kind: 'project-create' }); }}><FolderPlus /></Button></div>
       <div className="chat-search-box">
         <span className="chat-search-icon" aria-hidden="true"><Search size={14} /></span>
-        <input ref={searchInput} className="ui-control" aria-label={t('搜索对话')} placeholder={t('搜索对话')} maxLength={300} value={search} onChange={event => setSearch(event.target.value)} />
-        {search && <button type="button" className="ui-picker-clear" aria-label={t('关闭搜索')} onClick={() => { setSearch(''); searchInput.current?.focus(); }}><X size={14} aria-hidden="true" /></button>}
+        <Input ref={searchInput} aria-label={t('搜索对话')} placeholder={t('搜索对话')} maxLength={300} value={search} onChange={event => setSearch(event.target.value)} />
+        {search && <Button type="button" variant="ghost" size="icon-sm" className="chat-search-clear" aria-label={t('关闭搜索')} onClick={() => { setSearch(''); searchInput.current?.focus(); }}><X size={14} aria-hidden="true" /></Button>}
       </div>
       <Select hideLabel label={t('筛选对话')} value={filter} onChange={setFilter} options={[
         { value: 'all', label: t('所有对话') }, { value: 'waiting', label: t('需要你回复') },

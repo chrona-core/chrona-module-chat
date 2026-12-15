@@ -5,7 +5,6 @@ import { readImagePath } from '../../file-links';
 import { useTranslation } from '../../locale';
 import { parseToolArgs, summarizeToolArgs } from '../../tool-arguments';
 import type { Run, TranscriptItem, TranscriptUser } from '../../view-types';
-import { CopyReplyButton } from './message-footer';
 import { liveTextTail, runTranscriptBlocks } from './run-transcript';
 import { readToolBatch } from './tool-batch';
 
@@ -121,13 +120,12 @@ export const ReplyMarkdown = memo(function ReplyMarkdown({ content, onFileLink, 
     onLinkClick={onFileLink ? href => onFileLink(href, providerId, runId) : undefined} />;
 });
 
-export function RunContent({ run, conversationId, fallback, openHistory, onFileLink, baseDir, unread, taskActions, renderUser }: {
-  run: Run; conversationId?: string; fallback?: string; openHistory(runId: string): void; onFileLink?: FileLinkClick; baseDir?: string; unread?: boolean;
+export function RunContent({ blocks, run, conversationId, fallback, openHistory, onFileLink, baseDir, unread, taskActions, renderUser }: {
+  blocks: ReturnType<typeof runTranscriptBlocks>; run: Run; conversationId?: string; fallback?: string; openHistory(runId: string): void; onFileLink?: FileLinkClick; baseDir?: string; unread?: boolean;
   taskActions: TaskActions;
   renderUser?(item: TranscriptUser): ReactNode;
 }) {
   const t = useTranslation();
-  const blocks = runTranscriptBlocks(run.transcript ?? []);
   const tail = liveTextTail(run, blocks);
   const renderText = (content: string) => <div data-chat-unread-output={unread && content.trim() ? '' : undefined}>
     <ReplyMarkdown content={content} onFileLink={onFileLink} providerId={run.providerId} runId={run.runId} complete={!!run.ended} />
@@ -172,7 +170,6 @@ export function RunContent({ run, conversationId, fallback, openHistory, onFileL
         })}
       </ToolGroup>}
       {block.output && run.runId && <div className="chat-model-output-footer chat-actions">
-        <CopyReplyButton key={block.output.id} text={block.output.text} label="复制本次输出" />
         <InlineRenderer input={{ slot: 'chat.model-output-footer', conversationId, runId: run.runId,
           outputId: block.output.id, text: block.output.text }} />
       </div>}

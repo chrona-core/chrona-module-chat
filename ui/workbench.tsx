@@ -384,7 +384,7 @@ function Workbench({ drafts, side }: { drafts: ReturnType<typeof useDraftStorage
   const other = workspace && rows.find(row => row.id !== id && (row.runState === 'running' || row.runState === 'waiting') &&
     sameWorkspace(workspace, row.workspace ?? undefined));
   const recipient = catalog.data?.providers.find(provider => provider.id === handoff?.target?.providerId);
-  const tabProps = { tabs, rows, subscribe: subscribeDraft, read: readDraft };
+  const tabProps = { tabs, rows, conversation, subscribe: subscribeDraft, read: readDraft };
   return <div className={secondary ? 'chat-panes' : 'chat-single'}><div ref={surface} className="chat-layout" data-side={!!side}>
     {switching && <Sheet open title={t('已打开的对话')} closeLabel={t('关闭弹窗')} onClose={() => setSwitching(false)}>
       <ChatTabBar {...tabProps} mobile dismiss={() => setSwitching(false)} />
@@ -395,7 +395,7 @@ function Workbench({ drafts, side }: { drafts: ReturnType<typeof useDraftStorage
           {!desktop && <div className="chat-actions"><Button className="chat-mobile-toggle" variant="ghost" size="icon-sm" aria-label={t('所有对话')} onClick={() => setSidebar(true)}><List size={16} strokeWidth={1.5} /></Button>
           <Button size="icon-sm" variant="outline" aria-label={t('切换标签（{0}）', tabs.open.length)} onClick={() => setSwitching(true)}>{tabs.open.length}</Button></div>}
           {side ? <Button size="icon-sm" variant="ghost" aria-label={t('关闭分屏')} onClick={side.close}><X /></Button> : secondary ? <Button size="sm" variant="ghost" onClick={() => setRight(undefined)}>{t('关闭分屏')}</Button> : <Button className="chat-sidebar-toggle" variant="ghost" size="icon-sm" aria-label={t(desktopSidebarOpen ? '收起会话列表' : '展开会话列表')} title={t(desktopSidebarOpen ? '收起会话列表' : '展开会话列表')} aria-expanded={desktopSidebarOpen} onClick={() => toggleDesktopSidebar()}>{desktopSidebarOpen ? <PanelLeftClose size={16} strokeWidth={1.5} /> : <PanelLeftOpen size={16} strokeWidth={1.5} />}</Button>}
-          <WorkspaceHeader title={conversation?.title || t('新对话')} status={active && !active.ended ? t('执行中') : undefined} statusTone="neutral" />
+          <WorkspaceHeader title={desktop && !side && !secondary ? projects.find(project => project.id === conversation?.workspace?.projectId)?.name || t('对话') : conversation?.title || t('新对话')} status={active && !active.ended ? t('执行中') : undefined} statusTone="neutral" />
           {!!activeTasks.length && <div className="chat-task-header" data-waiting={waitingCount > 0}>
             <Button size="xs" variant="outline" className="chat-task-header-pill" onClick={() => taskActions.inspect(activeTasks[0]!)}>
               <span className="chat-subagent-dot" data-state={subagentGroupStatus(activeTasks)} aria-hidden="true" />
@@ -428,7 +428,7 @@ function Workbench({ drafts, side }: { drafts: ReturnType<typeof useDraftStorage
               {displayNew ? <>
                 <h2 className="chat-column">{t('有什么想一起做？')}</h2>
               </> : <>
-                <div className="chat-scroller"><Thread key={id} quote={text => {
+                <div className="chat-scroller"><Thread key={id} sending={startingSend} quote={text => {
                   const before = getDraft();
                   changeDraft((before ? before + '\n\n' : '') + text.replace(/^/gm, '> ') + '\n\n');
                   composerInput.current?.focus();
