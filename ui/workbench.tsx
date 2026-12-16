@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
-import { FolderPlus, Laptop, List, PanelLeftClose, PanelLeftOpen, PanelRight, Server, Settings, X } from 'lucide-react';
+import { FolderPlus, Laptop, List, PanelRight, Server, Settings, X } from 'lucide-react';
 import {
   Alert, AlertDialog, Badge, Button, Dialog, FilterablePicker, InlineRenderer, Input,
   Sheet, SplitWorkspace, WorkspaceHeader, defineChronaPage,
@@ -29,8 +29,8 @@ import { sameWorkspace, supports } from '../projects';
 import { useDraftStorage } from '../controller/use-draft-storage';
 import type { ChatTabs } from '../controller/use-chat-tabs';
 import { useChatSession } from '../controller/use-chat-session';
+import { useConversationRail } from './conversation-rail';
 
-const sidebarPrefKey = 'chrona.chat.sidebarCollapsed';
 const inspectorQuery = '(min-width: 1024px)';
 const isDesktop = () => window.matchMedia(inspectorQuery).matches;
 function subscribeDesktop(notify: () => void) {
@@ -56,7 +56,7 @@ function Workbench({ drafts, side }: { drafts: ReturnType<typeof useDraftStorage
   const [handoff, setHandoff] = useState<{ id: string; run: string; text: string; picking?: boolean; binding?: ProjectBinding; target?: Pick<Conversation['settings'], 'model' | 'providerId' | 'thinking'> }>();
   const t = useTranslation();
   const [sidebar, setSidebar] = useState(false);
-  const [desktopSidebarOpen, setDesktopSidebarOpen] = useState(() => localStorage.getItem(sidebarPrefKey) !== 'true');
+
   const [search, setSearch] = useState('');
   const [searchTarget, setSearchTarget] = useState<{ id: string; term: string }>();
   const [filter, setFilter] = useState('all');
@@ -73,10 +73,7 @@ function Workbench({ drafts, side }: { drafts: ReturnType<typeof useDraftStorage
   const composerInput = useRef<HTMLTextAreaElement>(null);
   const surface = useRef<HTMLDivElement>(null);
   const safeFocus = useRef<HTMLButtonElement>(null);
-  const toggleDesktopSidebar = (next = !desktopSidebarOpen) => {
-    setDesktopSidebarOpen(next);
-    try { localStorage.setItem(sidebarPrefKey, String(!next)); } catch {}
-  };
+
 
   const { id, tabs, draftId, draftEdits, uploading, readDraft, list, read, catalog, projectList, conversation, active, getDraft, subscribeDraft, workspace, projects, eligible, providerId, model,
     providerConfig, remoteOffline, modelLabel, effort, thinking, chooseThinking, telemetry, api, action, pending, error, setError,
@@ -231,11 +228,13 @@ function Workbench({ drafts, side }: { drafts: ReturnType<typeof useDraftStorage
       setStale(true);
     } finally { setChecking(false); }
   }
-  const sidebarContent = <Sidebar extraActions={extraActions} id={id} active={active} rows={rows} projects={projects} catalog={catalog.data}
+  const rail = useConversationRail(surface, !!side || !!secondary, !drawer && !!(extensions || inspector), rows, id, () => setSidebar(true));
+  const sidebarContent = <Sidebar controls={rail.controls} summary={rail.summary} extraActions={extraActions} id={id} active={active} rows={rows} projects={projects} catalog={catalog.data}
     search={search} setSearch={setSearch} filter={filter} setFilter={setFilter} archived={archived} setArchived={setArchived}
     loading={list.isPending} failed={list.isError} retry={() => void list.refetch()} pending={pending}
     projectsLoading={projectList.isPending} projectsFailed={projectList.isError} retryProjects={() => void projectList.refetch()}
     select={(target, preview) => {
+      rail.close();
       setSearchTarget(target && search.trim() ? { id: target, term: search.trim().toLowerCase() } : undefined);
       select(target, preview);
     }} desktop={desktop} edit={edit} setSidebar={setSidebar} setPanel={setPanel} selectProject={selectProject}
@@ -412,17 +411,20 @@ function Workbench({ drafts, side }: { drafts: ReturnType<typeof useDraftStorage
     sameWorkspace(workspace, row.workspace ?? undefined));
   const recipient = catalog.data?.providers.find(provider => provider.id === handoff?.target?.providerId);
   const tabProps = { tabs, rows, conversation, subscribe: subscribeDraft, read: readDraft };
-  return <div className={secondary ? 'chat-panes' : 'chat-single'}><div ref={surface} className="chat-layout" data-side={!!side}>
+  return <div className={secondary ? 'chat-panes' : 'chat-single'}><div ref={surface} className="chat-layout" data-side={!!side} data-peek={rail.floating}
+    style={{ '--chat-rail-width': rail.width + 'px' } as React.CSSProperties} {...rail.gesture}>
+    {rail.handle}
     {switching && <Sheet open title={t('已打开的对话')} closeLabel={t('关闭弹窗')} onClose={() => setSwitching(false)}>
       <ChatTabBar {...tabProps} mobile dismiss={() => setSwitching(false)} />
     </Sheet>}
-    <SplitWorkspace toolbar="hidden" sidebar={sidebarContent} sidebarLabel={t('所有对话')} mainLabel={t('对话')} sidebarOpen={!side && !secondary && desktopSidebarOpen} onSidebarOpenChange={toggleDesktopSidebar} mobileSidebarOpen={false}>
+    <SplitWorkspace toolbar="hidden" sidebar={sidebarContent} sidebarLabel={t('所有对话')} mainLabel={t('对话')} sidebarOpen={rail.docked || rail.floating} mobileSidebarOpen={false}>
       <div className="chat-main">
         <div className="chat-header">
           <div className="chat-actions">
-          {!desktop && <><Button className="chat-mobile-toggle" variant="ghost" size="icon-sm" aria-label={t('所有对话')} onClick={() => setSidebar(true)}><List size={16} strokeWidth={1.5} /></Button>
+          {!desktop && <><Button className="chat-mobile-toggle" variant="ghost" size="icon-sm" aria-label={t('所有对话')} onClick={() => setSidebar(true)}><List size={16} strokeWidth={1.5} />{rail.badge}</Button>
           <Button size="icon-sm" variant="outline" aria-label={t('切换标签（{0}）', tabs.open.length)} onClick={() => setSwitching(true)}>{tabs.open.length}</Button></>}
-          {side ? <Button size="icon-sm" variant="ghost" aria-label={t('关闭分屏')} onClick={side.close}><X /></Button> : secondary ? <Button size="sm" variant="ghost" onClick={() => setRight(undefined)}>{t('关闭分屏')}</Button> : <Button className="chat-sidebar-toggle" variant="ghost" size="icon-sm" aria-label={t(desktopSidebarOpen ? '收起会话列表' : '展开会话列表')} title={t(desktopSidebarOpen ? '收起会话列表' : '展开会话列表')} aria-expanded={desktopSidebarOpen} onClick={() => toggleDesktopSidebar()}>{desktopSidebarOpen ? <PanelLeftClose size={16} strokeWidth={1.5} /> : <PanelLeftOpen size={16} strokeWidth={1.5} />}</Button>}
+          {!side && rail.button}
+          {side ? <Button size="icon-sm" variant="ghost" aria-label={t('关闭分屏')} onClick={side.close}><X /></Button> : secondary ? <Button size="sm" variant="ghost" onClick={() => setRight(undefined)}>{t('关闭分屏')}</Button> : null}
           {renderSidebar && !inspector && <Button ref={extensionToggle} size="icon-sm" variant="ghost" aria-expanded={extensions}
             aria-label={t('扩展面板')} title={t('扩展面板')} onClick={() => setExtensions(!extensions)}><PanelRight size={16} /></Button>}
           </div>
@@ -468,7 +470,7 @@ function Workbench({ drafts, side }: { drafts: ReturnType<typeof useDraftStorage
                   composerInput.current?.focus();
                 }} positionKey={positionKey + '.scroll'} conversation={conversation} messages={messages} onFileLink={openFileLink} receipt={receiptText} contentUrl={contentUrl} showImage={file => setImage({ file, id })}
                   taskActions={taskActions}
-                  markRead={!sidebar && !panel && !image && !(extensions && drawer) && (!selectedSubagent || desktop) && !read.isError && conversation?.id === id ? markRead : undefined}
+                  markRead={!sidebar && !rail.floating && !panel && !image && !(extensions && drawer) && (!selectedSubagent || desktop) && !read.isError && conversation?.id === id ? markRead : undefined}
                   openHistory={runId => setPanel({ kind: 'history', target: runId })} answering={questionId => !!pending[`answer:${questionId}`] || unknown.some(receipt => (receipt.args.input as Record<string, unknown>).questionId === questionId)}
                   answer={(questionId, answer) => control('answer', { questionId, answer, runId: active?.runId }, `answer:${questionId}`)} /></div>
                 {unknown.filter(item => item.args.kind !== 'send' && item.args.kind !== 'message').map(item => <div key={item.requestKey} className="chat-column">{receiptText(item.requestKey)}</div>)}

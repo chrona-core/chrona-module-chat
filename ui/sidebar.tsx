@@ -8,6 +8,7 @@ import type { Catalog, Conversation, ConversationRunState, ConversationSummary, 
 import { menu, workspaceLabel, type Panel } from './workbench-controls';
 
 type Props = {
+  controls?: React.ReactNode; summary?: string;
   id: string; active?: Conversation['active']; rows: ConversationSummary[]; projects: Project[]; catalog?: Catalog;
   projectsLoading: boolean; projectsFailed: boolean; retryProjects(): void;
   search: string; setSearch(value: string): void; filter: string; setFilter(value: string): void; archived: boolean; setArchived(value: boolean): void;
@@ -28,7 +29,7 @@ function groupRunState(rows: ConversationSummary[]): 'waiting' | 'running' | und
   if (rows.some(row => row.runState === 'running')) return 'running';
   return undefined;
 }
-export function Sidebar({ id, desktop, extraActions, active, rows, projects, catalog, search, setSearch, filter, setFilter, archived, setArchived,
+export function Sidebar({ controls, summary, id, desktop, extraActions, active, rows, projects, catalog, search, setSearch, filter, setFilter, archived, setArchived,
   loading, failed, retry, projectsLoading, projectsFailed, retryProjects, pending, select, edit, setSidebar, setPanel, selectProject, pinProject, editProjectArchive }: Props) {
   const t = useTranslation();
   const searchInput = useRef<HTMLInputElement>(null);
@@ -127,7 +128,8 @@ export function Sidebar({ id, desktop, extraActions, active, rows, projects, cat
     const recentRows = unpinnedOutsideProjects.filter(row => !row.origin);
     return <div className="chat-sidebar">
       <div className="chat-sidebar-top"><div className="chat-actions"><Button variant="primary" onClick={() => select()}><Plus />{t('新对话')}</Button>
-      <Button variant="outline" aria-label={t('新建项目')} title={t('新建项目')} onClick={() => { setSidebar(false); setPanel({ kind: 'project-create' }); }}><FolderPlus /></Button></div>
+      <Button variant="outline" aria-label={t('新建项目')} title={t('新建项目')} onClick={() => { setSidebar(false); setPanel({ kind: 'project-create' }); }}><FolderPlus /></Button>{controls}</div>
+      {summary && <div className="chat-rail-summary">{summary}</div>}
       <div className="chat-search-box">
         <span className="chat-search-icon" aria-hidden="true"><Search size={14} /></span>
         <Input ref={searchInput} aria-label={t('搜索对话')} placeholder={t('搜索对话')} maxLength={300} value={search} onChange={event => setSearch(event.target.value)} />
