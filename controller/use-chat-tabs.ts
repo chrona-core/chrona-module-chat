@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useModuleHost } from '@chrona/web-ui';
 import type { Conversation, ConversationSummary, ProjectBinding } from '../view-types';
 
@@ -8,7 +8,7 @@ type DraftOptions = {
   workspace?: { projectId?: string; binding: ProjectBinding; providerId?: string };
 };
 type Tab = { key: string; id?: string; preview?: boolean; pinned?: boolean; options?: DraftOptions };
-type Session = { open: Tab[]; closed: Tab[] };
+type Session = { activeKey?: string; open: Tab[]; closed: Tab[] };
 const fresh = (options?: DraftOptions): Tab => ({ key: `draft:${crypto.randomUUID()}`, options });
 
 function restore(key: string): Session {
@@ -25,29 +25,36 @@ export function useChatTabs(rows: ConversationSummary[] | undefined, onSelect: (
   const storageKey = `chrona.chat.tabs.${host.moduleId}`;
   const [session, setSession] = useState(() => restore(storageKey));
   const params = new URL(useLocation(), location.origin).searchParams;
-  const id = fixedId ?? params.get('conversation') ?? '';
+  const requested = fixedId ?? params.get('conversation');
   const draft = params.get('draft');
-  // Consume an explicit new-chat link once. Reloading its replacement restores that draft.
-  const newChat = params.get('new') === '1' && !id && !draft;
-  const [initialDraft] = useState(() => newChat && session.open.some(tab => !tab.id) ? fresh() : undefined);
-  const current: Tab = (newChat ? initialDraft : undefined) ?? session.open.find(tab => id ? tab.id === id : !tab.id && tab.key === (draft ?? ''))
-    ?? (id ? { id, key: id } : { key: '' });
+  const newChat = params.get('new') === '1' && !requested && draft === null;
+  const resume = !requested && draft === null && !newChat;
+  const lastKey = useRef(session.activeKey);
+  const previous = session.open.find(tab => tab.key === lastKey.current)
+    ?? session.open.find(tab => tab.id) ?? session.open[0];
+  const blank = useMemo(() => newChat ? fresh() : undefined, [newChat]);
+  const current: Tab = requested ? session.open.find(tab => tab.id === requested) ?? { id: requested, key: requested }
+    : resume && previous ? previous
+    : draft !== null ? session.open.find(tab => !tab.id && tab.key === draft) ?? previous ?? { key: '' }
+    : blank && session.open.length ? blank : { key: '' };
+  const id = current.id ?? '';
   const open = session.open.includes(current) ? session.open : [...session.open, current];
   const selection = useRef(current.key);
   const activeKey = current.key;
   useEffect(() => {
     selection.current = activeKey;
-    if (newChat) navigate(current, true);
+    lastKey.current = activeKey;
+    if (newChat || (resume && activeKey)) navigate(current, true);
     setSession(prev => {
       if (prev.open.some(tab => tab.key === activeKey)) return prev;
       return { open: [...prev.open, current], closed: prev.closed.filter(tab => tab.key !== activeKey && (!id || tab.id !== id)) };
     });
-  }, [activeKey, id, newChat]);
+  }, [activeKey, id, newChat, resume]);
   useEffect(() => {
     if (fixedId) return;
-    try { sessionStorage.setItem(storageKey, JSON.stringify(session)); }
+    try { sessionStorage.setItem(storageKey, JSON.stringify({ ...session, activeKey })); }
     catch (error) { console.warn('Chat tab persistence failed', error); }
-  }, [session, storageKey]);
+  }, [session, storageKey, activeKey, fixedId]);
   useEffect(() => {
     if (!rows) return;
     const visible = new Set(rows.map(row => row.id));
@@ -62,7 +69,7 @@ export function useChatTabs(rows: ConversationSummary[] | undefined, onSelect: (
     const url = new URL(location.href);
     for (const key of ['new', 'conversation', 'draft']) url.searchParams.delete(key);
     if (tab.id) url.searchParams.set('conversation', tab.id);
-    else if (tab.key) url.searchParams.set('draft', tab.key);
+    else url.searchParams.set('draft', tab.key);
     host.navigate(url.pathname + url.search, replace);
     onSelect(tab.id ?? '');
   }

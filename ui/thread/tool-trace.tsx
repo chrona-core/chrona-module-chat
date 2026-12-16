@@ -34,16 +34,72 @@ export function renderInlineTable(input: MarkdownTableInput, fallback: ReactNode
   return <InlineRenderer input={input} fallback={fallback} />;
 }
 
-function ToolGroup({ total, complete, failed, children }: { total: number; complete: number; failed: number; children: ReactNode }) {
+type Steps = Extract<ReturnType<typeof runTranscriptBlocks>[number], { kind: 'tools' }>['steps'];
+type Translate = ReturnType<typeof useTranslation>;
+const actions = new Map<string, Parameters<Translate>[0]>([
+  ['read', '正在读取'], ['edit', '正在修改'], ['write', '正在写入'], ['bash', '正在执行'],
+  ['grep', '正在搜索'], ['find', '正在搜索'], ['web.search_query', '正在搜索'],
+  ['m_mail_inbox', '正在读取收件箱'], ['m_files_list', '正在浏览文件'], ['m_remind_create', '正在创建提醒'],
+  ['m_chat_delegate', '正在委派任务'], ['m_image_generation_generate', '正在生成图片'],
+  ['hindsight_search_knowledge_pages', '正在检索项目记忆'], ['codemode', '正在处理'],
+]);
+export function toolLabel(step: Steps[number], t: Translate, live: boolean) {
+  const name = step.call?.tool || step.result?.tool || t('工具执行');
+  const action = actions.get(name);
+  const label = live && action ? t(action) : name;
+  const args = parseToolArgs(step.call?.args);
+  if (!args || typeof args !== 'object') return label;
+  // Keep free-form arguments, command tails and private text out of compact previews.
+  if (name === 'tool_batch' && 'calls' in args && Array.isArray(args.calls)) return t('{0} 次工具调用', args.calls.length);
+  if (name === 'bash' && 'command' in args && typeof args.command === 'string') {
+    const command = args.command.trim().match(/^[\w.-]+/u)?.[0];
+    return command ? label + ' · ' + command : label;
+  }
+  if (['read', 'edit', 'write', 'find', 'grep'].includes(name)) {
+    const path = 'path' in args ? args.path : 'file_path' in args ? args.file_path : undefined;
+    const file = typeof path === 'string' && path.split(/[\\/]/).pop();
+    if (file) return label + ' · ' + file;
+  }
+  return action && live && ['正在读取', '正在修改', '正在写入', '正在搜索', '正在执行', '正在处理'].includes(action) ? label + ' · ' + name : label;
+}
+function Elapsed({ at }: { at: string }) {
   const t = useTranslation();
-  if (total === 1) return <Trace>{children}</Trace>;
-  const running = total - complete - failed;
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  const seconds = Math.floor((now - Date.parse(at)) / 1000);
+  return seconds > 0 ? <small>{t('{0} 秒', seconds)}</small> : null;
+}
+function ToolGroup({ steps, ended, live, children }: { steps: Steps; ended: boolean; live: boolean; children: ReactNode }) {
+  const t = useTranslation();
+  const pending = ended ? [] : steps.filter(step => !step.result);
+  const failed = steps.filter(step => step.result?.error || (!step.result && ended));
+  const complete = steps.length - pending.length - failed.length;
+  const counts = new Map<Parameters<Translate>[0], number>();
+  for (const { call, result } of steps) {
+    if (!result || result.error) continue;
+    const name = call?.tool ?? result.tool;
+    const category = name === 'read' ? '读取 {0} 次' : name === 'bash' ? '命令 {0} 次'
+      : name === 'edit' || name === 'write' ? '修改 {0} 次' : name === 'grep' || name === 'find' ? '搜索 {0} 次' : undefined;
+    if (category) counts.set(category, (counts.get(category) ?? 0) + 1);
+  }
+  if (steps.length === 1) return <Trace>{children}</Trace>;
   return <details className="chat-tool-group">
     <summary>
-      <strong>{t('{0} 次工具调用', total)}</strong>
+      <strong>{t('{0} 次工具调用', steps.length)}</strong>
       {complete > 0 && <span>{t('{0} 项完成', complete)}</span>}
-      {running > 0 && <span>{t('{0} 项执行中', running)}</span>}
-      {failed > 0 && <span className="chat-run-error">{t('{0} 项失败', failed)}</span>}
+      {pending.length > 0 && <span>{live ? t('{0} 项执行中', pending.length) : t('等待工具结果')}</span>}
+      {failed.length > 0 && <span className="chat-run-error">{t('{0} 项失败', failed.length)}</span>}
+      {!pending.length && counts.size > 0 && <span className="chat-tool-kinds">{[...counts].map(([key, n]) => t(key, n)).join(' · ')}</span>}
+      {pending.slice(0, 3).map(({ call }, i) => <span className="chat-tool-preview" key={call?.callId ?? i}>
+        {live && <i className="chat-pulse" aria-hidden="true" />}<b>{toolLabel({ call }, t, live)}</b>
+        {live && call?.at && <Elapsed at={call.at} />}
+      </span>)}
+      {pending.length > 2 && <span className="chat-more-narrow">{t('另有 {0} 项', pending.length - 2)}</span>}
+      {pending.length > 3 && <span className="chat-more-wide">{t('另有 {0} 项', pending.length - 3)}</span>}
+      {failed.map((step, i) => <span className="chat-tool-failure chat-run-error" key={i}>× {toolLabel(step, t, false)}</span>)}
     </summary>
     <Trace>{children}</Trace>
   </details>;
@@ -121,8 +177,8 @@ export const ReplyMarkdown = memo(function ReplyMarkdown({ content, onFileLink, 
     onLinkClick={onFileLink ? href => onFileLink(href, providerId, runId) : undefined} />;
 });
 
-export function RunContent({ blocks, run, conversationId, fallback, openHistory, onFileLink, baseDir, unread, taskActions, renderUser }: {
-  blocks: ReturnType<typeof runTranscriptBlocks>; run: Run; conversationId?: string; fallback?: string; openHistory(runId: string): void; onFileLink?: FileLinkClick; baseDir?: string; unread?: boolean;
+export function RunContent({ blocks, live = false, run, conversationId, fallback, openHistory, onFileLink, baseDir, unread, taskActions, renderUser }: {
+  blocks: ReturnType<typeof runTranscriptBlocks>; live?: boolean; run: Run; conversationId?: string; fallback?: string; openHistory(runId: string): void; onFileLink?: FileLinkClick; baseDir?: string; unread?: boolean;
   taskActions: TaskActions;
   renderUser?(item: TranscriptUser): ReactNode;
 }) {
@@ -133,10 +189,8 @@ export function RunContent({ blocks, run, conversationId, fallback, openHistory,
   </div>;
   return <>
     {blocks.map((block, index) => <Fragment key={index}>
-      {block.kind === 'text' ? renderText(block.text) : block.kind === 'thinking' ? <Reasoning text={block.text} running={!!block.partial} />
-        : block.kind === 'user' ? renderUser?.(block.item) : block.kind === 'subagents' ? <SubagentCard items={block.items} actions={taskActions} /> : <ToolGroup total={block.steps.length}
-        complete={block.steps.filter(step => step.result && !step.result.error).length}
-        failed={block.steps.filter(step => step.result?.error || (!step.result && run.ended)).length}>
+      {block.kind === 'text' ? renderText(block.text) : block.kind === 'thinking' ? <Reasoning text={block.text} running={live && !!block.partial} />
+        : block.kind === 'user' ? renderUser?.(block.item) : block.kind === 'subagents' ? <SubagentCard items={block.items} actions={taskActions} /> : <ToolGroup steps={block.steps} ended={!!run.ended} live={live}>
         {block.steps.map(({call, result}, i) => {
           const key = call?.callId ?? result?.callId ?? i;
           const toolName = call?.tool || result?.tool || t('工具执行');
@@ -146,9 +200,9 @@ export function RunContent({ blocks, run, conversationId, fallback, openHistory,
           const hasError = result?.error || (!result && run.ended);
           const imagePath = run.providerId && (result || run.ended) && !result?.error ? readImagePath(call?.tool, call?.args) : undefined;
           const output = result ? result.text || (imagePath ? undefined : t('无输出')) : call?.output || (hasError ? t('未收到工具结果') : undefined);
-          const line = <TraceLine status={hasError ? 'error' : !result ? 'running' : undefined}>
+          const line = <TraceLine status={hasError ? 'error' : !result && live ? 'running' : undefined}>
             <Terminal aria-hidden="true" /><strong>{toolName}</strong>{summary && <code title={args}>{summary}</code>}
-            <span className={hasError ? 'chat-run-error' : 'chat-tool-status'}>{t(hasError ? '失败' : result ? '已完成' : '执行中')}</span>
+            <span className={hasError ? 'chat-run-error' : 'chat-tool-status'}>{t(hasError ? '失败' : result ? '已完成' : live ? '执行中' : '等待工具结果')}{!result && live && call?.at && <Elapsed at={call.at} />}</span>
           </TraceLine>;
           let details: ReactNode;
           if (output !== undefined) {

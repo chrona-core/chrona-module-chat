@@ -462,7 +462,7 @@ function Workbench({ drafts, side }: { drafts: ReturnType<typeof useDraftStorage
               {displayNew ? <>
                 <h2 className="chat-column">{t('有什么想一起做？')}</h2>
               </> : <>
-                <div className="chat-scroller"><Thread key={id} sending={startingSend} quote={text => {
+                <div className="chat-scroller"><Thread key={id} paused={disconnected || stopping || remoteOffline || read.isError} sending={startingSend} quote={text => {
                   const before = getDraft();
                   changeDraft((before ? before + '\n\n' : '') + text.replace(/^/gm, '> ') + '\n\n');
                   composerInput.current?.focus();

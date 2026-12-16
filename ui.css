@@ -174,7 +174,25 @@
 .chat-reply-actions:has(button) { margin-block-start: 6px; gap: 2px; }
 .chat-reply-actions > span { display: inline-flex; }
 .chat-reply-status { gap: 8px; font-size: 14px; min-block-size: 28px; }
-.chat-reply-status .ui-spinner { color: var(--accent); }
+.chat-pulse { display: inline-block; flex: none; inline-size: 8px; block-size: 8px; border-radius: 50%; background: var(--accent); }
+.chat-progress-end { block-size: 1px; margin-block-start: -16px; }
+.chat-scroller:has(.chat-progress-jump) .scroll-new-content { display: none; }
+.chat-scroller .chat-progress-jump { flex: none; max-inline-size: 100%; align-self: center; color: var(--muted); }
+.chat-progress-jump span, .chat-tool-preview b, .chat-tool-failure { min-inline-size: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.chat-tool-group { container-type: inline-size; }
+.chat-tool-group > summary .chat-tool-preview { display: flex; align-items: center; gap: 8px; margin-block-start: 5px; }
+.chat-tool-preview b { font-weight: 500; }
+.chat-tool-preview small, .chat-tool-status small { margin-inline-start: 6px; font-variant-numeric: tabular-nums; }
+.chat-tool-group .chat-tool-failure, .chat-tool-kinds { display: block; }
+.chat-tool-group .chat-more-narrow, .chat-tool-group[open] > summary :is(.chat-tool-preview, .chat-tool-failure, .chat-more-wide, .chat-more-narrow) { display: none; }
+@container (width < 520px) {
+  .chat-tool-group > summary .chat-tool-preview ~ .chat-tool-preview ~ .chat-tool-preview, .chat-tool-group .chat-more-wide { display: none; }
+  .chat-tool-group:not([open]) .chat-more-narrow { display: inline; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .chat-pulse, .chat-trace-line[data-status="running"] > svg { animation: chat-working 1.2s ease-in-out infinite alternate; }
+  @keyframes chat-working { from { opacity: .45; scale: .82; } to { opacity: 1; scale: 1; } }
+}
 @media (prefers-reduced-motion: no-preference) {
   .chat-thread .message-user:has(+ .chat-reply-status) { animation: chat-arrive 140ms ease-out; }
   @keyframes chat-arrive { from { opacity: .6; translate: 0 3px; } }

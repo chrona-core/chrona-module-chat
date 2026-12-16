@@ -52,7 +52,7 @@ export type TranscriptUser = { kind: 'user'; inputDigest: string; inputId?: stri
 export type TranscriptItem = { id?: string } & (
   | { kind: 'text'; text: string; messageId?: string; partial?: boolean; thinking?: true }
   | TranscriptUser
-  | { kind: 'tool'; tool?: string; args?: string; output?: string; callId?: string; messageId?: string; subagent?: SubagentProjection }
+  | { kind: 'tool'; at?: string; tool?: string; args?: string; output?: string; callId?: string; messageId?: string; subagent?: SubagentProjection }
   | { kind: 'result'; text?: string; tool?: string; error?: boolean; callId?: string; batchDetails?: unknown; subagent?: SubagentProjection }
 );
 export type ChatMessage = { id: string; role: string; text: string; at?: string; attachments?: Attachment[]; run?: Run; runId?: string; channelNotice?: boolean };
