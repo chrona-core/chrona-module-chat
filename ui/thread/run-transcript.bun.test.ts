@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import type { TranscriptItem } from '../../view-types';
-import { runTranscriptBlocks, runUserMessages } from './run-transcript';
+import { indexInputs, runTranscriptBlocks, runUserMessages } from './run-transcript';
 
 test('uses message IDs for adjacent model outputs and places each footer after its body', () => {
   const parts = [
@@ -55,7 +55,10 @@ test('[CHAT-023] keeps confirmed additions between model blocks and unmatched in
   const confirmed = { id: 'confirmed', runId: 'run', role: 'user', text: 'Steer' };
   const pending = { id: 'waiting', runId: 'run', role: 'user', text: 'Wait' };
   expect(runTranscriptBlocks(transcript).map(block => block.kind)).toEqual(['text', 'user', 'text']);
-  const result = runUserMessages({ runId: 'run', transcript }, [confirmed, pending]);
+  expect(runTranscriptBlocks(transcript)).toBe(runTranscriptBlocks(transcript));
+  expect(runTranscriptBlocks([...transcript])).not.toBe(runTranscriptBlocks(transcript));
+  const groups = indexInputs([confirmed, pending, { ...pending, runId: 'other' }]);
+  const result = runUserMessages({ runId: 'run', transcript }, groups);
   expect(result.confirmed.get(user)).toEqual(confirmed);
   expect(result.unconfirmed).toEqual([pending]);
 });

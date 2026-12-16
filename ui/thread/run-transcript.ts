@@ -17,13 +17,24 @@ export function subagentGroupStatus(items: SubagentProjection[]): SubagentStatus
   return statusPriority.find(status => items.some(item => item.status === status));
 }
 
-export function runUserMessages(run: Run, messages: ChatMessage[]) {
-  const supplements = run.runId ? messages.filter(message => message.role === 'user' && message.runId === run.runId) : [];
+export function indexInputs(messages: ChatMessage[]) {
+  const groups = new Map<string, ChatMessage[]>();
+  for (const message of messages) {
+    if (message.role !== 'user' || !message.runId) continue;
+    const group = groups.get(message.runId);
+    if (group) group.push(message); else groups.set(message.runId, [message]);
+  }
+  return groups;
+}
+
+export function runUserMessages(run: Run, groups: ReturnType<typeof indexInputs>) {
+  const supplements = run.runId ? groups.get(run.runId) ?? [] : [];
+  const byId = new Map(supplements.map(message => [message.id, message]));
   const confirmed = new Map<TranscriptUser, ChatMessage>();
   const matched = new Set<string>();
   for (const item of run.transcript ?? []) {
     if (item.kind !== 'user' || !item.inputId || matched.has(item.inputId)) continue;
-    const message = supplements.find(message => message.id === item.inputId);
+    const message = byId.get(item.inputId);
     if (!message) continue;
     confirmed.set(item, message);
     matched.add(message.id);
@@ -31,7 +42,11 @@ export function runUserMessages(run: Run, messages: ChatMessage[]) {
   return { confirmed, unconfirmed: supplements.filter(message => !matched.has(message.id)) };
 }
 
+// Query snapshots are immutable. A new transcript (including a corrected result) gets its own entry.
+const parsed = new WeakMap<TranscriptItem[], Block[]>();
 export function runTranscriptBlocks(transcript: TranscriptItem[]) {
+  const cached = parsed.get(transcript);
+  if (cached) return cached;
   const timeline: (Timeline & { messageId?: string })[] = [];
   const calls = new Map<string, ToolStep>();
   const callsByTool = new Map<string, ToolStep[]>();
@@ -118,6 +133,7 @@ export function runTranscriptBlocks(transcript: TranscriptItem[]) {
       previous.steps.push(...block.steps);
     } else grouped.push(block);
   }
+  if (transcript.length) parsed.set(transcript, grouped);
   return grouped;
 }
 

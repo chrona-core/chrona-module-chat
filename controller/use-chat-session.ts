@@ -58,7 +58,15 @@ export function useChatSession({ onSelect, closePanel, chooseModel, drafts, fixe
   });
   const catalog = { ...directory, data: directory.data && { ...directory.data, configs },
     refetch: () => query.invalidateQueries({ queryKey: [...base, 'catalog'] }) };
-  const read = useModuleQuery<Conversation>('read', makeRead(id), { enabled: !!id, staleTime: 0, placeholderData: undefined, refetchOnWindowFocus: false, refetchOnReconnect: false });
+  const reuseMs = 15_000;
+  function preload(target: string) {
+    const args = makeRead(target);
+    const queryKey = [...base, 'read', args];
+    if (target === id || query.getQueryData(queryKey) || host.eventsDisconnected) return;
+    void query.prefetchQuery({ queryKey, queryFn: () => host.call<Conversation>('read', args), retry: false });
+  }
+  const read = useModuleQuery<Conversation>('read', makeRead(id), { enabled: !!id,
+    staleTime: query.getQueryData<Conversation>([...base, 'read', makeRead(id)])?.active || host.eventsDisconnected ? 0 : reuseMs, placeholderData: undefined, refetchOnWindowFocus: false, refetchOnReconnect: false });
   type Stream = { id: string; runId: string; sequence: number; text: string };
   const [stream, setStream] = useState<Stream>();
   const streamRef = useRef<Stream | undefined>(undefined);
@@ -135,6 +143,7 @@ export function useChatSession({ onSelect, closePanel, chooseModel, drafts, fixe
     if (typeof target !== 'string') return;
     const filter = { queryKey: [...base, 'read', makeRead(target)], exact: true };
     if (target === id) void query.invalidateQueries(filter);
+    else if (!fixedId) void query.invalidateQueries({ ...filter, refetchType: 'none' });
     if (!fixedId && (payload as { list?: boolean }).list) void query.invalidateQueries({ queryKey: [...base, 'list'] });
   });
   function cache(row: Conversation) {
@@ -441,7 +450,7 @@ export function useChatSession({ onSelect, closePanel, chooseModel, drafts, fixe
       localPreviews.push({ id: command.key, role: 'user', text: snapshot?.draft ?? String(command.input.text), runId, attachments: conversation?.attachments.filter(file => snapshot?.attachmentIds.includes(file.id)) });
     }
   }
-  return { id, tabs, draftId, draftEdits, uploading, readDraft, list, read, catalog, projectList, conversation: visibleConversation, active, getDraft, subscribeDraft, workspace, projects, eligible, providerId, model,
+  return { id, tabs, preload, draftId, draftEdits, uploading, readDraft, list, read, catalog, projectList, conversation: visibleConversation, active, getDraft, subscribeDraft, workspace, projects, eligible, providerId, model,
     providerConfig, remoteOffline, modelLabel: modelOption?.label, effort: modelOption?.effort, thinking, chooseThinking,
     telemetry: providerTelemetry(conversation), api, action, pending, error: error || (unsaved.has(draftId) ? t('草稿未能保存，刷新页面会丢失本次编辑。') : ''), setError,
     unresolvedCreation, changeQueue, unknown, stopUnknown, stopping, startingSend, sendBlocked, requiresText, send, select, edit, editDraft, deleteConversation, resetContext,

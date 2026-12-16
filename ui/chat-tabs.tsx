@@ -6,13 +6,16 @@ import { useTranslation } from '../locale';
 import type { ChatTabs } from '../controller/use-chat-tabs';
 import type { ConversationSummary } from '../view-types';
 
-export function ChatTabBar({ tabs, rows, conversation, subscribe, read, mobile, split, dismiss }: {
+export function ChatTabBar({ tabs, rows, conversation, subscribe, read, mobile, split, dismiss, preload }: {
   conversation?: { id: string; title: string } | null;
-  mobile?: boolean; split?(id: string): void; dismiss?(): void;
+  preload(id: string): void; mobile?: boolean; split?(id: string): void; dismiss?(): void;
   tabs: ChatTabs; rows: ConversationSummary[]; subscribe(fn: () => void): () => void; read(key: string): string;
 }) {
   const t = useTranslation();
   const active = useRef<HTMLButtonElement>(null);
+  const hover = useRef<number | undefined>(undefined);
+  const clearHover = () => window.clearTimeout(hover.current);
+  useEffect(() => clearHover, []);
   const moving = useRef<string | null>(null);
   const summaries = new Map(rows.map(row => [row.id, row]));
   const { current, lastClosed } = tabs;
@@ -46,7 +49,11 @@ export function ChatTabBar({ tabs, rows, conversation, subscribe, read, mobile, 
           if (event.button === 1 && !tab.pinned) tabs.close(tab.key);
         }}>
           <Button type="button" size="xs" variant="ghost" className="chat-tab-select" ref={selected ? active : undefined} aria-current={selected ? 'page' : undefined}
-            title={title} onClick={() => { tabs.activate(tab); dismiss?.(); }} onDoubleClick={() => tabs.retain(tab.key)}>
+            onPointerEnter={event => {
+              const target = tab.id;
+              if (target && !selected && event.pointerType === 'mouse') hover.current = window.setTimeout(() => preload(target), 150);
+            }} onPointerLeave={clearHover}
+            title={title} onClick={() => { clearHover(); tabs.activate(tab); dismiss?.(); }} onDoubleClick={() => tabs.retain(tab.key)}>
             {row?.unread && <span className="chat-unread-dot" role="img" aria-label={t('未读回复')} />}
             {state && <span role="img" aria-label={status} title={status} className="chat-run-dot" data-state={state}>
               {state === 'running' && <span className="ui-spinner" />}

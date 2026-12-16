@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useVirtualizer, observeElementOffset } from '@tanstack/react-virtual';
+import { useCallback, useImperativeHandle, useLayoutEffect, useMemo, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from '../../locale';
 import { Quote } from 'lucide-react';
 import { Button, ConversationKit, DecisionCard, InlineRenderer, Input, Textarea } from '@chrona/web-ui';
@@ -7,7 +8,7 @@ import type { Attachment, ChatMessage, Conversation, Run } from '../../view-type
 import { latestUsage } from '../../controller/provider-telemetry';
 import { CopyReplyButton, MessageFooter } from './message-footer';
 import { ReplyMarkdown, RunContent, toolLabel, type FileLinkClick } from './tool-trace';
-import { liveTextTail, runTranscriptBlocks, runUserMessages } from './run-transcript';
+import { type indexInputs, liveTextTail, runTranscriptBlocks, runUserMessages } from './run-transcript';
 import type { TaskActions } from './subagent-card';
 
 const { MessageScroller, MessageItem, UserBubble } = ConversationKit;
@@ -47,7 +48,11 @@ function ReplyStatus({ sending = false, label }: { sending?: boolean; label?: st
   return <div className="chat-reply-status" role="status"><span className="chat-pulse" aria-hidden="true" />{label ?? t(sending ? '正在发送…' : '正在准备回复…')}</div>;
 }
 
-export function Thread({ paused, sending, quote, positionKey, conversation, messages, contentUrl, showImage, answer, answering, openHistory, receipt, onFileLink, markRead, taskActions }: {
+export const longHistory = 100;
+
+export function Thread({ jump, inputIndex, pending, receipts, paused, sending, quote, positionKey, conversation, messages, contentUrl, showImage, answer, answering, openHistory, receipt, onFileLink, markRead, taskActions }: {
+  jump: React.Ref<((messageId: string) => void)>; inputIndex: ReturnType<typeof indexInputs>;
+  pending: Record<string, boolean>; receipts: string;
   paused: boolean; sending: boolean; quote(text: string): void; positionKey: string; conversation?: Conversation; messages: ChatMessage[]; contentUrl(file: Attachment): string; showImage(file: Attachment): void;
   answer(id: string, value: unknown): void; answering(id: string): boolean; openHistory(runId: string): void;
   receipt(id: string): ReactNode;
@@ -62,6 +67,44 @@ export function Thread({ paused, sending, quote, positionKey, conversation, mess
     return top !== null && Number.isFinite(Number(top)) ? Number(top) : undefined;
   });
   const id = conversation?.id;
+  const active = conversation?.active;
+  const history = useMemo(() => messages.filter(message => message.role !== 'user' || !message.runId), [messages]);
+  // Keep the latest turn keyed alongside the live reply so completion preserves open tools.
+  const virtualized = history.length >= longHistory;
+  const count = virtualized ? history.length - 1 : 0;
+  const events = useRef({ quote, showImage, openHistory, taskActions });
+  useLayoutEffect(() => { events.current = { quote, showImage, openHistory, taskActions }; });
+  const keyAt = useCallback((index: number) => history[index].id, [history]);
+  const list = useVirtualizer<HTMLDivElement, HTMLDivElement, string>({
+    enabled: virtualized, count, getItemKey: keyAt, overscan: 5, gap: 16,
+    getScrollElement: () => thread.current?.closest<HTMLDivElement>('.renderer-scroll-area') ?? null,
+    estimateSize: i => history[i].role === 'user' ? 78 : 140,
+    initialRect: { width: 0, height: 800 }, initialOffset: initialTop ?? 0,
+    // The shared scroller owns restoration and following. Keep its initial write on mount.
+    scrollToFn: (offset, options, instance) => {
+      const view = instance.scrollElement;
+      if (view && (options.behavior || options.adjustments)) view.scrollTop = offset + (options.adjustments ?? 0);
+    },
+    observeElementOffset: (instance, notify) => {
+      // React Activity can reconnect at the same offset without firing a scroll event.
+      notify(instance.scrollElement?.scrollTop ?? 0, false);
+      return observeElementOffset(instance, notify);
+    },
+  });
+  const rows = virtualized ? list.getVirtualItems() : [];
+  useImperativeHandle(jump, () => messageId => {
+    const message = messages.find(entry => entry.id === messageId);
+    const index = history.findIndex(entry => entry.id === messageId || (message?.runId && entry.run?.runId === message.runId));
+    const article = () => thread.current?.querySelector('[data-chat-message="' + CSS.escape(messageId) + '"]')?.closest('article');
+    const target = article();
+    if (target) target.scrollIntoView({ block: 'center' });
+    else if (virtualized && index >= 0) {
+      const view = list.scrollElement;
+      const offset = list.getOffsetForIndex(index, 'center');
+      if (view && offset) view.scrollTop = offset[0];
+      requestAnimationFrame(() => article()?.scrollIntoView({ block: 'center' }));
+    }
+  });
   const unreadReplyId = conversation?.unread ? conversation.latestCompletedReply?.id : undefined;
   useEffect(() => {
     if (!thread.current || !id || !unreadReplyId || !markRead) return;
@@ -91,11 +134,10 @@ export function Thread({ paused, sending, quote, positionKey, conversation, mess
       document.removeEventListener('visibilitychange', observeVisible);
       observer.disconnect();
     };
-  }, [id, unreadReplyId, markRead]);
-  const active = conversation?.active;
+  }, [id, unreadReplyId, markRead, rows[0]?.index, rows.at(-1)?.index]);
   const live = !!active && !paused && !active.ended && !active.stopRequested && !active.error && !active.executionError &&
     !active.interactions?.some(item => item.status === 'pending');
-  const activeBlocks = runTranscriptBlocks(active?.transcript ?? []);
+  const activeBlocks = active?.transcript ? runTranscriptBlocks(active.transcript) : [];
   const tools = activeBlocks.flatMap(block => block.kind === 'tools' ? block.steps.filter(step => !step.result) : []);
   const latest = activeBlocks.at(-1);
   const progress = !live ? undefined : tools.length ? toolLabel(tools[0]!, t, true) + (tools.length > 1 ? ' · ' + t('{0} 项执行中', tools.length) : '')
@@ -120,17 +162,55 @@ export function Thread({ paused, sending, quote, positionKey, conversation, mess
         const selection = window.getSelection();
         const article = event.currentTarget.closest('article');
         const selected = selection && article?.contains(selection.anchorNode) && article.contains(selection.focusNode) ? selection.toString() : '';
-        quote(selected.trim() || text);
+        events.current.quote(selected.trim() || text);
       }}><Quote size={13} aria-hidden="true" /></Button>}</span>;
   }
   const renderUser = (message: ChatMessage, at = message.at) => <UserBubble key={message.id} author={t('你')} time={at} actions={quoteButton(message, message.text)}>
     {message.text && <p className="chat-user-text">{message.text}</p>}
-    {message.attachments?.map(file => <Button key={file.id} variant="outline" size="sm" className="chat-thumbnail" onClick={() => showImage(file)}><img src={contentUrl(file)} alt="" />{file.name}</Button>)}
+    {message.attachments?.map(file => <Button key={file.id} variant="outline" size="sm" className="chat-thumbnail" onClick={() => events.current.showImage(file)}><img src={contentUrl(file)} alt="" />{file.name}</Button>)}
     {receipt(message.id)}
   </UserBubble>;
-  const turns = messages.filter(message => message.role !== 'user' || !message.runId);
-  // Keep the same keyed React subtree when the active run becomes history.
-  if (active) turns.push({ id: active.runId ?? 'pending', role: 'assistant', text: '', run: active });
+  function renderTurn(message: ChatMessage) {
+    const running = active && message.run === active;
+    if (message.role === 'user') return renderUser(message);
+    const inputs = message.run && runUserMessages(message.run, inputIndex);
+    const blocks = running ? activeBlocks : message.run?.transcript ? runTranscriptBlocks(message.run.transcript) : [];
+    const copyable = runPlainText(message.run, message.text, blocks);
+    const outputs = blocks.flatMap(({ output }) => output?.text.trim() && output.text !== copyable ? [output.text] : []);
+    const unread = message.role === 'assistant' && message.id === unreadReplyId;
+    const plain = !message.run && message.role !== 'user' && <div data-chat-unread-output={unread ? '' : undefined}>
+      <ReplyMarkdown content={message.text} onFileLink={onFileLink} complete />
+    </div>;
+    return <MessageItem key={message.id} author={t('助手')} time={message.at}>
+      {message.run ? <RunContent live={!!running && live} blocks={blocks} run={message.run} conversationId={id} fallback={message.text} openHistory={target => events.current.openHistory(target)} onFileLink={onFileLink} baseDir={conversation?.workspace?.path} unread={unread} taskActions={{ ...taskActions,
+        inspect: item => events.current.taskActions.inspect(item), openConversation: target => events.current.taskActions.openConversation(target),
+        stop: target => events.current.taskActions.stop(target), locate: item => events.current.taskActions.locate(item),
+      }}
+        renderUser={item => {
+          const input = inputs?.confirmed.get(item);
+          return input && <div className="chat-run-user">{renderUser(input, item.at || input.at)}</div>;
+        }} /> : plain}
+      {running && progress && <ReplyStatus label={progress} />}
+      {message.run?.interactions?.filter(item => item.status === 'pending' ? running : item.source === 'tool-confirmation').map(item => <div key={item.id} id={running && item.status === 'pending' ? 'chat-question-' + item.id : undefined} tabIndex={-1}>
+        <Question item={item} disabled={!running || answering(item.id)} answer={answer.bind(null, item.id)} />
+      </div>)}
+      <div className="chat-reply-actions"><CopyReplyButton text={copyable} outputs={outputs} />{quoteButton(message, copyable)}</div>
+      {!running && <>
+      {message.attachments?.map(file => <Button key={file.id} variant="outline" size="sm" className="chat-thumbnail" onClick={() => events.current.showImage(file)}><img src={contentUrl(file)} alt="" />{file.name}</Button>)}
+      {inputs?.unconfirmed.map(input => <div key={input.id} className="chat-receipt"><strong>{t('未确认插入')}</strong> <span className="chat-user-text">{input.text}</span>{receipt(input.id)}</div>)}
+      <MessageFooter usage={latestUsage(message.run)} />
+      {receipt(message.id)}
+      {message.run?.ended && message.run.runId && <div className="chat-turn-footer chat-actions">
+        <InlineRenderer input={{ slot: 'chat.turn-footer', conversationId: conversation?.id, runId: message.run.runId }} />
+      </div>}
+      </>}
+    </MessageItem>;
+  }
+  const visible = useMemo(() => {
+    if (!virtualized) return history.map(renderTurn);
+    return [<div key="virtual-history" style={{ position: 'relative', height: list.getTotalSize() }}>{rows.map(row => <div className="chat-virtual-turn" key={row.key} data-index={row.index} ref={list.measureElement}
+      style={{ transform: 'translateY(' + row.start + 'px)' }}>{renderTurn(history[row.index])}</div>)}</div>, renderTurn(history[count])];
+  }, [history, virtualized, virtualized ? rows : null, pending, receipts, unreadReplyId, onFileLink, conversation?.workspace?.path, t]);
   const last = active?.transcript?.at(-1);
   const lastOutput = last?.kind === 'tool' ? last.output : last && last.kind !== 'user' ? last.text : undefined;
   const contentKey = !conversation && !messages.length ? undefined : [messages.at(-1)?.id, active?.runId, active?.outputSequence, active?.liveReply?.length,
@@ -143,39 +223,7 @@ export function Thread({ paused, sending, quote, positionKey, conversation, mess
         else sessionStorage.setItem(positionKey, String(top));
       } catch (error) { console.warn('Chat scroll persistence failed', error); }
     }}><div ref={thread} className="chat-column chat-thread">
-    {turns.map(message => {
-      const running = active && message.run === active;
-      if (message.role === 'user') return renderUser(message);
-      const inputs = message.run && runUserMessages(message.run, messages);
-      const blocks = running ? activeBlocks : runTranscriptBlocks(message.run?.transcript ?? []);
-      const copyable = runPlainText(message.run, message.text, blocks);
-      const outputs = blocks.flatMap(({ output }) => output?.text.trim() && output.text !== copyable ? [output.text] : []);
-      const unread = message.role === 'assistant' && message.id === unreadReplyId;
-      const plain = !message.run && message.role !== 'user' && <div data-chat-unread-output={unread ? '' : undefined}>
-        <ReplyMarkdown content={message.text} onFileLink={onFileLink} complete />
-      </div>;
-      return <MessageItem key={message.id} author={t('助手')} time={message.at}>
-        {message.run ? <RunContent live={!!running && live} blocks={blocks} run={message.run} conversationId={id} fallback={message.text} openHistory={openHistory} onFileLink={onFileLink} baseDir={conversation?.workspace?.path} unread={unread} taskActions={taskActions}
-          renderUser={item => {
-            const input = inputs?.confirmed.get(item);
-            return input && <div className="chat-run-user">{renderUser(input, item.at || input.at)}</div>;
-          }} /> : plain}
-        {running && progress && !tools.length && <ReplyStatus label={progress} />}
-        {message.run?.interactions?.filter(item => item.status === 'pending' ? running : item.source === 'tool-confirmation').map(item => <div key={item.id} id={running && item.status === 'pending' ? 'chat-question-' + item.id : undefined} tabIndex={-1}>
-          <Question item={item} disabled={!running || answering(item.id)} answer={answer.bind(null, item.id)} />
-        </div>)}
-        <div className="chat-reply-actions"><CopyReplyButton text={copyable} outputs={outputs} />{quoteButton(message, copyable)}</div>
-        {!running && <>
-        {message.attachments?.map(file => <Button key={file.id} variant="outline" size="sm" className="chat-thumbnail" onClick={() => showImage(file)}><img src={contentUrl(file)} alt="" />{file.name}</Button>)}
-        {inputs?.unconfirmed.map(input => <div key={input.id} className="chat-receipt"><strong>{t('未确认插入')}</strong> <span className="chat-user-text">{input.text}</span>{receipt(input.id)}</div>)}
-        <MessageFooter usage={latestUsage(message.run)} />
-        {receipt(message.id)}
-        {message.run?.ended && message.run.runId && <div className="chat-turn-footer chat-actions">
-          <InlineRenderer input={{ slot: 'chat.turn-footer', conversationId: conversation?.id, runId: message.run.runId }} />
-        </div>}
-        </>}
-      </MessageItem>;
-    })}
+    {active ? [...visible, renderTurn({ id: active.runId ?? 'pending', role: 'assistant', text: '', run: active })] : visible}
     {sending && !paused && !active && <ReplyStatus sending />}
     {live && <div ref={marker} className="chat-progress-end" />}
     {conversation?.mindUpdates?.map((item, index) => <div className="chat-mind-update" key={index} role="status"><strong>{item.goal}</strong><p>{item.nextStep || item.waitReason || item.status}</p></div>)}

@@ -6,6 +6,7 @@
     "LICENSE",
     "README.md",
     "SHADCN-LICENSE.md",
+    "TREE-VIRTUAL-LICENSES.md",
     "browser-entry.ts",
     "build.ts",
     "bun.lock",
@@ -88,11 +89,11 @@
   "artifacts": [
     {
       "path": "dist/ui.js",
-      "sha256": "3e90c6349643005263110f0f09a2dcd7caf9ca1800fc13014367f0cd54b4db23"
+      "sha256": "8a639e7d295c7d7426160e46bc11d00e1c78aa844f8093300a5fae29c2945702"
     },
     {
       "path": "dist/ui.css",
-      "sha256": "ab0b0038c88ec2ab2b8a26a10583d7aa29de9443d56ca753109ad56be6b4ac51"
+      "sha256": "287d4891d39018012758c3d50fcbeffac2e4a732b71af77a0a02a02fad6f8b8b"
     }
   ],
   "build": {

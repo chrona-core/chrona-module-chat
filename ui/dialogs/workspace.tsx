@@ -1,6 +1,10 @@
-import { useState } from 'react';
-import { File, Folder } from 'lucide-react';
-import { Alert, Button, CodeBlock, FilterablePicker, useIdempotentMutation, useModuleQuery } from '@chrona/web-ui';
+import { memo, useLayoutEffect, useRef, useState } from 'react';
+import { asyncDataLoaderFeature, hotkeysCoreFeature } from '@headless-tree/core';
+import { useTree } from '@headless-tree/react';
+import { useVirtualizer } from '@tanstack/react-virtual';
+import { useQueryClient } from '@tanstack/react-query';
+import { AtSign, ChevronRight, File, Folder, RefreshCw } from 'lucide-react';
+import { Alert, Button, CodeBlock, FilterablePicker, useIdempotentMutation, useModuleHost, useModuleQuery } from '@chrona/web-ui';
 import { useTranslation } from '../../locale';
 import type { ConversationWorkspace, WorkspaceFiles, WorkspaceReview } from '../../view-types';
 import { WorkspacePath, workspaceLabel } from '../workbench-controls';
@@ -11,6 +15,103 @@ function request({ id, providerId, workspace }: Source) {
   return { id, providerId, path, locality, hostId };
 }
 const fresh = { retry: false, staleTime: 0, gcTime: 0, placeholderData: undefined, refetchOnWindowFocus: false };
+
+type ExplorerProps = { source: Source; insert(path: string): void; preview(path: string, name: string): void };
+
+type Entry = { name: string; kind: 'directory' | 'file' | 'error' | 'notice' };
+type Position = { expanded: string[]; top: number };
+
+export function WorkspaceExplorer(props: ExplorerProps) {
+  const actions = useRef(props);
+  useLayoutEffect(() => { actions.current = props; });
+  // The workbench keys this view by conversation, provider, host and root.
+  return <FileTree actions={actions} />;
+}
+
+const FileTree = memo(function FileTree({ actions }: { actions: { current: ExplorerProps } }) {
+  const t = useTranslation();
+  const host = useModuleHost();
+  const client = useQueryClient();
+  const { source } = actions.current;
+  const label = workspaceLabel(t, source.workspace);
+  const scope = ['chrona-module', host.moduleId, host.hash, 'explorer', request(source)];
+  const [saved] = useState(() => client.getQueryData<Position>(scope));
+  const view = useRef<HTMLDivElement>(null);
+  const restore = useRef(saved?.top ?? 0);
+  const tree = useTree<Entry>({
+    rootItemId: '/', initialState: { expandedItems: saved?.expanded ?? [] },
+    features: [asyncDataLoaderFeature, hotkeysCoreFeature],
+    getItemName: item => item.getItemData().name,
+    isItemFolder: item => item.getItemData().kind === 'directory',
+    scrollToItem: item => virtual.scrollToIndex(item.getItemMeta().index, { align: 'auto' }),
+    onPrimaryAction: item => {
+      const entry = item.getItemData();
+      if (entry.kind === 'file') actions.current.preview(item.getId().slice(1), entry.name);
+      if (entry.kind === 'error') void item.getParent()?.invalidateChildrenIds();
+    },
+    dataLoader: {
+      getItem: () => ({ name: label, kind: 'directory' }),
+      async getChildrenWithData(id) {
+        const relative = id.slice(1);
+        const prefix = id === '/' ? id : id + '/';
+        const args = { ...request(source), action: 'list', relative };
+        try {
+          const { entries, truncated } = await client.fetchQuery({
+            queryKey: [...scope, relative], staleTime: 30_000, gcTime: 300_000, retry: false,
+            queryFn: () => host.call<WorkspaceFiles>('workspace', args),
+          });
+          const rows: { id: string; data: Entry }[] = entries.map(data => ({ id: prefix + data.name, data }));
+          if (truncated || !rows.length) rows.push({ id: prefix + '/', data: { kind: 'notice', name: truncated ? t('仅显示部分结果') : t('此目录为空') } });
+          return rows;
+        } catch (error) {
+          return [{ id: prefix + '/', data: { kind: 'error' as const, name: String(error) } }];
+        }
+      },
+    },
+  });
+  const items = tree.getItems();
+  const busy = tree.getState().loadingItemChildrens.length > 0;
+  const virtual = useVirtualizer({ count: items.length, getScrollElement: () => view.current,
+    estimateSize: () => 44, getItemKey: index => items[index].getId(), overscan: 5 });
+  useLayoutEffect(() => {
+    const element = view.current!;
+    return () => { client.setQueryData(scope, { expanded: tree.getState().expandedItems, top: element.scrollTop }); };
+  }, [tree, client]);
+  useLayoutEffect(() => {
+    if (restore.current && items.length && !busy) {
+      virtual.scrollToOffset(restore.current);
+      restore.current = 0;
+    }
+  }, [busy, items.length, virtual]);
+  function refresh() {
+    void client.invalidateQueries({ queryKey: scope, refetchType: 'none' });
+    void tree.getRootItem().invalidateChildrenIds(true);
+    for (const item of items) if (item.isFolder() && item.isExpanded()) void item.invalidateChildrenIds(true);
+  }
+  return <div className="chat-explorer">
+    <div className="chat-explorer-root">
+      <WorkspacePath label={label} />
+      <Button variant="ghost" size="icon-sm" disabled={busy} aria-label={t('刷新文件树')} title={t('刷新文件树')} onClick={refresh}><RefreshCw /></Button>
+    </div>
+    {busy && <div role="status" className="chat-muted">{t('正在读取目录…')}</div>}
+    <div className="chat-tree-scroll" ref={view}>
+      <div {...tree.getContainerProps(label)} aria-busy={busy} style={{ height: virtual.getTotalSize(), position: 'relative' }}>
+        {virtual.getVirtualItems().map(row => {
+          const item = items[row.index];
+          const { name, kind } = item.getItemData();
+          const path = item.getId().slice(1);
+          return <div key={item.getId()} className="chat-tree-row" style={{ transform: 'translateY(' + row.start + 'px)', height: row.size, paddingInlineStart: Math.min(item.getItemMeta().level, 8) * 14 }}>
+            <Button {...item.getProps()} size="sm" variant="ghost" title={kind === 'error' ? name : path}>
+              {kind === 'directory' ? <><ChevronRight className="chat-tree-arrow" /><Folder /></> : kind === 'file' ? <File /> : null}
+              <span>{kind === 'error' ? t('重试') + ' · ' + name : name}</span>
+            </Button>
+            {kind === 'file' && <Button size="icon-sm" variant="ghost" title={t('引用 {0}', path)} aria-label={t('引用 {0}', path)} onClick={() => actions.current.insert(path)}><AtSign /></Button>}
+          </div>;
+        })}
+      </div>
+    </div>
+  </div>;
+});
 
 export function WorkspaceBrowser({ id, providerId, workspace, insert }: Source & { insert(path: string): void }) {
   const t = useTranslation();
