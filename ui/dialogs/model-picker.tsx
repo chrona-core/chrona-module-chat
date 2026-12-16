@@ -36,6 +36,10 @@ export function ModelPicker({ catalog, providerId, model, busy, choose }: {
       groups.push({ id: provider.id, label, badge: <Badge variant="warning">{t('离线')}</Badge>, notice: warning || t('执行节点或驱动当前不可用'), items: [] });
       continue;
     }
+    if (config?.modelsPending) {
+      groups.push({ id: provider.id, label, notice: t('正在读取模型目录…'), items: [] });
+      continue;
+    }
     const vendors = new Map<string, ModelOption[]>();
     const models = config?.models.length ? config.models : [{ value: '', label: t('提供方默认'), effort: null }];
     for (const item of models) {
@@ -88,7 +92,7 @@ export function ModelPicker({ catalog, providerId, model, busy, choose }: {
         }}><X size={14} aria-hidden="true" /></Button>}
       </div>
       <div className="ui-picker-viewport ui-picker-list">
-        {!visibleGroups.some(group => group.items.length) && <div className="ui-picker-notice" role="status">{t('没有匹配的模型')}</div>}
+        {!visibleGroups.length && <div className="ui-picker-notice" role="status">{t('没有匹配的模型')}</div>}
         {visibleGroups.map(group => group.notice != null ? <div key={group.id}>
           <div className="ui-picker-group-label">{group.label}{group.badge}</div>
           <div className="ui-picker-notice">{group.notice}</div>

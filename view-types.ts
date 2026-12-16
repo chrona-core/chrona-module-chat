@@ -19,7 +19,7 @@ export type ProviderList = { items: {
 }[] };
 export type ProviderConfig = {
   models: { value: string; label: string; effort: { options: string[]; default: string | null } | null }[];
-  defaultModel: string | null; warning: string; view?: unknown;
+  modelsPending?: boolean; defaultModel: string | null; warning: string; view?: unknown;
   environment?: ProviderEnvironment; offline?: boolean; offlineReason?: string;
 };
 export type Tool = {
@@ -56,6 +56,9 @@ export type TranscriptItem = { id?: string } & (
   | { kind: 'result'; text?: string; tool?: string; error?: boolean; callId?: string; batchDetails?: unknown; subagent?: SubagentProjection }
 );
 export type ChatMessage = { id: string; role: string; text: string; at?: string; attachments?: Attachment[]; run?: Run; runId?: string; channelNotice?: boolean };
+export function confirmedCancellation(run: Run) {
+  return run.stopConfirmed && (run.observedStatus === 'cancelled' || run.observedStatus === 'stopped');
+}
 export type Run = {
   providerId?: string; hash?: string; revision?: string;
   settings?: { model?: string; thinking?: string };

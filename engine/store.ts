@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { defaultConfirmationTimeoutSeconds, validateTools } from '../tool-selection';
 import { Observations } from '../observations';
+import { confirmedCancellation } from '../view-types';
 import { sameWorkspace } from '../projects';
 import { latestSubagents } from '../subagent-projections';
 import type { Conversation, ConversationWorkspace, Project, ProjectBinding } from '../view-types';
@@ -135,7 +136,8 @@ export class ConversationStore {
       const waiting = parentsWaiting.has(c.id) || active?.interactions?.some(item => item.status === 'pending') === true || providerTasks.some(item => item.status === 'waiting');
       const running = parentsRunning.has(c.id) || !!(active && !active.ended && !active.executionError && !active.error) ||
         operations?.some(pending) === true || providerTasks.some(item => item.status === 'running');
-      const failed = !!(active?.executionError || active?.error || (!active && (lastRun?.executionError || lastRun?.error)));
+      const latest = active ?? lastRun;
+      const failed = latest && (latest.error || (latest.executionError && !confirmedCancellation(latest)));
       const runState = waiting ? 'waiting' as const : running ? 'running' as const : failed ? 'error' as const : undefined;
       const { latestCompletedReply, unread } = replyReadState(conversation);
       const queuePaused = !!(_queue?.paused && _queue.items.length);

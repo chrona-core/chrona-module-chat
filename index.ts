@@ -15,9 +15,9 @@ import { workspaceTool } from './workspace';
 import { bindDirectory, browseDirectories, inspectEnvironment, sameHost, supports } from './projects';
 import { attachDelegations, DELEGATION_REQUEST_PREFIX, projectDelegation, type DelegationInput } from './engine/delegations';
 import type { ChatMessage, Conversation, Delivery, ModuleDirectory, Project, Run, TranscriptItem } from './view-types';
-import { catalog, channelConversationToolPolicy, chatSettings, getProvider, newConversationProvider, providers } from './provider-catalog';
+import { catalog, providerModels, channelConversationToolPolicy, chatSettings, getProvider, newConversationProvider, providers } from './provider-catalog';
 import { observeConversations } from './conversation-observer';
-type ToolArgs = { id: string; requestKey: string; requestId: string; emptyTools?: boolean; observe?: boolean; cached?: boolean; patch: string;
+type ToolArgs = { model?: string; thinking?: string; deferModels?: boolean; modelsFor?: string; providerHash?: string; id: string; requestKey: string; requestId: string; emptyTools?: boolean; observe?: boolean; cached?: boolean; patch: string;
  key: string; kind: string; input: string; confirmed: boolean; revision: number; attachmentId: string; ref: string; pursuitId?: string; type: string; receiptId?: string; runId: string; cursor?: string;
  projectId?: string; conversationId?: string; messageId?: string; replyId: string; channelModuleId?: string; admission?: string; providerId?: string; workspace?: { path: string }; path?: string; includeHidden?: boolean;
  relative?: string; base?: string; binding?: string; action?: string; values?: Record<string, unknown>; name?: string; archiveConversations?: boolean; pinned?: boolean; archived?: boolean; allowDelegation?: boolean; defaults?: Project['defaults'];
@@ -79,7 +79,7 @@ on('tool',async event=>{
 
  try{
   switch(event.id){
-   case 'catalog':result=await catalog(() => store.projects(), event.call?.id);break;
+   case 'catalog':result=a.modelsFor ? await providerModels(a.modelsFor, a.providerHash) : await catalog(() => store.projects(), event.call?.id, a.deferModels);break;
    case 'list':result=Object.keys(a).length ? store.search(a) : {items:store.list()};break;
    case 'mark-read': {
     const caller = event.caller;
@@ -156,7 +156,7 @@ on('tool',async event=>{
     const tools = preferred && !a.emptyTools ? defaultTools(catalog.filter(tool => preferred.includes(`${tool.module}.${tool.name}`))) : defaultTools(catalog);
     const defaults = project?.defaults?.providerId && project.defaults.providerId !== provider ? undefined : project?.defaults;
     result = store.create(provider, tools, a.requestKey, a.emptyTools === true, !a.emptyTools && !preferred, undefined,
-     binding ? { ...binding, projectId: project?.id ?? null } : undefined, defaults);
+     binding ? { ...binding, projectId: project?.id ?? null } : undefined, a.model === undefined ? defaults : { model: a.model, thinking: a.thinking });
     break;
    }
    case 'agent-hook-scope': {

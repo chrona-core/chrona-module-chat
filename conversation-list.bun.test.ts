@@ -17,6 +17,17 @@ const read = (chat: Chat, id: string, cached = true) => chat.json<Conversation>(
 const mark = (chat: Chat, id: string, replyId: string) => chat.json('mark-read', { id, replyId }, web);
 const reply = (id: string, text: string, at = t1): Conversation['messages'][number] => ({ id, role: 'assistant', text, at });
 
+test('[CHAT-026] confirmed owner cancellation is not a failed conversation', async () => {
+  const chat = await fixture();
+  const { id } = await chat.create('stopped');
+  for (const stopConfirmed of [true, false]) {
+    changeStored(chat, id, row => { row.messages = [{ ...reply('r', ''), run: {
+      observedStatus: 'cancelled', stopConfirmed, executionError: 'Cancelled by owner',
+    } }]; });
+    expect((await list(chat)).items[0]?.runState).toBe(stopConfirmed ? undefined : 'error');
+  }
+});
+
 async function fixture(directory?: string) {
   const chat = await observationChat('conversation-list-fixture', directory);
   fixtures.push(chat);

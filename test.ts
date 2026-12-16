@@ -17,7 +17,9 @@ let releaseProviders!:()=>void;const providersGate=new Promise<void>(resolve=>{r
 const run={runId:'sdk-run',contextId:'sdk-context',status:'running',active:true};
 const m=await startModule('index.ts',{self:{moduleId:'chat',name:'chat',hash:'fixture-hash'},stubs:{
   'modules.list':()=>({items:[{id:'chat',name:'chat',activeHash:'fixture-hash'}],nextCursor:null}),
-  'modules.tools':(args: {target?: unknown})=>args.target ? {inputSchema:{properties:{}}} : ({items:[{target:{moduleId:'chat',tool:'list'},description:'self'}],nextCursor:null}),
+  'modules.tools':(args: {target?: {moduleId?:string;tool?:string}})=>args.target?.tool==='channel-capabilities'
+    ? args.target.moduleId==='qq-id' ? {source:{hash:'qq-v1'},admission:{readOnly:true}} : null
+    : args.target ? {inputSchema:{properties:{}}} : ({items:[{target:{moduleId:'chat',tool:'list'},description:'self'}],nextCursor:null}),
   'agent.providers':async({id, cursor}: {id?: string; cursor?: string})=>{
     await providersGate;
     const pi={id:'pi',name:'Pi',available:true,hash:'p',revision:'v',moduleId:'pi',configuration:{tool:'configure'},inspections:['models','environment','directories'].map(query=>({query,scope:'provider',version:1})),capabilities:{conversation:true,images:true}};
@@ -53,6 +55,13 @@ try {
   releaseProviders();const catalog=await catalogRead;
   assert.ok(discoveryStarted,'tool discovery must not wait for Provider health');
   assert.deepEqual(catalog.configs.pi.models,[{value:'pi/example',label:'Example',effort:{options:['low','high'],default:'low'}}]);
+  const fast=await send('catalog',{deferModels:true});
+  assert.equal(fast.configs.pi.modelsPending,true);
+  assert.deepEqual((await send('catalog',{modelsFor:'pi',providerHash:'p'})).models,catalog.configs.pi.models);
+  await assert.rejects(send('catalog',{modelsFor:'pi',providerHash:'stale'}));
+  const chosen=await send('create',{requestKey:'selected-model',providerId:'pi',model:'pi/example',thinking:'high'});
+  assert.equal(chosen.settings.model,'pi/example');
+  assert.equal((await send('create',{requestKey:'selected-model'})).settings.thinking,'high');
   let c=await send('create',{requestKey:'sdk-create'});const duplicate=await send('create',{requestKey:'sdk-create'});assert.equal(c.id,duplicate.id);assert.equal(c.settings.providerId,'pi');assert.deepEqual(c.settings.tools,[{moduleId:'chat',tool:'list'}]);
   c=await send('draft',{id:c.id,revision:0,patch:JSON.stringify({draft:'SDK hello'})});
   c=await send('execute',{id:c.id,key:'sdk-start',kind:'send',input:'{}'});assert.equal(c.active.runId,'sdk-run');
@@ -60,19 +69,19 @@ try {
   assert.equal(m.calls.filter((x:{params:{target: unknown}})=>x.params.target==='agent.run').length,1);
   c=await send('execute',{id:c.id,key:'sdk-stop',kind:'stop',input:'{}'});assert.equal(c.active,null);assert.equal(c.messages.at(-1).run.stopConfirmed,true);
   assert.equal(m.calls.some((x:{method: string})=>x.method==='callStatus'),false);
-  const q=await send('channel-open',{requestKey:'same-key'},qq);
-  await assert.rejects(send('channel-open',{requestKey:'same-key'},mind),/渠道会话仅供已安装的 QQ 应用调用/);
-  assert.deepEqual(await send('channel-open',{requestKey:'same-key'},qq),q);
+  const q=await tool('channel-open',{requestKey:'same-key'},qq);
+  await assert.rejects(tool('channel-open',{requestKey:'same-key'},mind),/The application has no declared Chat channel capability/);
+  assert.deepEqual(await tool('channel-open',{requestKey:'same-key'},qq),q);
   const list=await send('list');
   assert.deepEqual(list.items.find((row:{id:string})=>row.id===q.id).origin,{moduleId:'qq-id',name:'qq'});
   const args={id:q.id,requestId:'original',text:'QQ hello'};
-  await assert.rejects(send('channel-send',args,mind),/渠道会话仅供已安装的 QQ 应用调用/);
-  await assert.rejects(send('channel-status',{id:q.id,requestId:'original'},mind),/渠道会话仅供已安装的 QQ 应用调用/);
-  await assert.rejects(send('channel-record-notice',args,mind),/渠道会话仅供已安装的 QQ 应用调用/);
-  const sent=await send('channel-send',args,qq);
+  await assert.rejects(tool('channel-send',args,mind),/The application has no declared Chat channel capability/);
+  await assert.rejects(tool('channel-status',{id:q.id,requestId:'original'},mind),/The application has no declared Chat channel capability/);
+  await assert.rejects(tool('channel-record-notice',args,mind),/The application has no declared Chat channel capability/);
+  const sent=await tool('channel-send',args,qq);
   assert.deepEqual(sent,{accepted:true});
-  assert.equal((await send('channel-status',{id:q.id,requestId:'original'},qq)).reply.text,'QQ answer');
-  assert.deepEqual(await send('channel-send',args,qq),sent);
+  assert.equal((await tool('channel-status',{id:q.id,requestId:'original'},qq)).reply.text,'QQ answer');
+  assert.deepEqual(await tool('channel-send',args,qq),sent);
   assert.equal(m.calls.filter((x:{params:{target: unknown}})=>x.params.target==='agent.run').length,2);
   assert.equal((await send('read',{id:q.id})).messages[0].text,'QQ hello');
   const project=await send('project',{action:'create',providerId:'pi',path:directory,name:'Local example'});

@@ -135,7 +135,11 @@
       "idempotent": true,
       "parameters": {
         "type": "object",
-        "properties": {},
+        "properties": {
+          "deferModels": { "type": "boolean" },
+          "modelsFor": { "type": "string" },
+          "providerHash": { "type": "string" }
+        },
         "required": []
       },
       "output": {
@@ -238,6 +242,8 @@
           "projectId": { "type": "string" },
           "providerId": { "type": "string" },
           "workspace": { "type": "object", "properties": { "path": { "type": "string" } }, "required": ["path"], "additionalProperties": false },
+          "model": { "type": "string" },
+          "thinking": { "type": "string" },
           "emptyTools": {
             "type": "boolean"
           }

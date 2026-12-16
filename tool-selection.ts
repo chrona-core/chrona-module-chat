@@ -20,11 +20,21 @@ export function validateTools(tools: any[]) {
  return tools;
 }
 export async function discoverTools(call: any, detail = false) {
- const modules: any[] = []; let cursor: string | undefined;
- do { const p: any = await call('modules.list', {limit:100, ...(cursor ? {cursor} : {})}); modules.push(...p.items); cursor=p.nextCursor??undefined; } while(cursor);
- const names = new Map(modules.map(m=>[m.id,m.name])); const tools = new Map<string, any>(); cursor=undefined;
- do { const p: any = await call('modules.tools', {audience:'user',limit:100,...(detail ? {detail:true} : {}),...(cursor?{cursor}:{})});
-  for(const t of p.items??[]) {
+ async function pages(target: string, args: Record<string, unknown>) {
+  const rows: any[] = [];
+  let cursor: string | undefined;
+  do {
+   const page = await call(target, { ...args, limit: 100, ...(cursor ? { cursor } : {}) });
+   rows.push(...(page.items ?? []));
+   cursor = page.nextCursor;
+  } while (cursor);
+  return rows;
+ }
+ const [modules, entries] = await Promise.all([
+  pages('modules.list', {}), pages('modules.tools', { audience: 'user', ...(detail && { detail: true }) }),
+ ]);
+ const names = new Map(modules.map(m=>[m.id,m.name])); const tools = new Map<string, any>();
+ for(const t of entries) {
    // audience:user is filtered by the current caller's discoveryAdmission.
    // selectContextTools includes systemEntries as well as module entries.
    const target = t.target;
@@ -37,8 +47,7 @@ export async function discoverTools(call: any, detail = false) {
    const generated = `m_${module.replaceAll('-', '_')}_${name.replaceAll('-', '_')}`;
    const available = !app || generated.length <= 64;
    if (!tools.has(key)) tools.set(key, {...t,module,name,available,...(!available ? {reason:`内核生成的工具名长度${generated.length}超过64，无法委派；请应用作者缩短应用名或工具名后恢复。`} : {})});
-  } cursor=p.nextCursor??undefined;
- } while(cursor);
+ }
  return [...tools.values()];
 }
 export function defaultTools(tools: any[]) {

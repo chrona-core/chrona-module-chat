@@ -58,6 +58,7 @@ function Workbench({ drafts, side }: { drafts: ReturnType<typeof useDraftStorage
   const [sidebar, setSidebar] = useState(false);
   const [desktopSidebarOpen, setDesktopSidebarOpen] = useState(() => localStorage.getItem(sidebarPrefKey) !== 'true');
   const [search, setSearch] = useState('');
+  const [searchTarget, setSearchTarget] = useState<{ id: string; term: string }>();
   const [filter, setFilter] = useState('all');
   const [archived, setArchived] = useState(false);
   const [panel, setPanel] = useState<{ kind: Panel; target?: string }>();
@@ -234,7 +235,10 @@ function Workbench({ drafts, side }: { drafts: ReturnType<typeof useDraftStorage
     search={search} setSearch={setSearch} filter={filter} setFilter={setFilter} archived={archived} setArchived={setArchived}
     loading={list.isPending} failed={list.isError} retry={() => void list.refetch()} pending={pending}
     projectsLoading={projectList.isPending} projectsFailed={projectList.isError} retryProjects={() => void projectList.refetch()}
-    select={select} desktop={desktop} edit={edit} setSidebar={setSidebar} setPanel={setPanel} selectProject={selectProject}
+    select={(target, preview) => {
+      setSearchTarget(target && search.trim() ? { id: target, term: search.trim().toLowerCase() } : undefined);
+      select(target, preview);
+    }} desktop={desktop} edit={edit} setSidebar={setSidebar} setPanel={setPanel} selectProject={selectProject}
     pinProject={project => void action('project', async () => { await changeProject({ action: 'update', id: project.id, pinned: !project.pinned }); })}
     editProjectArchive={editProjectArchive} />;
   function receiptText(key: string) {
@@ -275,6 +279,15 @@ function Workbench({ drafts, side }: { drafts: ReturnType<typeof useDraftStorage
     [t('交付回执'), () => { setDelivery(undefined); setPanel({ kind: 'delivery' }); }], [t('清空上下文'), () => setPanel({ kind: 'context' }), !!active],
     ...(conversation.workspace && !conversation.workspace.projectId ? [[t('存为项目'), () => setPanel({ kind: 'project-save' })] as [string, () => void]] : []),
   ] : [editorAction, ...inspectionActions, [t('选择工作目录'), () => setPanel({ kind: 'directories' }), !!id || !!unresolvedCreation || startingSend || uploading]], <Settings aria-hidden="true" />);
+  useLayoutEffect(() => {
+    if (!searchTarget || searchTarget.id !== id || conversation?.id !== id) return;
+    setSearchTarget(undefined);
+    const match = conversation.messages.findLast(message =>
+      runPlainText(message.run, message.text).toLowerCase().includes(searchTarget.term));
+    if (!match) return;
+    const article = surface.current?.querySelector('[data-chat-message="' + CSS.escape(match.id) + '"]')?.closest('article');
+    article?.scrollIntoView({ block: 'center' });
+  }, [searchTarget, id, conversation]);
   const recorded = conversation?.messages ?? [];
   const recordedIds = new Set(recorded.map(message => message.id));
   const messages = [...recorded, ...localPreviews.filter(preview => !recordedIds.has(preview.id))];
@@ -329,6 +342,10 @@ function Workbench({ drafts, side }: { drafts: ReturnType<typeof useDraftStorage
   if (panel?.kind === 'model') dialog = <div className="chat-stack">
     {catalog.isPending && <p role="status">{t('正在读取模型目录…')}</p>}
     {catalog.isError && <Alert>{catalog.error.message} <Button onClick={() => void catalog.refetch()}>{t('重试')}</Button></Alert>}
+    {eligible.some(provider => catalog.data?.configs[provider.id]?.warning) && <Alert>
+      {eligible.map(provider => catalog.data?.configs[provider.id]?.warning && <div key={provider.id}>{provider.name} · {catalog.data.configs[provider.id]?.warning}</div>)}
+      <Button onClick={() => void catalog.refetch()}>{t('重试')}</Button>
+    </Alert>}
     {catalog.data && <ModelPicker catalog={{ ...catalog.data, providers: eligible }} providerId={providerId} model={model} busy={!!pending[`settings:${id}`]} choose={chosenModel} />}
   </div>;
   if (panel?.kind === 'settings' && conversation) {

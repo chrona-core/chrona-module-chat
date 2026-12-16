@@ -159,7 +159,37 @@ export async function getProvider(id: string | undefined) {
  if (!provider) throw new ModelError('not_found', '提供方不存在');
  return provider;
 }
-export async function catalog(projects: () => Project[], callId?:string){
+async function readProviderModels(id: string, call: (target: CallTarget, args: Record<string, unknown>, options: CallOptions) => Promise<unknown>) {
+ const deadline = Date.now() + 20_000;
+ for (let attempt = 0; ; attempt++) {
+  let cursor: string | null = null;
+  const visited = new Set<string>();
+  const models: ProviderConfig['models'] = [];
+  let defaultModel: string | null = null;
+  try {
+   do {
+    const timeoutMs = deadline - Date.now();
+    if (timeoutMs <= 0) throw Error('模型目录读取超时');
+    const page = readModelsPage(await call('agent.inspect', { providerId: id, query: 'models', version: 1, args: cursor ? { cursor } : {} }, { timeoutMs }));
+    defaultModel = page.defaultModel;
+    models.push(...page.models);
+    cursor = page.nextCursor;
+    if (cursor && visited.has(cursor)) throw Error('模型目录分页游标重复');
+    if (cursor) visited.add(cursor);
+   } while (cursor && visited.size < 50);
+   return { models, defaultModel, warning: cursor ? '模型目录仅显示前 50 页' : '' };
+  } catch (error) {
+   if (attempt === 0 && cursor && error instanceof ModelError && error.code === 'conflict') continue;
+   throw error;
+  }
+ }
+}
+export async function providerModels(id: string, hash?: string) {
+ const provider = await getProvider(id);
+ if (!provider.available || provider.hash !== hash || !supports(provider, 'models')) throw new ModelError('conflict', '提供方已变化，请刷新模型目录');
+ return readProviderModels(id, chrona.call);
+}
+export async function catalog(projects: () => Project[], callId?:string, deferModels = false){
  const started=performance.now(),startedAt=new Date().toISOString();
  const spans:{target:string;startMs:number;durationMs:number}[]=[];
  const call=async<T=unknown>(target:CallTarget,args?:Record<string,unknown>,options?:CallOptions):Promise<T>=>{
@@ -181,40 +211,20 @@ export async function catalog(projects: () => Project[], callId?:string){
   try { cfg.environment = await inspectEnvironment(call, p); }
   catch (error) { cfg.offlineReason = String((error as Error).message); cfg.offline = true; }
   })(),(async()=>{
-  if(p.configuration){
+  if(!deferModels && p.configuration){
    try{const target={moduleId:p.moduleId,tool:p.configuration.tool};const contract=await call('modules.tools',{target});const schema=(contract as {inputSchema?:InputSchema}).inputSchema;
     // This is a read-only view of the discovered configuration contract.
     if(schema?.properties?.view){const view=await call(target,{view:true});cfg.view=view;}
    }catch(e){warnings.push((e as Error).message);console.error(JSON.stringify({component:'chat',event:'configuration_read_failed',provider:p.id,error:String(e)}));}
   }
   })(),(async()=>{
-  if(p.available && p.inspections?.some(item=>item.query==='models' && item.scope==='provider' && item.version===1)){
-   try{
-    for(let attempt=0;attempt<2;attempt++){
-     let cursor:string|null=null;
-     const visited=new Set<string>();
-     const models:ProviderConfig['models']=[];
-     let defaultModel:string|null=null;
-     try{
-      do{
-       const page=readModelsPage(await call('agent.inspect',{providerId:p.id,query:'models',version:1,args:cursor ? {cursor} : {}}));
-       defaultModel=page.defaultModel;
-       models.push(...page.models);
-       cursor=page.nextCursor;
-       if(cursor && visited.has(cursor)) throw Error('模型目录分页游标重复');
-       if(cursor) visited.add(cursor);
-      }while(cursor && visited.size<50);
-     }catch(error){
-      if(attempt===0 && cursor && error instanceof ModelError && error.code==='conflict') continue;
-      throw error;
-     }
-     cfg.models=models;
-     cfg.defaultModel=defaultModel;
-     if(cursor) warnings.push('模型目录仅显示前 50 页');
-     break;
-    }
-   }catch(e){warnings.push((e as Error).message);console.error(JSON.stringify({component:'chat',event:'models_read_failed',provider:p.id,error:String(e)}));}
-  }
+  if (!p.available || !supports(p, 'models')) return;
+  if (deferModels) { cfg.modelsPending = true; return; }
+  try {
+   const result = await readProviderModels(p.id, call);
+   Object.assign(cfg, result);
+   warnings.push(result.warning);
+  } catch (error) { warnings.push((error as Error).message); }
   })()]);cfg.warning=warnings.filter(Boolean).join('；');
  }));
  return {providers:registered.items,tools,configs,projects:projects()};

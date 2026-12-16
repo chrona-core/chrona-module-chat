@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQueries, useQueryClient } from '@tanstack/react-query';
 import { useIdempotentMutation, useModuleEvent, useModuleHost, useModuleModal, useModuleQuery } from '@chrona/web-ui';
 import { useTranslation } from '../locale';
 import { parseChatFileLink } from '../file-links';
@@ -43,7 +43,21 @@ export function useChatSession({ onSelect, closePanel, chooseModel, drafts, fixe
   const creating = useRef(new Map<string, Promise<Conversation>>());
   const origins = useRef(new Map<string, string>());
   const projectList = useModuleQuery<{ items: Project[] }>('project', projectListArgs);
-  const catalog = useModuleQuery<Catalog>('catalog', emptyArgs, { staleTime: 60_000 });
+  const directory = useModuleQuery<Catalog>('catalog', { deferModels: true }, { staleTime: 60_000 });
+  const pendingModels = directory.data?.providers.filter(p => directory.data?.configs[p.id]?.modelsPending && p.capabilities.conversation && !directory.data.configs[p.id]?.offline) ?? [];
+  const modelQueries = useQueries({ queries: pendingModels.map(p => {
+    const args = { modelsFor: p.id, providerHash: p.hash };
+    return { queryKey: [...base, 'catalog', args, p.revision], staleTime: 60_000, retry: false,
+      queryFn: () => host.call<Pick<Catalog['configs'][string], 'models' | 'defaultModel' | 'warning'>>('catalog', args) };
+  }) });
+  const configs = { ...directory.data?.configs };
+  pendingModels.forEach((p, index) => {
+    const result = modelQueries[index]!;
+    configs[p.id] = { ...configs[p.id]!, ...result.data, modelsPending: result.isPending,
+      warning: result.error?.message ?? result.data?.warning ?? '' };
+  });
+  const catalog = { ...directory, data: directory.data && { ...directory.data, configs },
+    refetch: () => query.invalidateQueries({ queryKey: [...base, 'catalog'] }) };
   const read = useModuleQuery<Conversation>('read', makeRead(id), { enabled: !!id, staleTime: 0, placeholderData: undefined, refetchOnWindowFocus: false, refetchOnReconnect: false });
   type Stream = { id: string; runId: string; sequence: number; text: string };
   const [stream, setStream] = useState<Stream>();
@@ -164,6 +178,7 @@ export function useChatSession({ onSelect, closePanel, chooseModel, drafts, fixe
     const inflight = creating.current.get(draftId);
     if (inflight) return inflight;
     const original = unresolvedCreation ?? { ...(current.options?.emptyTools && { emptyTools: true }), ...(draftId && { requestKey: draftId + '/' + crypto.randomUUID() }), ...(activeProvider ? { providerId: activeProvider } : {}),
+        ...(newModel && { model: newModel.model, thinking: newModel.thinking }),
         ...(newWorkspace?.projectId ? { projectId: newWorkspace.projectId } : newWorkspace ? { workspace: { path: newWorkspace.binding.path } } : {}) };
     const request = create.mutateAsync(original).then(row => {
       origins.current.set(row.id, draftId);
@@ -298,7 +313,7 @@ export function useChatSession({ onSelect, closePanel, chooseModel, drafts, fixe
           await executeCommand({ id, key, kind: 'message', input: { text: draft, runId: activeRunId } });
           return;
         }
-        let target = await ensureConversation();
+        const target = await ensureConversation();
         if (!id) {
           const newerEdit = draftEdits.current.get(draftId) !== draftEdit;
           if (newerEdit) {
@@ -311,7 +326,6 @@ export function useChatSession({ onSelect, closePanel, chooseModel, drafts, fixe
           setPreviews(prev => prev.map(item => item.id === key ? { ...item, conversationId: target.id, draftEdit } : item));
           tabs.bind(target.id);
         }
-        if (!id && newModel) target = await saveSettings(target, { ...target.settings, ...newModel });
         if (!target.settings.providerId && !target.active) {
           if (selection.current === target.id) chooseModel();
           return;
@@ -350,7 +364,6 @@ export function useChatSession({ onSelect, closePanel, chooseModel, drafts, fixe
         deleteDraft(draftId);
         tabs.bind(target.id);
       }
-      if (!id && newModel) await saveSettings(target, { ...target.settings, ...newModel });
       for (const file of files) {
         cache(await host.uploadFile<Conversation>(`chat/${target.id}`, file));
       }

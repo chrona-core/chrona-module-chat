@@ -4,6 +4,7 @@ import { Terminal } from 'lucide-react';
 import { readImagePath } from '../../file-links';
 import { useTranslation } from '../../locale';
 import { parseToolArgs, summarizeToolArgs } from '../../tool-arguments';
+import { confirmedCancellation } from '../../view-types';
 import type { Run, TranscriptItem, TranscriptUser } from '../../view-types';
 import { liveTextTail, runTranscriptBlocks } from './run-transcript';
 import { readToolBatch } from './tool-batch';
@@ -176,7 +177,7 @@ export function RunContent({ blocks, run, conversationId, fallback, openHistory,
     </Fragment>)}
     {tail && renderText(tail)}
     {!blocks.some(b => b.kind === 'text') && fallback && renderText(fallback)}
-    {run.executionError && <p className="chat-run-error">{run.executionError === '执行已中断' ? t('执行已中断') :
+    {run.executionError && !confirmedCancellation(run) && <p className="chat-run-error">{run.executionError === '执行已中断' ? t('执行已中断') :
       run.executionError === '执行未完成' ? t('执行未完成') : run.executionError}</p>}
     {run.executionError && run.runId && !run.stopConfirmed && <div className="chat-actions chat-receipt" role="status">
       {t('任务可能已产生部分更改，继续前请先核对。')}
