@@ -96,6 +96,32 @@ test('[CHAT-086] [CHAT-087] worktree intent stays bound across concurrent creati
   });
 });
 
+test.each(['accepted', 'refused', 'unknown'])('[CHAT-081] queued follow-up stays on the selected Run when %s', async mode => {
+  await fixture(async ({ store, id, calls, commandError }: any) => {
+    const input = { version: 1, runId: 'r1', text: 'keep this', queueItemId: 'one' };
+    await store.operate(id, 'one', 'queue', { action: 'add', version: 0, runId: 'r1', text: input.text });
+    store.draft(id, { draft: 'later' }, store.get(id).revision);
+    for (const change of [{ version: 0 }, { text: 'different' }, { runId: 'wrong' }]) {
+      const stale = await store.operate(id, JSON.stringify(change), 'message', { ...input, ...change });
+      expect(stale.operations.at(-1).status).toBe('rejected');
+      expect(stale.queue.items).toHaveLength(1);
+    }
+    commandError(mode === 'refused' ? 'forbidden' : mode === 'unknown' ? 'transport' : '');
+    const result = await store.operate(id, 'now', 'message', input);
+    expect(result.queue.items).toEqual(mode === 'refused' ? [{ id: 'one', runId: 'r1', text: input.text }] : []);
+    if (mode === 'refused') expect(result.queue.paused).toBe(true);
+    expect(result.operations.at(-1).status).toBe(mode === 'refused' ? 'rejected' : mode === 'unknown' ? 'unknown' : 'succeeded');
+    commandError('');
+    const replay = await store.operate(id, 'now', 'message', input);
+    expect(replay.draft).toBe('later');
+    expect(replay.messages.filter((m: ChatMessage) => m.id === 'now')).toHaveLength(1);
+    const writes = calls.filter((c: any) => c.target === 'agent.write');
+    expect(writes).toHaveLength(mode === 'unknown' ? 2 : 1);
+    for (const write of writes) expect(write).toMatchObject({ options: { key: 'now' }, args: { runId: 'r1', input: { kind: 'message', text: input.text } } });
+    expect(calls.filter((c: any) => c.target === 'agent.run')).toHaveLength(1);
+  });
+});
+
 test('[CHAT-081] queue survives reopen, rejects stale edits and reserves a single turn without consuming a later draft', async () => {
   await fixture(async ({ store, id, calls, reads }: any) => {
     const first = { action: 'add', version: 0, runId: 'r1', text: 'queued one' };

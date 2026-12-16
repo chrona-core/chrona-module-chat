@@ -390,7 +390,16 @@ export class RunReconciler extends ConversationStore {
       if (attachments.some((a: any) => !a)) throw Error('原发送引用的图片已不在待发送列表，未启动任务');
       snapshot = { draft: s.draft, revision: s.revision, attachments };
     }
+    let queuedMessage;
     if (kind === 'message' && c.active?.stopRequested) throw Error('正在停止');
+    if (kind === 'message' && input.queueItemId !== undefined) {
+      const q = c.queue;
+      if (!input.runId || c.active.ended || c.archived || !q || q.binding !== queueBinding(c)) throw Error('会话或配置已变化，请核对后继续队列');
+      const index = q.items.findIndex((item: { id: string }) => item.id === input.queueItemId);
+      if (index < 0 || q.items[index].text !== input.text) throw Error('队列已变化，请核对后重试');
+      queuedMessage = { index, item: q.items[index] };
+      changeQueue(c, key, { action: 'remove', version: input.version, itemId: input.queueItemId });
+    }
     if (kind === 'message') snapshot = { draft: input.text, revision: input.draftSnapshot?.revision ?? -1, attachments: [] };
     const sending = { ...c, ...snapshot, settings: { ...(input.snapshot?.settings ?? c.settings), confirmTools: c.settings.confirmTools,
       confirmationTimeoutSeconds: c.settings.confirmationTimeoutSeconds ?? defaultConfirmationTimeoutSeconds } };
@@ -474,7 +483,7 @@ export class RunReconciler extends ConversationStore {
     // Submission is a user fact even when the Provider later refuses the execution.
     // Preflight refusals above retain only the draft and a visible operation error.
     if (kind === 'send' || kind === 'message') c.messages.push({ id: key, role: 'user', text: snapshot.draft, attachments: snapshot.attachments, ...(kind === 'message' ? { runId: c.active.runId } : {}), at: createdAt });
-    c.operations.push({ protocol: 'sync-agent-v2', applicationHash: this.version, key, kind, input, target, args, sourceAdmission, status: 'prepared', snapshot, createdAt, errors: [] });
+    c.operations.push({ protocol: 'sync-agent-v2', applicationHash: this.version, key, kind, input, queuedMessage, target, args, sourceAdmission, status: 'prepared', snapshot, createdAt, errors: [] });
     const children = kind === 'stop' ? this.db.transaction(() => {
       this.save(c);
       return this.markChildStops(args.runId);
@@ -530,6 +539,12 @@ export class RunReconciler extends ConversationStore {
       if (!refusal) {
         op.effectUnknown = true;
         if (c.queue?.items.length && !c.queue.paused) { c.queue.paused = true; c.queue.version++; }
+      }
+      if (refusal && op.queuedMessage) {
+        c.queue.items.splice(op.queuedMessage.index, 0, op.queuedMessage.item);
+        c.queue.paused = true;
+        c.queue.error = error.message;
+        c.queue.version++;
       }
       if (refusal && op.kind === 'send' && c.active?.key === key) {
         if (key.startsWith('queued:') && c.queue) {

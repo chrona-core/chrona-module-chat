@@ -172,7 +172,9 @@ function Workbench({ drafts, side }: { drafts: ReturnType<typeof useDraftStorage
   const closePanel = () => { setPanel(undefined); setError(''); };
   const targetRow = rows.find(row => row.id === panel?.target);
   const targetProject = projects.find(project => project.id === panel?.target);
-  const { chatActions: actions = [], renderSidebar } = useModuleHost();
+  const host = useModuleHost();
+  const { chatActions: actions = [], renderSidebar } = host;
+  const disconnected = 'eventsDisconnected' in host && host.eventsDisconnected === true;
   const [extensions, setExtensions] = useState(false);
   const extensionToggle = useRef<HTMLButtonElement>(null);
   const drawer = !desktop || !!side || !!secondary;
@@ -238,7 +240,7 @@ function Workbench({ drafts, side }: { drafts: ReturnType<typeof useDraftStorage
   function receiptText(key: string) {
     const original = unknown.find(item => item.requestKey === key);
     if (!original) return null;
-    return <div role="status" className="chat-receipt">{t('原请求结果待核对')} <Button variant="outline" size="xs" loading={pending[`receipt:${key}`]} onClick={() => checkReceipt(key)}>{t('核对原请求')}</Button></div>;
+    return <div role="status" className="chat-receipt">{t('原请求结果待核对')} <span>{t('核对可能按原请求继续执行。')}</span> <Button variant="outline" size="xs" loading={pending[`receipt:${key}`]} onClick={() => checkReceipt(key)}>{t('核对原请求')}</Button></div>;
   }
   function changeDraft(text: string) {
     if (tabs.current.preview) tabs.retain(draftId);
@@ -407,7 +409,7 @@ function Workbench({ drafts, side }: { drafts: ReturnType<typeof useDraftStorage
           {renderSidebar && !inspector && <Button ref={extensionToggle} size="icon-sm" variant="ghost" aria-expanded={extensions}
             aria-label={t('扩展面板')} title={t('扩展面板')} onClick={() => setExtensions(!extensions)}><PanelRight size={16} /></Button>}
           </div>
-          <WorkspaceHeader title={desktop && !side && !secondary ? projects.find(project => project.id === conversation?.workspace?.projectId)?.name || t('对话') : conversation?.title || t('新对话')} status={active && !active.ended ? t('执行中') : undefined} statusTone="neutral" />
+          <WorkspaceHeader title={desktop && !side && !secondary ? projects.find(project => project.id === conversation?.workspace?.projectId)?.name || t('对话') : conversation?.title || t('新对话')} status={!disconnected && active && !active.ended ? t('执行中') : undefined} statusTone="neutral" />
           {!!activeTasks.length && <div className="chat-task-header" data-waiting={waitingCount > 0}>
             <Button size="xs" variant="outline" className="chat-task-header-pill" onClick={() => taskActions.inspect(activeTasks[0]!)}>
               <span className="chat-subagent-dot" data-state={subagentGroupStatus(activeTasks)} aria-hidden="true" />
@@ -434,6 +436,9 @@ function Workbench({ drafts, side }: { drafts: ReturnType<typeof useDraftStorage
               <InlineRenderer input={{ slot: 'chat.floating-actions', conversationId: id || undefined }} />
             </div>
             {error && !panel && !selectedSubagent && <Alert>{error}</Alert>}
+            {disconnected && active && !active.ended && <div className="chat-column chat-receipt chat-disconnected" role="status">
+              {t(stopping ? '连接中断，停止请求待核对' : active.interactions?.some(item => item.status === 'pending') ? '连接中断，最后确认时等待回复' : '连接中断，最后确认时正在执行')}
+            </div>}
             {read.isError && <Alert>{read.error.message} <Button variant="ghost" onClick={() => void read.refetch()}>{t('重试')}</Button></Alert>}
             {id && read.isPending && !hasThread && <p role="status" className="chat-column">{t('正在读取对话…')}</p>}
             <div className={displayNew ? 'chat-welcome' : 'chat-conversation'}>

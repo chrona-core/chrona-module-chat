@@ -129,9 +129,10 @@ export function ChatComposer({ hud, pendingInputs, id, conversation, workspace, 
           <Button type="button" size="xs" variant="ghost" onClick={() => setEditing(undefined)}>{t('取消')}</Button>
         </> : <>
           <span className="chat-queue-text" title={item.text}>{index + 1}. {item.text}</span>
+          {supplement && <Button type="button" variant="outline" size="xs" disabled={sendBlocked} onClick={() => changeQueue('supplement', item.id, item.text)}>{t('立即补充')}</Button>}
           {index > 0 && <Button type="button" variant="ghost" size="xs" disabled={queueBusy} onClick={() => changeQueue('up', item.id)}>{t('上移')}</Button>}
-          <Button type="button" variant="ghost" size="xs" disabled={queueBusy} onClick={() => setEditing({ id: item.id, text: item.text, version: queue.version })}>{t('编辑排队消息')}</Button>
-          <Button type="button" variant="ghost" size="xs" disabled={queueBusy} onClick={() => changeQueue('remove', item.id)}>{t('移出队列')}</Button>
+          <Button type="button" variant="ghost" size="xs" disabled={queueBusy} aria-label={t('编辑排队消息')} onClick={() => setEditing({ id: item.id, text: item.text, version: queue.version })}>{t('编辑')}</Button>
+          <Button type="button" variant="ghost" size="xs" disabled={queueBusy} aria-label={t('移出队列')} onClick={() => changeQueue('remove', item.id)}>{t('移出')}</Button>
         </>}
       </div>)}
     </div>}

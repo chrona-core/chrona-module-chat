@@ -178,6 +178,10 @@ export function RunContent({ blocks, run, conversationId, fallback, openHistory,
     {!blocks.some(b => b.kind === 'text') && fallback && renderText(fallback)}
     {run.executionError && <p className="chat-run-error">{run.executionError === '执行已中断' ? t('执行已中断') :
       run.executionError === '执行未完成' ? t('执行未完成') : run.executionError}</p>}
+    {run.executionError && run.runId && !run.stopConfirmed && <div className="chat-actions chat-receipt" role="status">
+      {t('任务可能已产生部分更改，继续前请先核对。')}
+      {!run.gaps?.some(gap => gap.reason === 'transcript_tail_truncated') && <Button size="xs" variant="outline" onClick={() => openHistory(run.runId!)}>{t('查看执行记录')}</Button>}
+    </div>}
     {run.error && <p className="chat-run-error">{run.error}</p>}
     {run.gaps?.map((gap, index) => gap.reason === 'transcript_tail_truncated' && run.runId
       ? <div key={index} className="chat-stack"><p className="chat-muted">{t('本轮只同步了最近一段执行记录。')}</p>

@@ -226,6 +226,12 @@ export function useChatSession({ onSelect, closePanel, chooseModel, drafts, fixe
   }, [conversation, pendingReceipts, forget, settleDraft]);
   function changeQueue(actionName: string, itemId?: string, text?: string) {
     if (!conversation || locks.current.has('queue:' + id)) return;
+    if (actionName === 'supplement') {
+      if (!active?.runId || sendBlocked || locks.current.has('stop:' + id)) return;
+      const input = { runId: active.runId, queueItemId: itemId, version: conversation.queue?.version, text };
+      void action('queue:' + id, () => executeCommand({ id, key: crypto.randomUUID(), kind: 'message', input }));
+      return;
+    }
     const add = actionName === 'add';
     const input = { action: actionName, version: conversation.queue?.version ?? 0, itemId,
       ...(add ? { runId: active?.runId, text: getDraft() } : { text }) };

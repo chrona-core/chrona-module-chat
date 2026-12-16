@@ -94,14 +94,14 @@
 | CHAT-069 | 用户独立打开子代理会话，或从存在后台子代理的父对话切换至其他对话 | 打开子会话或浏览左侧对话列表 | 独立子会话顶部显示「返回父对话」导航横幅并可一键返回；父对话自身空闲但仍有后台子代理处于 `running`/`waiting` 时，侧边栏父对话行保持对应运行或待审批状态指示 | 父对话已删除或不可访问时给出明确提示；子会话仍在侧栏列表中保持隐藏（遵循 `CHAT-063`） | 详设见 [subagent-display-spec.md](subagent-display-spec.md)；API `delegation.bun.test.ts`，Browser `chrona-module-web/chat-viewport.browser-test.ts` | `tested` |
 
 ---
-| CHAT-073 | Web 对话输出超过 300 个增量，浏览器在执行中断线 | 重连 SSE 后继续观察 | 补上断线期间的输出并显示完整终态；进行中不拉 Provider 转录 | 已应用增量不产生重复文本；终态获取一次转录 | `Browser` [chat-recovery.browser-test.ts](../../chrona-module-web/integration/chat-recovery.browser-test.ts)（`[CHAT-073]`，三种视口） | `tested` |
+| CHAT-073 | Web 对话输出超过 300 个增量，浏览器在执行中断线 | 重连 SSE 后继续观察 | 离线显示最后确认状态，恢复后补上断线期间的输出并显示完整终态；进行中不拉 Provider 转录 | 已应用增量不产生重复文本；终态获取一次转录 | `Browser` [chat-recovery.browser-test.ts](../../chrona-module-web/integration/chat-recovery.browser-test.ts)（`[CHAT-073]`，三种视口） | `tested` |
 | CHAT-074 | 侧栏检索或筛选 | 输入已存正文，选择等待、运行、未读或异常 | 按条件分页并保留来源匹配，切换关键词丢弃旧结果，待答入口可定位问题 | 空结果不展示空项目，浏览结果不改变当前草稿 | Browser `integration/chat-interactions.browser-test.ts`，正文检索、延迟响应和跨标签等待 | `tested` |
 | CHAT-075 | 输入框键入单行斜杠命令 | 键盘补全、确认或点选本地操作 | 打开对应界面，未绑定会话或当前不可用的操作显示说明 | 不创建 Run，输入法组词、路径和多行文本不触发，Esc 收起并保留文字 | Browser `integration/chat-interactions.browser-test.ts`、`chat-viewport.browser-test.ts` | `tested` |
 | CHAT-076 | 桌面宽度至少 1024px | 新建、切换、固定、排序、关闭和恢复对话标签 | 桌面单栏由活动标签显示会话名，顶部显示项目或工作区。当前浏览器会话独立保存临时草稿、配置和阅读位置。切换只挂载一个编辑器。关闭不停止执行或删除对话 | 迟到的创建响应只关联原标签，已关闭标签不抢焦点。窄屏使用原会话抽屉 | Browser `integration/chat-interactions.browser-test.ts`、`chat-viewport.browser-test.ts` | `tested` |
 | CHAT-077 | 已登记应用操作 | 在输入框或会话菜单打开弹窗 | 展示来源，用户确认后插入纯文本 | 目标会话不符、应用版本失效或草稿变化时不自动写入，取消不发送 | Browser `integration/chat-interactions.browser-test.ts` | `tested` |
 | CHAT-078 | 会话有资源记录或文件链接 | 输入美元符号或词首 @，选择建议 | 只插入上报技能的调用文本或近期文件路径 | 不发起执行，不跨上下文借用记录，不读取文件正文 | Browser `integration/chat-interactions.browser-test.ts`（模拟资源事件） | `tested` |
 | CHAT-080 | 活动 Run 支持 commands v1 | 输入 / 或 $，选择提供方命令、模板名或技能 | 目录绑定活动 Run，选择只写草稿，运行中可撤销下轮模型与思考设置 | 任务切换后不沿用旧目录，不自动发送或追加 | Browser `integration/chat-interactions.browser-test.ts` | `tested` |
-| CHAT-081 | 普通 Web 对话正在运行 | 排队、编辑、上移、移除、暂停或继续纯文本 | 服务端持久保存，正常完成后按版本领取，原键核对，保留新草稿 | 旧版本拒绝，停止、失败、断线、设置变化或结果不明时暂停后续项 | Unit reconcile.bun.test.ts，Browser integration/chat-recovery.browser-test.ts | tested |
+| CHAT-081 | 普通 Web 对话正在运行 | 排队、编辑、上移、移除、立即补充、暂停或继续纯文本 | 服务端持久保存，正常完成后按版本领取，立即补充绑定当前 Run，拒绝时恢复原项并暂停，原键核对，保留新草稿 | 旧版本拒绝，停止、失败、断线、设置变化或结果不明时暂停后续项 | Unit reconcile.bun.test.ts，Browser integration/chat-recovery.browser-test.ts | tested |
 | CHAT-083 | 手机视口已有多个标签 | 点顶部数量切换、关闭和恢复 | 保留各标签的草稿和任务 | 仅切换不产生执行 | Browser integration/chat-interactions.browser-test.ts | tested |
 | CHAT-084 | 桌面已打开多个会话 | 在右侧打开已有会话，左侧发送或停止 | 右侧仍可回答原问题，停止核对绑定左侧原请求 | 缩窄时退出分屏，不停止任务 | Browser integration/chat-interactions.browser-test.ts | tested |
 | CHAT-085 | 同节点目录并行或已有归档回复 | 检查目录风险、审查最近一轮并选择转交目标 | 创建可编辑的独立草稿，明确发送后才启动，初始关闭应用工具 | 不传递权限和附件，文件引用不证明变更归属 | Browser integration/chat-interactions.browser-test.ts | tested |
@@ -139,6 +139,10 @@
 - [ ] `1440×900`、`1024×768`、`390×844` 下检查五态、长摘要、图片、输入区、侧栏、模型弹窗及主要操作对齐；手机无横向滚动。`[JOURNEY-004]` 已在这三种视口验证真实注册页的主要操作、模型与目录弹窗、工具轨迹、附件及无横向溢出；全状态、键盘、两种语言及截图待补（CHAT-054）。
 
 [WEB-070] 各分屏独立打开扩展，窄屏和分屏使用抽屉。子代理详情优先。仅向扩展提供本栏当前对话 ID 和与其匹配的执行上下文 ID，切换目标后不沿用旧统计。
+
+### 2026-12-16 工作台隔离验证
+
+CHAT-074 在独立登录的手机视口读完回复后，桌面未读筛选自动清空。CHAT-084 在左侧上传响应延迟期间，右侧先显示自己的图片，随后核对两侧图片和草稿。CHAT-081 覆盖当前执行立即补充、原键重放、拒绝恢复、未知回执、过期队列和草稿隔离。CHAT-073 三视口断线恢复到 350 词，终态各读取一次转录。CHAT-028 双模式中断保留输出并提供执行记录入口。CHAT-022 区分核对原请求和只读查看。390×844 英文待答场景中，原队列缺少立即补充入口，首版新增操作后移出按钮换行。缩短编辑与移出文案并保留无障碍名称后，CHAT-081 断言三个操作同排且无横向溢出。CHAT-050 的 1440×900 回归发现断线徽标挤压标题，改用独立状态行后通过。以上为隔离 Chromium 和本地测试，不包含实机和外部通知。
 
 ### 4.3 流式工具展示测试
 
