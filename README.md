@@ -2,7 +2,7 @@
 
 Chat is Chrona's standalone conversation workbench with a Chinese interface. It manages conversations, drafts, images, tool selection, and execution records. Conversations run through Chrona Agent and an installed Provider. The interface uses Web's shared components and page registration.
 
-Chat requires a configured, available conversation Provider and an installed, bound Web app. See `module.json` for entry points, permissions, and tools. On activation, Chat registers the `chat:Workbench` component and the `main` workspace page.
+Chat requires a configured, available conversation Provider and an installed, bound Web app. See `module.json` for entry points, permissions, and tools. The repeatable `register` handler publishes the `main` workspace page.
 
 ## Working with projects
 
@@ -63,7 +63,7 @@ bun run build
 bun run test
 ```
 
-Type checking and building use the shared `@chrona/web-ui` and `@chrona/web-ui/build-page` SDK. Development checkouts resolve it from the parent `node_modules`, and Author exports use `.chrona/web-ui`. The build generates `dist/ui.js` and `dist/ui.css`. Chat runs inside Web's React tree and loads shared dependencies through the host import map. On activation, `index.ts` registers page artifacts, tools, and read-only attachment routes. Update the digests in `chrona-material.json` after rebuilding.
+Type checking and building use the shared `@chrona/web-ui` and `@chrona/web-ui/build-page` SDK. Development checkouts resolve it from the parent `node_modules`, and Author exports use `.chrona/web-ui`. The build generates `dist/ui.js` and `dist/ui.css`. Chat runs inside Web's React tree and loads shared dependencies through the host import map. The `register` handler in `index.ts` publishes page artifacts, tools, and read-only attachment routes. Update the digests in `chrona-material.json` after rebuilding.
 
 | File | Responsibility |
 | --- | --- |

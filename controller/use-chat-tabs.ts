@@ -74,8 +74,9 @@ export function useChatTabs(rows: ConversationSummary[] | undefined, onSelect: (
     onSelect(tab.id ?? '');
   }
   function activate(tab: Tab) {
-    setSession(prev => ({
-      open: prev.open.some(item => item.key === tab.key) ? prev.open : [...prev.open, tab],
+    if (tab.key === current.key) return;
+    setSession(prev => prev.open.some(item => item.key === tab.key) ? prev : ({
+      open: [...prev.open, tab],
       closed: prev.closed.filter(item => item.key !== tab.key),
     }));
     navigate(tab);

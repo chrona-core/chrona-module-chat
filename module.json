@@ -4,6 +4,8 @@
   "entry": "index.ts",
   "keepAlive": true,
   "activated": true,
+  "register": true,
+  "registrationKeys": { "web.page-set": ["main"] },
   "content": true,
   "data": {
     "schema": 1

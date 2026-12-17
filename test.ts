@@ -135,6 +135,7 @@ try {
   assert.equal(publications.length,2);
   assert.deepEqual(publications[0].params.args.invalidate,['settings']);
   const result=await m.send({trigger:{kind:'activated',id:'activated',firedAt:now},now,params:{}});assert.equal(result.error,undefined);
+  assert.equal((await m.send({trigger:{kind:'register',id:'register',firedAt:now},now,params:{}})).error,undefined);
   console.log(JSON.stringify({stateChecks:16,registration:'passed',sdk:'passed'}));
 }finally{
   await m.stop();

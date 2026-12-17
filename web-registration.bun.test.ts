@@ -6,7 +6,7 @@ import {startModule} from '../Chrona/packages/app-sdk/testing';
 import {runRegistrationChecks} from './registration-checks';
 import {createRegistrationTest} from './test-support/registration-test.mjs';
 import type {Conversation} from './view-types';
-test('[CHAT-001] actual activated handler registers the executable Chat workspace page', async () => {
+test('[CHAT-001] actual register handler registers the executable Chat workspace page', async () => {
   expect(await runRegistrationChecks()).toEqual({page:'main',layout:'workspace'});
 });
 
@@ -22,7 +22,7 @@ test('[CHAT-001] activation fails before registration when Web is unbound', asyn
     const app = await startModule(join(import.meta.dir, 'index.ts'));
     try {
       const now = '2026-11-22T10:00:00.000Z';
-      const reply = await app.send({ trigger: { kind: 'activated', id: 'activated', firedAt: now }, now, params: {} });
+      const reply = await app.send({ trigger: { kind: 'register', id: 'register', firedAt: now }, now, params: {} });
       expect(reply.error).toBe('web 未安装或未绑定');
       expect(app.calls).toEqual([]);
     } finally { await app.stop(); }

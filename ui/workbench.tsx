@@ -11,7 +11,7 @@ import { WorkspaceBrowser, WorkspaceExplorer, WorkspaceReviewPanel } from './dia
 import { ModelPicker } from './dialogs/model-picker';
 import { ChatImagePreview } from './dialogs/image-preview';
 import { ConversationSettingsForm } from './dialogs/settings-sheet';
-import { Thread, longHistory, runPlainText } from './thread/message-list';
+import { Thread, runPlainText } from './thread/message-list';
 import { indexInputs, runUserMessages, subagentGroupStatus } from './thread/run-transcript';
 import { TaskApproval, TaskDock, type TaskActions } from './thread/subagent-card';
 import { SubagentDetails } from './thread/subagent-sheet';
@@ -51,17 +51,14 @@ function DraftEditor({ read, subscribe, edit, close }: {
 }
 
 // Activity detaches effects and observers while retaining measured rows and local disclosure state.
-function RecentThreads({ current, tabs, retain, children }: { current: string; tabs: ChatTabs; retain: boolean; children: ReactNode }) {
+function RecentThreads({ current, tabs, limit, children }: { current: string; tabs: ChatTabs; limit: number; children: ReactNode }) {
   const recent = useRef(new Map<string, ReactNode>());
   const views = new Map(recent.current);
   for (const key of views.keys()) if (!tabs.open.some(tab => tab.key === key)) views.delete(key);
   views.delete(current);
   if (children) views.set(current, children);
-  if (views.size > 2) views.delete(views.keys().next().value!);
-  useLayoutEffect(() => {
-    recent.current = new Map(views);
-    if (!retain) recent.current.delete(current);
-  });
+  while (views.size > limit) views.delete(views.keys().next().value!);
+  useLayoutEffect(() => { recent.current = views; });
   return Array.from(views, ([key, node]) => <Activity key={key} mode={key === current ? 'visible' : 'hidden'}>
     <div className={key === current ? 'chat-scroller' : undefined} inert={key !== current}>{node}</div>
   </Activity>);
@@ -506,7 +503,7 @@ function Workbench({ drafts, side }: { drafts: ReturnType<typeof useDraftStorage
             {id && read.isPending && !hasThread && <p role="status" className="chat-column">{t('正在读取对话…')}</p>}
             <div className={displayNew ? 'chat-welcome' : 'chat-conversation'}>
               {displayNew && <h2 className="chat-column">{t('有什么想一起做？')}</h2>}
-              <RecentThreads current={draftId} tabs={tabs} retain={!!id && recorded.length >= longHistory}>
+              <RecentThreads current={draftId} tabs={tabs} limit={desktop ? 5 : 2}>
                 {hasThread && <Thread jump={jump} inputIndex={inputIndex} pending={pending} receipts={unknown.map(item => item.requestKey).join()} paused={disconnected || stopping || remoteOffline || read.isError} sending={startingSend} quote={text => {
                   const before = getDraft();
                   changeDraft((before ? before + '\n\n' : '') + text.replace(/^/gm, '> ') + '\n\n');

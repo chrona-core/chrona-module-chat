@@ -48,7 +48,16 @@ function ReplyStatus({ sending = false, label }: { sending?: boolean; label?: st
   return <div className="chat-reply-status" role="status"><span className="chat-pulse" aria-hidden="true" />{label ?? t(sending ? '正在发送…' : '正在准备回复…')}</div>;
 }
 
-export const longHistory = 100;
+function needsWindow(history: ChatMessage[]) {
+  if (history.length >= 100) return true;
+  // A single response can carry more work than dozens of plain turns.
+  let weight = history.length;
+  for (const message of history) {
+    weight += (message.run?.transcript?.length ?? 0) / 2 + (message.text?.length ?? 0) / 1024;
+    if (weight >= 100) return true;
+  }
+  return false;
+}
 
 export function Thread({ jump, inputIndex, pending, receipts, paused, sending, quote, positionKey, conversation, messages, contentUrl, showImage, answer, answering, openHistory, receipt, onFileLink, markRead, taskActions }: {
   jump: React.Ref<((messageId: string) => void)>; inputIndex: ReturnType<typeof indexInputs>;
@@ -70,10 +79,11 @@ export function Thread({ jump, inputIndex, pending, receipts, paused, sending, q
   const active = conversation?.active;
   const history = useMemo(() => messages.filter(message => message.role !== 'user' || !message.runId), [messages]);
   // Keep the latest turn keyed alongside the live reply so completion preserves open tools.
-  const virtualized = history.length >= longHistory;
+  const virtualized = useMemo(() => needsWindow(history), [history]);
   const count = virtualized ? history.length - 1 : 0;
-  const events = useRef({ quote, showImage, openHistory, taskActions });
-  useLayoutEffect(() => { events.current = { quote, showImage, openHistory, taskActions }; });
+  const events = useRef({ quote, showImage, openHistory, taskActions, onFileLink });
+  useLayoutEffect(() => { events.current = { quote, showImage, openHistory, taskActions, onFileLink }; });
+  const followLink = useCallback<FileLinkClick>((...args) => events.current.onFileLink?.(...args) ?? false, []);
   const keyAt = useCallback((index: number) => history[index].id, [history]);
   const list = useVirtualizer<HTMLDivElement, HTMLDivElement, string>({
     enabled: virtualized, count, getItemKey: keyAt, overscan: 5, gap: 16,
@@ -179,10 +189,10 @@ export function Thread({ jump, inputIndex, pending, receipts, paused, sending, q
     const outputs = blocks.flatMap(({ output }) => output?.text.trim() && output.text !== copyable ? [output.text] : []);
     const unread = message.role === 'assistant' && message.id === unreadReplyId;
     const plain = !message.run && message.role !== 'user' && <div data-chat-unread-output={unread ? '' : undefined}>
-      <ReplyMarkdown content={message.text} onFileLink={onFileLink} complete />
+      <ReplyMarkdown content={message.text} onFileLink={followLink} complete />
     </div>;
     return <MessageItem key={message.id} author={t('助手')} time={message.at}>
-      {message.run ? <RunContent live={!!running && live} blocks={blocks} run={message.run} conversationId={id} fallback={message.text} openHistory={target => events.current.openHistory(target)} onFileLink={onFileLink} baseDir={conversation?.workspace?.path} unread={unread} taskActions={{ ...taskActions,
+      {message.run ? <RunContent live={!!running && live} blocks={blocks} run={message.run} conversationId={id} fallback={message.text} openHistory={target => events.current.openHistory(target)} onFileLink={followLink} baseDir={conversation?.workspace?.path} unread={unread} taskActions={{ ...taskActions,
         inspect: item => events.current.taskActions.inspect(item), openConversation: target => events.current.taskActions.openConversation(target),
         stop: target => events.current.taskActions.stop(target), locate: item => events.current.taskActions.locate(item),
       }}
@@ -210,7 +220,7 @@ export function Thread({ jump, inputIndex, pending, receipts, paused, sending, q
     if (!virtualized) return history.map(renderTurn);
     return [<div key="virtual-history" style={{ position: 'relative', height: list.getTotalSize() }}>{rows.map(row => <div className="chat-virtual-turn" key={row.key} data-index={row.index} ref={list.measureElement}
       style={{ transform: 'translateY(' + row.start + 'px)' }}>{renderTurn(history[row.index])}</div>)}</div>, renderTurn(history[count])];
-  }, [history, virtualized, virtualized ? rows : null, pending, receipts, unreadReplyId, onFileLink, conversation?.workspace?.path, t]);
+  }, [history, virtualized, virtualized ? rows : null, pending, receipts, unreadReplyId, followLink, conversation?.workspace?.path, t]);
   const last = active?.transcript?.at(-1);
   const lastOutput = last?.kind === 'tool' ? last.output : last && last.kind !== 'user' ? last.text : undefined;
   const contentKey = !conversation && !messages.length ? undefined : [messages.at(-1)?.id, active?.runId, active?.outputSequence, active?.liveReply?.length,

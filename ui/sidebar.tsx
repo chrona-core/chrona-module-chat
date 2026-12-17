@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useMemo, useEffect, useRef, useState } from 'react';
 import { useInfiniteQuery } from '@tanstack/react-query';
 import { Archive, ChevronDown, ChevronRight, FolderGit2, FolderPlus, MessageSquare, Plus, Search, Server, X } from 'lucide-react';
 import { Alert, Badge, Button, EmptyState, Input, Select, useModuleHost } from '@chrona/web-ui';
@@ -20,6 +20,15 @@ type Props = {
 };
 
 const conversationPageSize = 20;
+
+// Keep closed Base UI menus stable when only the selected conversation changes.
+function RowMenu({ label, actions }: { label: string; actions: Parameters<typeof menu>[1] }) {
+  const latest = useRef(actions);
+  useLayoutEffect(() => { latest.current = actions; });
+  const signature = JSON.stringify(actions.map(([text, , disabled]) => [text, disabled]));
+  return useMemo(() => menu(label, actions.map(([text, , disabled], index) =>
+    [text, () => latest.current[index]?.[1](), disabled])), [label, signature]);
+}
 
 function channelDisplayName(name: string) {
   return name.toLowerCase() === 'qq' ? 'QQ' : name.toLowerCase() === 'mcp' ? 'MCP' : name.charAt(0).toUpperCase() + name.slice(1);
@@ -89,14 +98,14 @@ export function Sidebar({ controls, summary, id, desktop, extraActions, active, 
           </span>}
         </span>
       </Button>
-      {menu(`${row.title} · ${t('更多操作')}`, [
+      <RowMenu label={`${row.title} · ${t('更多操作')}`} actions={[
         ...(desktop ? [[t('在新标签打开'), () => select(row.id)] as [string, () => void]] : []),
         [t(row.pinned ? '取消置顶' : '置顶'), () => void edit(row, { pinned: !row.pinned }), pending[`edit:${row.id}`]],
         [t(row.archived ? '取消归档' : '归档'), () => void edit(row, { archived: !row.archived }), pending[`edit:${row.id}`]],
         [t('重命名'), () => { setSidebar(false); setPanel({ kind: 'rename', target: row.id }); }],
         ...extraActions(row.id),
         [t('删除对话'), () => { setSidebar(false); setPanel({ kind: 'delete', target: row.id }); }],
-      ])}
+      ]} />
     </li>;
   }
 

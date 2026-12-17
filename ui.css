@@ -123,6 +123,7 @@
 .chat-tab-strip { overflow-x: auto; scrollbar-width: none; }
 .chat-tab { flex: none; max-inline-size: 16rem; }
 .chat-tab[data-current="true"] { background: var(--accent-soft); }
+.chat-tab:has(.chat-tab-select:active) { background: var(--accent-soft); box-shadow: inset 0 -2px var(--accent); transition: none; }
 .chat-tab .chat-tab-select { min-inline-size: 0; flex: 1 1 auto; justify-content: flex-start; }
 .chat-tab-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-tab-title[data-preview="true"] { font-style: italic; }
