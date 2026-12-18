@@ -28,6 +28,7 @@ export type Tool = {
   inputSchema?: { properties?: Record<string, unknown> };
 };
 export type Catalog = {
+  notifications?: boolean;
   providers: ProviderList['items']; configs: Record<string, ProviderConfig>; tools: Tool[]; projects?: Project[];
 };
 export type Attachment = { id: string; name: string };
@@ -91,7 +92,7 @@ export type TurnQueue = { version: number; paused: boolean; binding: string; err
   items: { id: string; text: string; runId: string }[] };
 export type Conversation = {
   queue?: TurnQueue;
-  id: string; title: string; pinned: boolean; archived: boolean; draft: string; revision: number;
+  id: string; title: string; pinned: boolean; archived: boolean; notifyCompletion?: boolean; draft: string; revision: number;
   origin?: { moduleId: string; name: string };
   delegation?: { parentConversationId: string };
   workspace?: ConversationWorkspace | null;
@@ -105,9 +106,12 @@ export type Conversation = {
   mindUpdates?: { status: string; goal: string; waitReason?: string; nextStep?: string }[];
 };
 export type ConversationRunState = 'running' | 'waiting' | 'error';
-export type ConversationSummary = Pick<Conversation, 'id' | 'title' | 'pinned' | 'archived' | 'origin' | 'workspace' | 'updatedAt'> & {
-  messageCount?: number; runState?: ConversationRunState; unread?: boolean;
+export type ConversationSummary = Pick<Conversation, 'id' | 'title' | 'pinned' | 'archived' | 'origin' | 'workspace' | 'updatedAt' | 'notifyCompletion'> & {
+  messageCount?: number; runState?: ConversationRunState; unread?: boolean; queuePaused?: boolean; needsCheck?: boolean;
 };
+export function needsAttention(row: ConversationSummary) {
+  return row.runState === 'waiting' || !!row.needsCheck || !!row.queuePaused;
+}
 export type ObservationScope = {
   revision: number; enabled: boolean; conversation?: { id: string; excluded: boolean; private: boolean };
 };

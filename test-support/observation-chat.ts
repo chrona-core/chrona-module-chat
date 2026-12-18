@@ -59,7 +59,7 @@ export async function observationChat(moduleId: string, directory = mkdtempSync(
     on(kind: 'tool' | 'activated', handler: ToolHandler & (() => Promise<void>)) { handlers[kind] = handler; },
     onDisconnect(handler: () => void) { disconnect.push(handler); },
     chrona: {
-      self, dependencies: { mind: mind.moduleId, web: 'fixture-web' },
+      self, dependencies: { mind: mind.moduleId, web: 'fixture-web', notify: 'fixture-notify' },
       paths: { module: moduleDir, data: join(directory, 'data'), content: join(directory, 'content') },
       async call(target: Target, args: Args, options?: Call['options']) {
         const call = structuredClone({ target, args, options });
@@ -88,6 +88,7 @@ export async function observationChat(moduleId: string, directory = mkdtempSync(
             return read ?? runRead(String(args.runId));
           }
           case 'fixture-web.page-set': return { id: 'main', revision: 'fixture-page' };
+          case 'fixture-notify.send': return { id: 'notice', status: 'queued', duplicate: false };
           case 'fixture-web.publish': return { subscribers: 0 };
           case 'fixture-mind.updates': return { json: '{"items":[]}' };
           default: throw Error(`Unexpected Chat fixture call ${address}`);

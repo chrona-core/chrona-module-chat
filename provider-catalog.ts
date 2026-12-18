@@ -227,6 +227,6 @@ export async function catalog(projects: () => Project[], callId?:string, deferMo
   } catch (error) { warnings.push((error as Error).message); }
   })()]);cfg.warning=warnings.filter(Boolean).join('；');
  }));
- return {providers:registered.items,tools,configs,projects:projects()};
+ return {providers:registered.items,tools,configs,projects:projects(), ...(chrona.dependencies.notify && { notifications: true })};
  }finally{console.error(JSON.stringify({component:'chat',event:'catalog_timing',callId,startedAt,durationMs:performance.now()-started,spans}));}
 }

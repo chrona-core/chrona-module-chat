@@ -17,6 +17,68 @@ const read = (chat: Chat, id: string, cached = true) => chat.json<Conversation>(
 const mark = (chat: Chat, id: string, replyId: string) => chat.json('mark-read', { id, replyId }, web);
 const reply = (id: string, text: string, at = t1): Conversation['messages'][number] => ({ id, role: 'assistant', text, at });
 
+test('[CHAT-082] attention includes each waiting, paused or uncertain conversation once and supports search', async () => {
+  const chat = await fixture();
+  const rows = await Promise.all(['paused', 'unknown', 'both', 'error'].map(key => chat.create(key)));
+  for (const [index, row] of rows.entries()) changeStored(chat, row.id, value => {
+    value.title = 'Inbox ' + index;
+    if (index === 0 || index === 2) value.queue = { paused: true, binding: 'b', version: 2, items: [{ id: 'q', runId: 'r', text: 'secret draft' }] };
+    if (index === 1 || index === 2) value.operations.push({ key: 'old', status: 'version-blocked', kind: 'send' });
+    if (index === 3) value.messages = [{ ...reply('r', ''), run: { executionError: 'failed' } }];
+  });
+  const pending = await list(chat, { attention: true, archived: false });
+  expect(pending.items.map(row => row.id).sort()).toEqual(rows.slice(0, 3).map(row => row.id).sort());
+  expect(JSON.stringify(pending)).not.toContain('secret draft');
+  expect((await list(chat, { attention: true, query: 'Inbox 2' })).items).toMatchObject([{ needsCheck: true, queuePaused: true }]);
+  const first = await list(chat, { attention: true, limit: 1 });
+  await expect(list(chat, { cursor: first.nextCursor })).rejects.toThrow();
+});
+
+test('[CHAT-089] completion is opt-in, failure notifies once, no private text leaves Chat', async () => {
+  const chat = await fixture();
+  const notices = () => chat.calls.filter(call => typeof call.target !== 'string' && call.target.tool === 'send');
+  const c = await chat.create('notice');
+  const done = await finish(chat, await chat.send(c, 'one', 'private message'), 'finished', 'private answer');
+  expect(notices()).toHaveLength(0);
+  const updated = await chat.json<Conversation>('edit', { id: done.id, patch: JSON.stringify({ notifyCompletion: true }) }, web);
+  const again = await finish(chat, await chat.send(updated, 'two', 'private question'), 'finished', 'private result');
+  expect(notices()).toHaveLength(1);
+  await finish(chat, await chat.send(again, 'three', 'private prompt'), 'failed');
+  await read(chat, c.id, false);
+  expect(notices().map(call => call.args.title)).toEqual(['对话执行已完成', '对话执行未完成']);
+  expect(JSON.stringify(notices())).not.toContain('private');
+});
+
+test('[CHAT-089] failed verification cannot reopen a cached question', async () => {
+  const chat = await fixture();
+  const c = await chat.send(await chat.create('question'), 'question-run', 'run');
+  const runId = c.active!.runId!;
+  changeStored(chat, c.id, row => {
+    row.active!.interactions = [{ id: 'q', status: 'pending', question: { method: 'input', title: '', message: '', options: [] } }];
+  });
+  const args = { runId, questionId: 'q' };
+  chat.runReads.set(runId, Error('offline'));
+  await expect(chat.tool('locate-question', args, web)).rejects.toMatchObject({ code: 'unavailable' });
+  await expect(chat.tool('locate-question', args, { ...web, moduleId: 'other' })).rejects.toMatchObject({ code: 'forbidden' });
+  chat.runReads.set(runId, runRead(runId));
+  expect(await chat.json('locate-question', args, web)).toEqual({});
+});
+
+test('[CHAT-089] a read failure pauses a queued turn and alerts once without leaking the error', async () => {
+  const chat = await fixture();
+  const c = await chat.send(await chat.create('offline'), 'start', 'run');
+  const runId = c.active!.runId!;
+  changeStored(chat, c.id, row => {
+    row.queue = { paused: false, binding: 'b', version: 1, items: [{ id: 'q', runId, text: 'private draft' }] };
+  });
+  chat.runReads.set(runId, Error('private failure'));
+  expect((await read(chat, c.id, false)).queue?.paused).toBe(true);
+  await read(chat, c.id, false);
+  const alerts = chat.calls.filter(call => typeof call.target !== 'string' && call.target.tool === 'send');
+  expect(alerts.map(call => call.args.title)).toEqual(['对话队列异常暂停']);
+  expect(JSON.stringify(alerts)).not.toContain('private');
+});
+
 test('[CHAT-026] confirmed owner cancellation is not a failed conversation', async () => {
   const chat = await fixture();
   const { id } = await chat.create('stopped');

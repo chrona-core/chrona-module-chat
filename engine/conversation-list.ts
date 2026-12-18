@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { Conversation, ConversationSummary } from '../view-types';
+import { needsAttention, type Conversation, type ConversationSummary } from '../view-types';
 
 type Message = Conversation['messages'][number];
 type StoredConversation = Conversation & { readReplyId?: string | null };
@@ -42,7 +42,7 @@ export function replyReadState(conversation: StoredConversation) {
 const statuses = ['running', 'waiting', 'error', 'idle'] as const;
 const sortFields = ['updatedAt', 'lastCompletedReplyAt'] as const;
 const directions = ['asc', 'desc'] as const;
-const fields = new Set(['query', 'statuses', 'unread', 'archived', 'projectId', 'providerId', 'updatedFrom', 'updatedTo',
+const fields = new Set(['query', 'statuses', 'attention', 'unread', 'archived', 'projectId', 'providerId', 'updatedFrom', 'updatedTo',
   'completedFrom', 'completedTo', 'sortBy', 'direction', 'limit', 'cursor']);
 
 function invalid(field: string): never {
@@ -125,6 +125,7 @@ export function searchConversations(args: Record<string, unknown>, rows: Iterabl
   if ('statuses' in args && (!Array.isArray(selected) || !selected.length || selected.length > statuses.length ||
     selected.some(status => !statuses.includes(status)) || new Set(selected).size !== selected.length)) invalid('statuses');
   const runStates = selected ? statuses.filter(status => (selected as string[]).includes(status)) : undefined;
+  const attention = flag(args, 'attention');
   const unread = flag(args, 'unread');
   const archived = flag(args, 'archived');
   const projectId = text(args, 'projectId', 128);
@@ -140,12 +141,13 @@ export function searchConversations(args: Record<string, unknown>, rows: Iterabl
   const limit = 'limit' in args ? args.limit : 25;
   if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > 100) invalid('limit');
   const signature = createHash('sha256').update(JSON.stringify([query, runStates, unread, archived, projectId, providerId,
-    updatedFrom, updatedTo, completedFrom, completedTo, sortBy, direction])).digest('base64url');
+    updatedFrom, updatedTo, completedFrom, completedTo, sortBy, direction, ...(attention === undefined ? [] : [attention])])).digest('base64url');
   const cursor = text(args, 'cursor', 400);
   const after = cursor ? cursorPosition(cursor, signature) : undefined;
   const matches: { item: ConversationSummary & { lastCompletedReplyAt: string | null }; position: Position }[] = [];
   for (const row of rows) {
     const { conversation, summary, completedAt } = row;
+    if (attention !== undefined && needsAttention(summary) !== attention) continue;
     if (runStates && !runStates.includes(summary.runState ?? 'idle') || unread !== undefined && !!summary.unread !== unread ||
       archived !== undefined && !!summary.archived !== archived || projectId !== undefined && conversation.workspace?.projectId !== projectId ||
       providerId !== undefined && conversation.settings?.providerId !== providerId) continue;

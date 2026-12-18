@@ -18,7 +18,7 @@ import type { ChatMessage, Conversation, Delivery, ModuleDirectory, Project, Run
 import { catalog, providerModels, channelConversationToolPolicy, chatSettings, getProvider, newConversationProvider, providers } from './provider-catalog';
 import { observeConversations } from './conversation-observer';
 type ToolArgs = { model?: string; thinking?: string; deferModels?: boolean; modelsFor?: string; providerHash?: string; id: string; requestKey: string; requestId: string; emptyTools?: boolean; observe?: boolean; cached?: boolean; patch: string;
- key: string; kind: string; input: string; confirmed: boolean; revision: number; attachmentId: string; ref: string; pursuitId?: string; type: string; receiptId?: string; runId: string; cursor?: string;
+ key: string; kind: string; input: string; confirmed: boolean; revision: number; attachmentId: string; ref: string; pursuitId?: string; type: string; receiptId?: string; questionId?: string; runId: string; cursor?: string;
  projectId?: string; conversationId?: string; messageId?: string; replyId: string; channelModuleId?: string; admission?: string; providerId?: string; workspace?: { path: string }; path?: string; includeHidden?: boolean;
  relative?: string; base?: string; binding?: string; action?: string; values?: Record<string, unknown>; name?: string; archiveConversations?: boolean; pinned?: boolean; archived?: boolean; allowDelegation?: boolean; defaults?: Project['defaults'];
  text: string; userReply?: boolean; quote?: string; quoteRef?: string; images?: {name: string; mime: string; base64: string}[] };
@@ -81,6 +81,22 @@ on('tool',async event=>{
   switch(event.id){
    case 'catalog':result=a.modelsFor ? await providerModels(a.modelsFor, a.providerHash) : await catalog(() => store.projects(), event.call?.id, a.deferModels);break;
    case 'list':result=Object.keys(a).length ? store.search(a) : {items:store.list()};break;
+   case 'locate-question': {
+    const caller = event.caller;
+    if (event.call?.executionRunId || caller?.kind !== 'owner' && !(caller?.kind === 'module' && caller.moduleId === chrona.dependencies.web))
+      throw new ModelError('forbidden', '仅供用户定位待处理请求');
+    const row = store.activeConversationForRun(a.runId);
+    result = {};
+    if (!row) break;
+    const { id } = JSON.parse(row.value) as Conversation;
+    const { active } = await store.reconcile(id, false) as Conversation;
+    if (!active || active.runId !== a.runId || active.ended || active.stopRequested) break;
+    if (active.error) throw new ModelError('unavailable', '暂时无法核对请求，请重试');
+    const question = active.interactions?.find(item => item.status === 'pending' &&
+      (!a.questionId || item.id === a.questionId) && (!item.expiresAt || Date.parse(item.expiresAt) > Date.now()));
+    if (question) result = { id, questionId: question.id };
+    break;
+   }
    case 'mark-read': {
     const caller = event.caller;
     const web = caller?.kind === 'module' && caller.moduleId === chrona.dependencies.web;
@@ -336,6 +352,9 @@ on('tool',async event=>{
    }
    case 'edit': {
     const patch = JSON.parse(a.patch);
+    if (patch?.notifyCompletion !== undefined && (event.call?.executionRunId ||
+        !(event.caller?.kind === 'owner' || event.caller?.kind === 'module' && event.caller.moduleId === chrona.dependencies.web)))
+      throw new ModelError('forbidden', '完成提醒需要用户操作');
     if (patch?.newContext === true) {
      if (event.call?.executionRunId) throw new ModelError('forbidden', '清空上下文需要用户操作');
      result = store.newContext(a.id, patch.confirmed === true);
@@ -409,5 +428,5 @@ on('register', async () => {
  const moduleId = chrona.dependencies.web;
  if (!moduleId) throw Error('web 未安装或未绑定');
  await chrona.call({moduleId,tool:'page-set'},{id:'main',title:meta.title,layout:'workspace',...('icon' in meta?{icon:meta.icon}:{}),description:meta.descriptionEn,
-  localizations:{'zh-CN':{title:meta.titleZh,description:meta.description}},content:{tool:'attachment-content'},transfer:{tool:'file-transfer'},javascript:readFileSync(join(chrona.paths.module,'dist/ui.js'),'utf8'),css:readFileSync(join(chrona.paths.module,'dist/ui.css'),'utf8'),tools:['catalog','list','project','browse-directories','workspace','worktree','create','read','mark-read','run-commands','run-template','transcript-page','delegate-stop','draft','edit','delete','upload','detach','execute','delivery','observation-scope']});
+  localizations:{'zh-CN':{title:meta.titleZh,description:meta.description}},content:{tool:'attachment-content'},transfer:{tool:'file-transfer'},javascript:readFileSync(join(chrona.paths.module,'dist/ui.js'),'utf8'),css:readFileSync(join(chrona.paths.module,'dist/ui.css'),'utf8'),tools:['catalog','list','project','browse-directories','workspace','worktree','create','read','locate-question','mark-read','run-commands','run-template','transcript-page','delegate-stop','draft','edit','delete','upload','detach','execute','delivery','observation-scope']});
 });

@@ -269,7 +269,10 @@ export function useChatSession({ onSelect, closePanel, chooseModel, drafts, fixe
     if (!id) return;
     void action(scope, () => executeCommand({ id, key: crypto.randomUUID(), kind, input }));
   }
-  const unknown = pendingReceipts.filter(receipt => receipt.args.id === id && !settled(conversation?.operations.find(op => op.key === receipt.requestKey)?.status));
+  const unknown = pendingReceipts.filter(receipt => {
+    const status = conversation?.operations.find(op => op.key === receipt.requestKey)?.status;
+    return receipt.args.id === id && status !== 'version-blocked' && !settled(status);
+  });
   for (const operation of conversation?.operations ?? []) {
     if (!operation.input || operation.key.startsWith('channel:') || !['prepared', 'unknown', 'unconfirmed'].includes(operation.status)) continue;
     if (unknown.some(receipt => receipt.requestKey === operation.key)) continue;

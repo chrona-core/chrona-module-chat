@@ -10,7 +10,8 @@
     "web.pages": "^1.0.0"
   },
   "optional": {
-    "mind.memory": "^1.0.0"
+    "mind.memory": "^1.0.0",
+    "notify.delivery": "^1.0.0"
   },
   "name": "chat",
   "description": "Chat：独立中文对话工作台，私有会话、草稿、图片、工具选择及可核对的执行恢复。",
@@ -24,7 +25,7 @@
     "schema": 1
   },
   "effects": [],
-  "uses": ["*", "web.page-set", "mind.updates"],
+  "uses": ["*", "web.page-set", "mind.updates", "notify.send"],
   "tests": [
     "test.ts"
   ],
@@ -189,6 +190,7 @@
         "type": "object",
         "properties": {
           "query": {"type": "string", "description": "1 至 300 字符，大小写不敏感的子串，支持中文；不查草稿、活动回复和工具轨迹"},
+          "attention": {"type": "boolean", "description": "会话待答、队列暂停或回执待核对，按会话去重"},
           "statuses": {"type": "array", "items": {"type": "string", "enum": ["running", "waiting", "error", "idle"]}, "description": "1 至 4 个不重复状态，匹配任一状态；与其他筛选条件取交集"},
           "unread": {"type": "boolean"},
           "archived": {"type": "boolean"},
@@ -217,6 +219,13 @@
         ],
         "additionalProperties": false
       }
+    },
+    {
+      "name": "locate-question",
+      "agentTool": false, "agentCallable": false, "readOnly": true, "visibility": ["owner"],
+      "description": "按运行和问题标识只读定位待处理请求",
+      "parameters": {"type":"object","properties":{"runId":{"type":"string"},"questionId":{"type":"string"}},"required":["runId"]},
+      "output": {"type":"object","properties":{"json":{"type":"string"}},"required":["json"],"additionalProperties":false}
     },
     {
       "name": "mark-read",

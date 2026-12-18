@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 're
 import { PanelLeftClose, PanelLeftOpen, Pin } from 'lucide-react';
 import { Button } from '@chrona/web-ui';
 import { useTranslation } from '../locale';
-import type { ConversationSummary } from '../view-types';
+import { needsAttention, type ConversationSummary } from '../view-types';
 import { menu } from './workbench-controls';
 
 const pref = 'chrona.chat.sidebarCollapsed';
@@ -80,12 +80,12 @@ export function useConversationRail(surface: RefObject<HTMLDivElement | null>, s
     };
   }, [surface, floating, peek]);
   useEffect(() => { close(); }, [docked, split, id]);
-  const others = rows.filter(row => row.id !== id);
+  const others = rows.filter(row => !row.archived && row.id !== id);
   const counts = [
-    ['waiting', others.filter(row => row.runState === 'waiting').length, t('等待回复')],
+    ['waiting', others.filter(needsAttention).length, t('待处理')],
     ['error', others.filter(row => row.runState === 'error').length, t('执行异常')],
     ['unread', others.filter(row => row.unread).length, t('未读回复')],
-    ['running', others.filter(row => row.runState === 'running').length, t('执行中')],
+    ['running', others.filter(row => row.runState === 'running' && !row.needsCheck).length, t('执行中')],
   ] as const;
   const statuses = counts.filter(([, count]) => count);
   const state = statuses[0]?.[0];

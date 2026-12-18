@@ -67,7 +67,7 @@ export function useChatTabs(rows: ConversationSummary[] | undefined, onSelect: (
   function navigate(tab: Tab, replace = false) {
     selection.current = tab.key;
     const url = new URL(location.href);
-    for (const key of ['new', 'conversation', 'draft']) url.searchParams.delete(key);
+    for (const key of ['new', 'conversation', 'draft', 'question', 'noticeRun']) url.searchParams.delete(key);
     if (tab.id) url.searchParams.set('conversation', tab.id);
     else url.searchParams.set('draft', tab.key);
     host.navigate(url.pathname + url.search, replace);

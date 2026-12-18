@@ -3,7 +3,7 @@ import { FolderPlus, Laptop, List, PanelRight, Server, Settings, X } from 'lucid
 import {
   Alert, AlertDialog, Badge, Button, Dialog, FilterablePicker, InlineRenderer, Input,
   Sheet, SplitWorkspace, WorkspaceHeader, defineChronaPage,
-  useLocale, useModuleQuery, useModuleHost, Textarea, type ChatAction,
+  useLocale, useLocation, useModuleQuery, useModuleHost, Textarea, type ChatAction,
 } from '@chrona/web-ui';
 import { ChatLocale, useTranslation } from '../locale';
 import { Delivery, Scope, TranscriptHistory } from '../panels';
@@ -123,11 +123,23 @@ function Workbench({ drafts, side }: { drafts: ReturnType<typeof useDraftStorage
     return () => { window.removeEventListener('pagehide', save); save(); };
   }, [positionKey]);
   useEffect(() => {
-    if (side || switching || handoff || panel || sidebar || window.matchMedia('(pointer: coarse)').matches) return;
+    if (side || switching || handoff || panel || sidebar || new URLSearchParams(location.search).has('question') || window.matchMedia('(pointer: coarse)').matches) return;
     const frame = requestAnimationFrame(() => composerInput.current?.focus({ preventScroll: true }));
     return () => cancelAnimationFrame(frame);
   }, [draftId, panel, sidebar, switching, handoff]);
   const tasks = useMemo(() => conversationTasks(conversation), [conversation]);
+  const route = useLocation();
+  const questionId = side ? null : new URL(route, location.origin).searchParams.get('question');
+  const targetQuestion = active?.interactions?.find(item => item.id === questionId && item.status === 'pending');
+  useEffect(() => {
+    if (!targetQuestion) return;
+    const frame = requestAnimationFrame(() => {
+      const card = document.getElementById('chat-question-' + targetQuestion.id);
+      card?.scrollIntoView({ block: 'center' });
+      card?.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [targetQuestion?.id]);
   const activeTasks = orderTasks(tasks.filter(isActiveTask));
   const waitingCount = activeTasks.filter(item => item.status === 'waiting').length;
   const waitingTask = activeTasks.find(item => item.status === 'waiting' && item.execution === 'chrona' && item.conversationId);
@@ -291,6 +303,10 @@ function Workbench({ drafts, side }: { drafts: ReturnType<typeof useDraftStorage
     editorAction, [t('搜索消息'), () => setPanel({ kind: 'find' })],
     [t('审查并转交'), () => { if (latest?.run?.runId) setHandoff({ id, run: latest.run.runId, text: runPlainText(latest.run, latest.text) }); }, !latest || !!active],
     ...inspectionActions,
+    ...(!conversation.origin && !conversation.delegation && catalog.data?.notifications ? [[
+      t(conversation.notifyCompletion ? '关闭本对话完成提醒' : '开启本对话完成提醒'),
+      () => edit(conversation, { notifyCompletion: !conversation.notifyCompletion }),
+    ] as [string, () => void]] : []),
     ...extraActions(id),
     [t('对话设置'), () => setPanel({ kind: 'settings' })], [t('执行记录'), () => setPanel({ kind: 'history' })], [t('学习范围'), () => setPanel({ kind: 'scope' })],
     [t('交付回执'), () => { setDelivery(undefined); setPanel({ kind: 'delivery' }); }], [t('清空上下文'), () => setPanel({ kind: 'context' }), !!active],
@@ -495,6 +511,11 @@ function Workbench({ drafts, side }: { drafts: ReturnType<typeof useDraftStorage
             <div className="chat-floating-actions chat-actions">
               <InlineRenderer input={{ slot: 'chat.floating-actions', conversationId: id || undefined }} />
             </div>
+            {questionId && conversation && !targetQuestion && !read.isFetching && !read.isError && <div role="status" className="chat-column chat-receipt">{t('此请求已处理、已过期或不在当前对话中。')}</div>}
+            {conversation?.operations.some(op => op.status === 'version-blocked') && <div role="status" className="chat-column chat-receipt">
+              {t('此请求绑定旧版本，无法重放。可以保留原任务并新建独立对话。')}
+              <Button size="xs" variant="outline" onClick={() => select()}>{t('新对话')}</Button>
+            </div>}
             {error && !panel && !selectedSubagent && <Alert>{error}</Alert>}
             {disconnected && active && !active.ended && <div className="chat-column chat-receipt chat-disconnected" role="status">
               {t(stopping ? '连接中断，停止请求待核对' : active.interactions?.some(item => item.status === 'pending') ? '连接中断，最后确认时等待回复' : '连接中断，最后确认时正在执行')}
@@ -592,8 +613,26 @@ function Workbench({ drafts, side }: { drafts: ReturnType<typeof useDraftStorage
   </div>;
 }
 
+function NotificationTarget({ runId, questionId }: { runId: string; questionId: string | null }) {
+  const t = useTranslation();
+  const host = useModuleHost();
+  const lookup = useModuleQuery<{ id?: string; questionId?: string }>('locate-question',
+    { runId, ...(questionId && { questionId }) }, { staleTime: 0, placeholderData: undefined });
+  useEffect(() => {
+    if (lookup.isFetching || lookup.isError || !lookup.data?.id || !lookup.data.questionId) return;
+    host.navigate('/chat?' + new URLSearchParams({ conversation: lookup.data.id, question: lookup.data.questionId }), true);
+  }, [host, lookup.data, lookup.isFetching, lookup.isError]);
+  if (lookup.isError) return <Alert>{lookup.error.message} <Button onClick={() => void lookup.refetch()}>{t('重试')}</Button></Alert>;
+  if (lookup.isFetching || lookup.isPending || lookup.data?.id) return <div role="status">{t('正在核对通知…')}</div>;
+  return <Alert>{t('此请求已处理、已过期或不在当前对话中。')} <Button onClick={() => host.navigate('/chat', true)}>{t('所有对话')}</Button></Alert>;
+}
+
 export default defineChronaPage(function ChatPage() {
   const locale = useLocale();
   const drafts = useDraftStorage();
-  return <ChatLocale.Provider value={locale === 'zh-CN' ? 'zh-CN' : 'en'}><Workbench drafts={drafts} /></ChatLocale.Provider>;
+  const params = new URL(useLocation(), location.origin).searchParams;
+  const runId = params.get('noticeRun');
+  return <ChatLocale.Provider value={locale === 'zh-CN' ? 'zh-CN' : 'en'}>
+    {runId ? <NotificationTarget runId={runId} questionId={params.get('question')} /> : <Workbench drafts={drafts} />}
+  </ChatLocale.Provider>;
 });

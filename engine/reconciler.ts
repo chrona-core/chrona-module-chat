@@ -756,7 +756,11 @@ export class RunReconciler extends ConversationStore {
         this.runReadRetry.set(runId, Date.now() + missingRunRetryMs);
       }
       a.error = e.message;
-      if (c.queue?.items.length && !c.queue.paused) { c.queue.paused = true; c.queue.version++; }
+      if (c.queue?.items.length && !c.queue.paused) {
+        c.queue.paused = true;
+        c.queue.error = '状态暂不可核对';
+        c.queue.version++;
+      }
       a.status = a.stopRequested ? (a.stopConfirmed ? '已停止' : '停止未确认') : '状态暂不可核对';
     } finally {
       if (this.reads.get(id) === read) this.reads.delete(id);

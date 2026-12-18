@@ -31,8 +31,8 @@ export function ChatTabBar({ tabs, rows, conversation, subscribe, read, mobile, 
         const selected = current.key === tab.key;
         const row = tab.id ? summaries.get(tab.id) : undefined;
         const title = tabTitle(tab.id, index);
-        const state = row?.runState;
-        const status = state === 'running' ? t('执行中') : state === 'waiting' ? t('需要你回复') : state === 'error' ? t('执行未完成') : '';
+        const state = row?.needsCheck || row?.queuePaused ? 'waiting' : row?.runState;
+        const status = row?.needsCheck ? t('执行待核对') : row?.queuePaused ? t('队列已暂停') : state === 'running' ? t('执行中') : state === 'waiting' ? t('需要你回复') : state === 'error' ? t('执行未完成') : '';
         return <div className="chat-tab" data-current={selected} key={tab.key} draggable={!mobile}
           onDragStart={event => {
             moving.current = tab.key;

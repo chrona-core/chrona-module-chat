@@ -4,7 +4,7 @@ import { Archive, ChevronDown, ChevronRight, FolderGit2, FolderPlus, MessageSqua
 import { Alert, Badge, Button, EmptyState, Input, Select, useModuleHost } from '@chrona/web-ui';
 import { useTranslation } from '../locale';
 import { sameHost } from '../projects';
-import type { Catalog, Conversation, ConversationRunState, ConversationSummary, Project } from '../view-types';
+import { needsAttention, type Catalog, type Conversation, type ConversationRunState, type ConversationSummary, type Project } from '../view-types';
 import { menu, workspaceLabel, type Panel } from './workbench-controls';
 
 type Props = {
@@ -52,7 +52,7 @@ export function Sidebar({ controls, summary, id, desktop, extraActions, active, 
   }, [query]);
   const searching = !!query || filter !== 'all';
   const args = { archived, limit: conversationPageSize, ...(term && { query: term }),
-    ...(filter === 'unread' ? { unread: true } : filter !== 'all' && { statuses: [filter] }) };
+    ...(filter === 'attention' ? { attention: true } : filter === 'unread' ? { unread: true } : filter !== 'all' && { statuses: [filter] }) };
   const results = useInfiniteQuery({
     queryKey: ['chrona-module', host.moduleId, host.hash, 'list', 'search', args],
     enabled: searching && term === query,
@@ -61,17 +61,18 @@ export function Sidebar({ controls, summary, id, desktop, extraActions, active, 
       'list', pageParam ? { ...args, cursor: pageParam } : args),
     getNextPageParam: page => page.nextCursor,
   });
+  const attention = rows.filter(row => !row.archived && needsAttention(row)).length;
   const filtered = rows.filter(row => row.archived === archived);
   const matches = new Map<string, ConversationSummary>();
   for (const page of results.data?.pages ?? []) for (const row of page.items) matches.set(row.id, row);
   // Origin labels are available in the summary but not indexed by message search.
   if (query) for (const row of filtered) {
     if (row.origin?.name.toLowerCase().includes(query) &&
-      (filter === 'all' || (filter === 'unread' ? row.unread : row.runState === filter))) matches.set(row.id, row);
+      (filter === 'all' || (filter === 'attention' ? needsAttention(row) : filter === 'unread' ? row.unread : row.runState === filter))) matches.set(row.id, row);
   }
-  function renderRunDot(state?: ConversationRunState, className?: string) {
+  function renderRunDot(state?: ConversationRunState, className?: string, reason?: string) {
     if (!state) return null;
-    const label = state === 'waiting' ? t('需要你回复') : state === 'running' ? t('执行中') : t('执行未完成');
+    const label = reason || (state === 'waiting' ? t('需要你回复') : state === 'running' ? t('执行中') : t('执行未完成'));
     return <span className={className ? `chat-run-dot ${className}` : 'chat-run-dot'} data-state={state} role="img" aria-label={label} title={label}>
       {state === 'running' && <span className="ui-spinner" aria-hidden="true" />}
     </span>;
@@ -83,16 +84,17 @@ export function Sidebar({ controls, summary, id, desktop, extraActions, active, 
   function renderRow(row: ConversationSummary, hideOrigin = false) {
     const liveState = row.runState === 'waiting' || row.id === id && active?.interactions?.some(item => item.status === 'pending')
       ? 'waiting' : row.id === id && active && !active.ended && !active.error && !active.executionError ? 'running' : row.runState;
+    const reasons = [liveState === 'waiting' && t('需要你回复'), row.needsCheck && t('执行待核对'), row.queuePaused && t('队列已暂停')].filter(Boolean).join(' · ');
     const origin = !hideOrigin && row.origin ? channelDisplayName(row.origin.name) : '';
     const workspace = row.workspace && !row.workspace.projectId ? workspaceLabel(t, row.workspace) : '';
     return <li key={row.id} data-selected={row.id === id} data-run-state={liveState}>
       <Button size="sm" variant="ghost" title={row.title} aria-current={row.id === id ? 'page' : undefined} onClick={event => select(row.id, desktop && !event.ctrlKey && !event.metaKey && event.detail < 2)}
         onAuxClick={event => { if (desktop && event.button === 1) select(row.id); }}>
         {row.unread && renderUnreadDot()}
-        {renderRunDot(liveState)}
+        {renderRunDot(reasons ? 'waiting' : liveState, undefined, reasons)}
         <span className="chat-row-copy">
           <span className="chat-row-title">{row.title}</span>
-          {(origin || workspace) && <span className="chat-row-details">
+          {reasons ? <small className="chat-row-meta" title={reasons}>{reasons}</small> : (origin || workspace) && <span className="chat-row-details">
             {origin && <small className="chat-row-meta" title={origin}>{origin}</small>}
             {workspace && <small className="chat-row-meta" title={workspace}>{workspace}</small>}
           </span>}
@@ -138,6 +140,9 @@ export function Sidebar({ controls, summary, id, desktop, extraActions, active, 
     return <div className="chat-sidebar">
       <div className="chat-sidebar-top"><div className="chat-actions"><Button variant="primary" onClick={() => select()}><Plus />{t('新对话')}</Button>
       <Button variant="outline" aria-label={t('新建项目')} title={t('新建项目')} onClick={() => { setSidebar(false); setPanel({ kind: 'project-create' }); }}><FolderPlus /></Button>{controls}</div>
+      {attention > 0 && <Button variant="outline" size="sm" aria-pressed={filter === 'attention' && !archived} onClick={() => {
+        setFilter(filter === 'attention' && !archived ? 'all' : 'attention'); setArchived(false); setSearch('');
+      }}>{t('待处理对话（{0}）', attention)}</Button>}
       {summary && <div className="chat-rail-summary">{summary}</div>}
       <div className="chat-search-box">
         <span className="chat-search-icon" aria-hidden="true"><Search size={14} /></span>
@@ -145,7 +150,7 @@ export function Sidebar({ controls, summary, id, desktop, extraActions, active, 
         {search && <Button type="button" variant="ghost" size="icon-sm" className="chat-search-clear" aria-label={t('关闭搜索')} onClick={() => { setSearch(''); searchInput.current?.focus(); }}><X size={14} aria-hidden="true" /></Button>}
       </div>
       <Select hideLabel label={t('筛选对话')} value={filter} onChange={setFilter} options={[
-        { value: 'all', label: t('所有对话') }, { value: 'waiting', label: t('需要你回复') },
+        { value: 'all', label: t('所有对话') }, { value: 'attention', label: t('待处理') }, { value: 'waiting', label: t('需要你回复') },
         { value: 'running', label: t('执行中') }, { value: 'unread', label: t('未读回复') },
         { value: 'error', label: t('执行未完成') },
       ]} />

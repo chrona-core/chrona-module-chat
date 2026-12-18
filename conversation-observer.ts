@@ -6,6 +6,12 @@ import type { Conversation } from './view-types';
 export function observeConversations(store: Store) {
  const live = new Map<string, { runId: string; sequence?: number; reply?: string | null; transcript?: NonNullable<Conversation['active']>['transcript'] }>();
  const pendingPublications = new Map<string, boolean>();
+ const notify = chrona.dependencies.notify;
+ if (notify) store.onTaskNotice = AsyncResource.bind((id, key, title) => {
+  void chrona.call({ moduleId: notify, tool: 'send' }, {
+   key: 'chat:' + id + ':' + key, level: 'now', title, body: '请打开对话查看最新状态。', session: id,
+  }).catch(error => console.error(JSON.stringify({ component: 'chat', event: 'task_notice_failed', id, error: String(error) })));
+ });
  const publishConversation = AsyncResource.bind(async (id: string, invalidate = false) => {
   const moduleId = chrona.dependencies.web;
   if (!moduleId) return;

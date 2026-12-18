@@ -17,7 +17,7 @@ export async function runRegistrationChecks() {
     assert.ok('tools' in page && Array.isArray(page.tools));
     assert.deepEqual([...page.tools].sort(), [
       'browse-directories', 'catalog', 'create', 'delegate-stop', 'delete', 'delivery', 'detach', 'draft', 'edit',
-      'execute', 'list', 'mark-read', 'observation-scope', 'project', 'read', 'run-commands', 'run-template', 'transcript-page', 'upload', 'workspace', 'worktree',
+      'execute', 'list', 'locate-question', 'mark-read', 'observation-scope', 'project', 'read', 'run-commands', 'run-template', 'transcript-page', 'upload', 'workspace', 'worktree',
     ]);
     return { page:'main', layout:'workspace' };
   } finally { await h.close(); }

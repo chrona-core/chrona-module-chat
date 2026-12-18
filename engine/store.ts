@@ -28,12 +28,27 @@ function conversationTitle(conversation: { title: string; titleExplicit?: boolea
   return characters.length > 60 ? `${characters.slice(0, 59).join('').trimEnd()}…` : characters.join('');
 }
 type TranscriptRecord = { id?: string; [field: string]: unknown };
+function taskNotice(before: Conversation, next: Conversation) {
+  const run = next.messages.length > before.messages.length ? next.messages.at(-1)?.run : undefined;
+  if (run && confirmedCancellation(run)) return;
+  const unknown = next.operations.findLast(op => ['unknown', 'unconfirmed', 'version-blocked'].includes(op.status));
+  if (unknown && !before.operations.some(op => op.key === unknown.key && op.status === unknown.status))
+    return { key: 'check:' + digest(unknown.key), title: '对话请求待核对' };
+  if (next.queue?.paused && next.queue.items.length && !before.queue?.paused && next.queue.error)
+    return { key: 'queue:' + next.queue.version, title: '对话队列异常暂停' };
+  if (!run?.runId || run.stopRequested) return;
+  if (run.executionError || run.error) return { key: 'failed:' + run.runId, title: '对话执行未完成' };
+  if (next.notifyCompletion && !next.queue?.items.length && run.observedStatus === 'finished')
+    return { key: 'finished:' + run.runId, title: '对话执行已完成' };
+}
+
 export class ConversationStore {
   db: Database;
   version = '';
   moduleId = '';
   observations: Observations;
   onQueueReady?: (id: string) => void;
+  onTaskNotice?: (id: string, key: string, title: string) => void;
   onCompletedReply?: (id: string) => void;
   onDelegationChanged?: (parentId: string) => void;
   constructor(public data: string, public content: string, public call: Call) {
@@ -51,6 +66,7 @@ export class ConversationStore {
   }
   save(c: any) {
     let parentToRefresh: string | undefined;
+    let notice: { key: string; title: string } | undefined;
     const appendedReply = this.db.transaction(() => {
       const row = this.db.query('SELECT value FROM conversations WHERE id=?').get(c.id) as any;
       const before = row ? JSON.parse(row.value) : null;
@@ -62,6 +78,7 @@ export class ConversationStore {
       c.updatedAt = now();
       this.db.query('INSERT OR REPLACE INTO conversations VALUES (?,?)').run(c.id, stable(c));
       this.observations.saved(before, c);
+      if (before && this.onTaskNotice && !c.archived && !c.origin && !c.delegation) notice = taskNotice(before, c);
       const delegation = c.delegation as Delegation | undefined;
       if (delegation && (before?.active?.key === delegation.requestKey || c.active?.key === delegation.requestKey)) {
         parentToRefresh = delegation.parentConversationId;
@@ -69,6 +86,7 @@ export class ConversationStore {
       return c.messages.slice(before?.messages.length ?? 0).some(hasCompletedReply);
     }).immediate();
     if (c.queue?.items.length && !c.queue.paused && !c.active && !c.operations.some(pending)) this.onQueueReady?.(c.id);
+    if (notice) this.onTaskNotice?.(c.id, notice.key, notice.title);
     if (appendedReply) this.onCompletedReply?.(c.id);
     if (parentToRefresh) this.onDelegationChanged?.(parentToRefresh);
     return c;
@@ -282,7 +300,7 @@ export class ConversationStore {
   }
   edit(id: string, patch: any) {
     const c = this.get(id);
-    for (const k of ['title', 'pinned', 'archived']) if (k in patch) {
+    for (const k of ['title', 'pinned', 'archived', 'notifyCompletion']) if (k in patch) {
       if (k === 'title' && (typeof patch[k] !== 'string' || !patch[k].trim() || patch[k].length > 120)) throw Error('名称须为1至120个字符');
       if (k !== 'title' && typeof patch[k] !== 'boolean') throw Error('标记须为布尔值');
       c[k] = patch[k];
