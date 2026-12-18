@@ -85,12 +85,12 @@ async function fixture(nativeAuthor = false) {
   Object.assign(startProperties, { sessionId: { type: ["string", "null"] }, deadline: { type: ["string", "null"] }, providerOptions: object, searchTools: { type: "boolean" }, execution: object, executionBudget: object, images: { type: "array", items: object }, extraTools: { type: "array", items: string }, hostPaths: { type: "array", items: string } });
   Object.assign(startProperties, { tools: { type: 'array', items: object } });
   const backend = await db.module.create({ data: { workspaceId, name: "test-backend", status: "active", activeHash: "backend-v1" } });
-  const manifest = moduleManifestSchema.parse({ name: backend.name, entry: "index.ts", tests: ["test.ts"], effects: [], keepAlive: true, uses: ["agent.register", "runtime-callback.event"], tools: Object.values(declaration.endpoints).map(name => ({ name, description: name, visibility: ["kernel"], ...(name === 'inspect' ? { readOnly: true } : {}), parameters: { type: "object", properties: name === 'inspect' ? { query: string, version: { type: 'number' }, args: object, operationId: string, configurationRevision: string } : name === "health" ? {} : name === "start" ? startProperties : name === "native" ? { operationId: string, request: object } : name === "transcript" ? { sessionDir: string, limit: { type: "number" } } : name === "complete" ? { commandKey: string, prompt: string, system: string, model: string, thinking: string, configurationRevision: string, maxOutputTokens: { type: "number" }, timeoutMs: { type: "number" } } : { operationId: string, message: string } }, output: {} })).concat([{ name: "configure", description: "Provider configuration", visibility: ["owner"], parameters: { type: "object", properties: {} }, output: {} }]) });
+  const manifest = moduleManifestSchema.parse({ manifestVersion: 1, version: "0.1.0", name: backend.name, entry: "index.ts", tests: ["test.ts"], effects: [], keepAlive: true, uses: ["agent.register", "runtime-callback.event"], tools: Object.values(declaration.endpoints).map(name => ({ name, description: name, visibility: ["kernel"], ...(name === 'inspect' ? { readOnly: true } : {}), parameters: { type: "object", properties: name === 'inspect' ? { query: string, version: { type: 'number' }, args: object, operationId: string, configurationRevision: string } : name === "health" ? {} : name === "start" ? startProperties : name === "native" ? { operationId: string, request: object } : name === "transcript" ? { sessionDir: string, limit: { type: "number" } } : name === "complete" ? { commandKey: string, prompt: string, system: string, model: string, thinking: string, configurationRevision: string, maxOutputTokens: { type: "number" }, timeoutMs: { type: "number" } } : { operationId: string, message: string } }, output: {} })).concat([{ name: "configure", description: "Provider configuration", visibility: ["owner"], parameters: { type: "object", properties: {} }, output: {} }]) });
   backend.activeHash = await installTestModuleVersion(ports, backend, manifest);
   const backendCaller = { kind: "module" as const, module: backend.name, moduleId: backend.id, hash: backend.activeHash! };
   async function installCaller(name: string, uses: string[] = []) {
     const row = await db.module.create({ data: { workspaceId, name, status: "active", activeHash: "caller-v1" } });
-    const manifest = moduleManifestSchema.parse({ name, entry: "index.ts", tests: ["test.ts"], effects: [], keepAlive: true, uses: ["agent.run", "agent.native", "agent.read", "agent.stop", "agent.write", ...uses], model: { tier: "any", maxCalls: 2, maxOutputTokens: 20 } });
+    const manifest = moduleManifestSchema.parse({ manifestVersion: 1, version: "0.1.0", name, entry: "index.ts", tests: ["test.ts"], effects: [], keepAlive: true, uses: ["agent.run", "agent.native", "agent.read", "agent.stop", "agent.write", ...uses], model: { tier: "any", maxCalls: 2, maxOutputTokens: 20 } });
     row.activeHash = await installTestModuleVersion(ports, row, manifest);
     return { kind: "module" as const, module: name, moduleId: row.id, hash: row.activeHash! };
   }
@@ -323,7 +323,7 @@ test('[CHAT-060] a Chat delegation is intersected with the actual parent tool bi
     ...declaration, capabilities: { ...declaration.capabilities, restrictedDelegation: true },
   });
   const peer = await f.db.module.create({ data: { workspaceId: f.workspaceId, name: 'delegation-peer', status: 'active', activeHash: 'fixture' } });
-  const manifest = moduleManifestSchema.parse({ name: peer.name, entry: 'index.ts', tests: ['test.ts'], effects: [],
+  const manifest = moduleManifestSchema.parse({ manifestVersion: 1, version: "0.1.0", name: peer.name, entry: 'index.ts', tests: ['test.ts'], effects: [],
     tools: ['inspect', 'publish'].map(name => ({ name, description: name, visibility: ['owner'], parameters: { type: 'object', properties: {} }, output: object })) });
   await installTestModuleVersion(f.ports, peer, manifest);
   const caller = await f.installCaller('chat', ['agent.providers', 'agent.recover', 'modules.list', 'delegation-peer.*']);
@@ -424,7 +424,7 @@ test.each([
   const workspace = join(f.dataDir, "author-workspace");
   await mkdir(workspace);
   const baseline = change === "first activation" ? null : await f.installCaller(name);
-  const candidate = { name, entry: "index.ts", keepAlive: true,
+  const candidate = { manifestVersion: 1, version: "0.1.0", name, entry: "index.ts", keepAlive: true,
     admin: change === "admin", secrets: change === "secret" ? ["service_key"] : [] };
   await writeFile(join(workspace, "module.json"), JSON.stringify(candidate));
   await writeFile(join(workspace, "index.ts"), "export {};\n");

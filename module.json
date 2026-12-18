@@ -1,4 +1,17 @@
 {
+  "manifestVersion": 1,
+  "version": "1.0.0",
+  "provides": {
+    "conversations": "1.0.0",
+    "channels": "1.0.0"
+  },
+  "requires": {
+    "kernel.lifecycle": "^1.1.0",
+    "web.pages": "^1.0.0"
+  },
+  "optional": {
+    "mind.memory": "^1.0.0"
+  },
   "name": "chat",
   "description": "Chat：独立中文对话工作台，私有会话、草稿、图片、工具选择及可核对的执行恢复。",
   "entry": "index.ts",
@@ -18,6 +31,7 @@
   "tools": [
     {
       "name": "file-transfer",
+      "contract": "conversations",
       "description": "Grant Web one authenticated upload or download for an application file reference.",
       "visibility": [
         "modules"
@@ -70,6 +84,7 @@
     },
     {
       "name": "agent-hook-scope",
+      "contract": "conversations",
       "description": "Resolve the current scope of a submitted turn for the kernel's Provider callback.",
       "visibility": ["kernel"],
       "readOnly": true,
@@ -77,9 +92,10 @@
       "parameters": {"type": "object", "properties": {"conversationId": {"type": "string"}, "messageId": {"type": "string"}, "channelModuleId": {"type": "string"}, "admission": {"type": "string"}}, "required": ["conversationId", "messageId"]},
       "output": {"type": "object", "properties": {"channelModuleId": {"type": "string"}, "contextModuleId": {"type": "string"}, "epoch": {"type": "string"}, "scopeRevision": {"type": "integer"}}, "additionalProperties": false}
     },
-    {"name": "channel-quote","description": "Verify the exact reference of the current Run for its source channel.","visibility": ["modules"],"agentTool": false,"agentCallable": false,"readOnly": true,"retainInput": false,"parameters": {"type": "object","properties": {"runId": {"type": "string"},"quoteRef": {"type": "string"}},"required": ["runId","quoteRef"]},"output": {"anyOf": [{"type": "null"},{"type": "object","properties": {"conversationId": {"type": "string"},"requestId": {"type": "string"}},"required": ["conversationId","requestId"],"additionalProperties": false}]}},
+    {"name": "channel-quote", "contract": "channels","description": "Verify the exact reference of the current Run for its source channel.","visibility": ["modules"],"agentTool": false,"agentCallable": false,"readOnly": true,"retainInput": false,"parameters": {"type": "object","properties": {"runId": {"type": "string"},"quoteRef": {"type": "string"}},"required": ["runId","quoteRef"]},"output": {"anyOf": [{"type": "null"},{"type": "object","properties": {"conversationId": {"type": "string"},"requestId": {"type": "string"}},"required": ["conversationId","requestId"],"additionalProperties": false}]}},
     {
       "name": "channel-open",
+      "contract": "channels",
       "agentTool": false,
       "description": "Open a conversation owned by the calling application.",
       "visibility": ["modules"],
@@ -89,6 +105,7 @@
     },
     {
       "name": "channel-send",
+      "contract": "channels",
       "agentTool": false,
       "retainInput": false,
       "description": "Submit a message to a conversation opened by the calling application.",
@@ -99,6 +116,7 @@
     },
     {
       "name": "channel-origin",
+      "contract": "channels",
       "agentTool": false,
       "description": "Return the original channel for a conversation currently shared with Mind.",
       "visibility": ["modules"],
@@ -108,6 +126,7 @@
     },
     {
       "name": "channel-record-notice",
+      "contract": "channels",
       "agentTool": false,
       "description": "Record one accepted delivery in the calling application's conversation, identified by its external delivery receipt.",
       "visibility": ["modules"],
@@ -118,6 +137,7 @@
     },
     {
       "name": "channel-status",
+      "contract": "channels",
       "agentTool": false,
       "readOnly": true,
       "description": "Reconcile and read the outcome of one request in the calling application’s conversation.",
@@ -615,6 +635,7 @@
     },
     {
       "name": "run-file-preview",
+      "contract": "conversations",
       "description": "Open a Provider transfer for a Run in a Web owner's conversation.",
       "visibility": ["modules"],
       "agentCallable": false,
@@ -784,6 +805,7 @@
     },
     {
       "name": "request-status",
+      "contract": "conversations",
       "agentTool": false,
       "readOnly": true,
       "description": "按原 Chat 发送或补充消息的精确请求标识读取持久状态。给出接收、原执行、已确认终态和是否生成答复。仅反映 Chat 记录，不证明其他应用已投递。Mind 只能读取已授权共享的会话。",
