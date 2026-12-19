@@ -43,8 +43,13 @@ const actions = new Map<string, Parameters<Translate>[0]>([
   ['m_chat_delegate', '正在委派任务'], ['m_image_generation_generate', '正在生成图片'],
   ['hindsight_search_knowledge_pages', '正在检索项目记忆'], ['codemode', '正在处理'],
 ]);
+export function toolCount(steps: Steps, t: Translate) {
+  return t(steps.some(({ call }) => call?.toolPhase === 'generating' || call?.toolPhase === 'ready') ? '{0} 项进行中' : '{0} 项执行中', steps.length);
+}
 export function toolLabel(step: Steps[number], t: Translate, live: boolean) {
   const name = step.call?.tool || step.result?.tool || t('工具执行');
+  if (!step.result && step.call?.toolPhase === 'generating') return name + ' · ' + t('正在生成参数 · {0} 字符', step.call.argumentChars ?? 0);
+  if (!step.result && step.call?.toolPhase === 'ready') return name + ' · ' + t('等待执行');
   const action = actions.get(name);
   const label = live && action ? t(action) : name;
   const args = parseToolArgs(step.call?.args);
@@ -72,12 +77,20 @@ function Elapsed({ at }: { at: string }) {
   const seconds = Math.floor((now - Date.parse(at)) / 1000);
   return seconds > 0 ? <small>{t('{0} 秒', seconds)}</small> : null;
 }
-function ToolGroup({ steps, ended, live, children }: { steps: Steps; ended: boolean; live: boolean; children: ReactNode }) {
+function interruption({ call, result }: Steps[number], run: Run) {
+  if (result) return;
+  if (call?.toolPhase === 'interrupted' || run.ended && call?.toolPhase === 'generating') return '参数生成已中断';
+  if (run.ended && call?.toolPhase === 'executing' && (run.stopConfirmed || run.executionError || ['cancelled', 'stopped'].includes(run.observedStatus ?? ''))) return '工具执行已中断';
+}
+function ToolGroup({ steps, run, live, children }: { steps: Steps; run: Run; live: boolean; children: ReactNode }) {
   const t = useTranslation();
-  const pending = ended ? [] : steps.filter(step => !step.result);
+  const ended = run.ended;
+  const unresolved = steps.filter(step => !step.result);
+  const interrupted = unresolved.filter(step => interruption(step, run)).length;
+  const pending = ended ? [] : unresolved.filter(step => !interruption(step, run));
   const failed = steps.filter(step => step.result?.error);
-  const missing = ended ? steps.filter(step => !step.result).length : 0;
-  const complete = steps.length - pending.length - failed.length - missing;
+  const missing = ended ? unresolved.length - interrupted : 0;
+  const complete = steps.length - unresolved.length - failed.length;
   const counts = new Map<Parameters<Translate>[0], number>();
   for (const { call, result } of steps) {
     if (!result || result.error) continue;
@@ -91,8 +104,9 @@ function ToolGroup({ steps, ended, live, children }: { steps: Steps; ended: bool
     <summary>
       <strong>{t('{0} 次工具调用', steps.length)}</strong>
       {complete > 0 && <span>{t('{0} 项完成', complete)}</span>}
-      {pending.length > 0 && <span>{live ? t('{0} 项执行中', pending.length) : t('等待工具结果')}</span>}
+      {pending.length > 0 && <span>{live ? toolCount(pending, t) : t('等待工具结果')}</span>}
       {failed.length > 0 && <span className={ended ? undefined : 'chat-run-error'}>{t(ended ? '过程中有 {0} 项失败' : '{0} 项失败', failed.length)}</span>}
+      {interrupted > 0 && <span>{t('{0} 项中断', interrupted)}</span>}
       {missing > 0 && <span>{t('{0} 项未收到结果', missing)}</span>}
       {!pending.length && counts.size > 0 && <span className="chat-tool-kinds">{[...counts].map(([key, n]) => t(key, n)).join(' · ')}</span>}
       {pending.slice(0, 3).map(({ call }, i) => <span className="chat-tool-preview" key={call?.callId ?? i}>
@@ -192,20 +206,25 @@ export function RunContent({ blocks, live = false, run, conversationId, fallback
   return <>
     {blocks.map((block, index) => <Fragment key={index}>
       {block.kind === 'text' ? renderText(block.text) : block.kind === 'thinking' ? <Reasoning text={block.text} running={live && !!block.partial} />
-        : block.kind === 'user' ? renderUser?.(block.item) : block.kind === 'subagents' ? <SubagentCard items={block.items} actions={taskActions} /> : <ToolGroup steps={block.steps} ended={!!run.ended} live={live}>
+        : block.kind === 'user' ? renderUser?.(block.item) : block.kind === 'subagents' ? <SubagentCard items={block.items} actions={taskActions} /> : <ToolGroup steps={block.steps} run={run} live={live}>
         {block.steps.map(({call, result}, i) => {
           const key = call?.callId ?? result?.callId ?? i;
           const toolName = call?.tool || result?.tool || t('工具执行');
           const parsed = parseToolArgs(call?.args);
-          const args = summarizeToolArgs(parsed);
+          const args = summarizeToolArgs(parsed).slice(0, 1024);
           const summary = args.replace(/\s+/g, ' ').trim();
           const missing = !result && run.ended;
+          const phase = !result && call?.toolPhase;
+          const stopped = interruption({ call, result }, run);
+          const status = stopped ? t(stopped)
+            : missing ? t('未收到工具结果') : phase === 'generating' ? t('正在生成参数 · {0} 字符', call?.argumentChars ?? 0)
+            : phase === 'ready' ? t('等待执行') : undefined;
           const hasError = result?.error;
           const imagePath = run.providerId && (result || run.ended) && !result?.error ? readImagePath(call?.tool, call?.args) : undefined;
-          const output = result ? result.text || (imagePath ? undefined : t('无输出')) : call?.output || (missing ? t('未收到工具结果') : undefined);
-          const line = <TraceLine status={hasError ? 'error' : !result && live ? 'running' : undefined}>
+          const output = result ? result.text || (imagePath ? undefined : t('无输出')) : call?.output || (missing || stopped ? status : undefined);
+          const line = <TraceLine status={hasError ? 'error' : !result && !stopped && live ? 'running' : undefined}>
             <Terminal aria-hidden="true" /><strong>{toolName}</strong>{summary && <code title={args}>{summary}</code>}
-            <span className={hasError ? 'chat-run-error' : 'chat-tool-status'}>{t(missing ? '未收到工具结果' : hasError ? run.ended ? '工具调用失败' : '失败' : result ? '已完成' : live ? '执行中' : '等待工具结果')}{!result && live && call?.at && <Elapsed at={call.at} />}</span>
+            <span className={hasError ? 'chat-run-error' : 'chat-tool-status'}>{status ?? t(hasError ? run.ended ? '工具调用失败' : '失败' : result ? '已完成' : live ? '执行中' : '等待工具结果')}{!result && live && call?.at && <Elapsed at={call.at} />}</span>
           </TraceLine>;
           let details: ReactNode;
           if (output !== undefined) {
@@ -221,7 +240,7 @@ export function RunContent({ blocks, live = false, run, conversationId, fallback
           return <div key={key}><TraceCollapsible>
             <TraceCollapsibleTrigger>{line}</TraceCollapsibleTrigger>
             <TraceCollapsibleContent>
-              {details ?? (!imagePath && <p className="chat-muted">{t('等待工具输出…')}</p>)}
+              {details ?? (!imagePath && <p className="chat-muted">{status ?? t('等待工具输出…')}</p>)}
               {imagePath && run.providerId && <ToolImage path={imagePath} providerId={run.providerId} baseDir={baseDir} conversationId={conversationId} runId={run.runId} onFileLink={onFileLink} />}
             </TraceCollapsibleContent>
           </TraceCollapsible></div>;

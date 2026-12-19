@@ -7,7 +7,7 @@ import type { Attachment, ChatMessage, Conversation, Run } from '../../view-type
 
 import { latestUsage } from '../../controller/provider-telemetry';
 import { CopyReplyButton, MessageFooter } from './message-footer';
-import { ReplyMarkdown, RunContent, toolLabel, type FileLinkClick } from './tool-trace';
+import { ReplyMarkdown, RunContent, toolCount, toolLabel, type FileLinkClick } from './tool-trace';
 import { type indexInputs, liveTextTail, runTranscriptBlocks, runUserMessages } from './run-transcript';
 import type { TaskActions } from './subagent-card';
 
@@ -96,7 +96,11 @@ export function Thread({ jump, focusComposer, inputIndex, pending, receipts, pau
     // The shared scroller owns restoration and following. Keep its initial write on mount.
     scrollToFn: (offset, options, instance) => {
       const view = instance.scrollElement;
-      if (view && (options.behavior || options.adjustments)) view.scrollTop = offset + (options.adjustments ?? 0);
+      // A measurement correction is relative to the previous virtual offset. While pinned,
+      // the shared ResizeObserver already follows the new total height.
+      if (view && (options.behavior || options.adjustments && !view.hasAttribute('data-following'))) {
+        view.scrollTop = offset + (options.adjustments ?? 0);
+      }
     },
     observeElementOffset: (instance, notify) => {
       // React Activity can reconnect at the same offset without firing a scroll event.
@@ -153,7 +157,7 @@ export function Thread({ jump, focusComposer, inputIndex, pending, receipts, pau
   const activeBlocks = active?.transcript ? runTranscriptBlocks(active.transcript) : [];
   const tools = activeBlocks.flatMap(block => block.kind === 'tools' ? block.steps.filter(step => !step.result) : []);
   const latest = activeBlocks.at(-1);
-  const progress = !live ? undefined : tools.length ? toolLabel(tools[0]!, t, true) + (tools.length > 1 ? ' · ' + t('{0} 项执行中', tools.length) : '')
+  const progress = !live ? undefined : !active.runId ? t('正在发送…') : tools.length ? toolLabel(tools[0]!, t, true) + (tools.length > 1 ? ' · ' + toolCount(tools, t) : '')
     : latest?.kind === 'thinking' && latest.partial ? t('正在思考…')
     : latest?.kind === 'text' && latest.partial || active && liveTextTail(active, activeBlocks) ? t('正在生成回复…')
     : activeBlocks.some(block => block.kind !== 'user') ? t('正在处理') : t('正在准备回复…');
@@ -227,7 +231,7 @@ export function Thread({ jump, focusComposer, inputIndex, pending, receipts, pau
   const last = active?.transcript?.at(-1);
   const lastOutput = last?.kind === 'tool' ? last.output : last && last.kind !== 'user' ? last.text : undefined;
   const contentKey = !conversation && !messages.length ? undefined : [messages.at(-1)?.id, active?.runId, active?.outputSequence, active?.liveReply?.length,
-    active?.transcript?.length, lastOutput?.length, active?.interactions?.at(-1)?.id, conversation?.mindUpdates?.length].join(':');
+    active?.transcript?.length, lastOutput?.length, last?.kind === 'tool' && last.argumentChars, active?.interactions?.at(-1)?.id, conversation?.mindUpdates?.length].join(':');
   return <><MessageScroller label={t('消息记录')} follow followThreshold={followThreshold} onJumpToLatest={focusComposer} contentKey={contentKey} initialScrollTop={initialTop}
     onLeave={top => {
       if (!id) return;
@@ -237,7 +241,9 @@ export function Thread({ jump, focusComposer, inputIndex, pending, receipts, pau
       } catch (error) { console.warn('Chat scroll persistence failed', error); }
     }}><div ref={thread} className="chat-column chat-thread">
     {active ? [...visible, renderTurn({ id: active.runId ?? 'pending', role: 'assistant', text: '', run: active })] : visible}
-    {sending && !paused && !active && <ReplyStatus sending />}
+    {sending && !active && <MessageItem author={t('助手')}>
+      {paused ? <div className="chat-reply-status" role="status">{t('正在发送…')}</div> : <ReplyStatus sending />}
+    </MessageItem>}
     {live && <div ref={marker} className="chat-progress-end" />}
     {conversation?.mindUpdates?.map((item, index) => <div className="chat-mind-update" key={index} role="status"><strong>{item.goal}</strong><p>{item.nextStep || item.waitReason || item.status}</p></div>)}
   </div></MessageScroller>

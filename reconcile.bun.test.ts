@@ -677,6 +677,19 @@ test('[CHAT-028] live tool text stays out of storage even when its call leaves t
   });
 });
 
+test.each(['generating', 'executing'])('[CHAT-028] interruption keeps the observed %s phase when final history omits the call', async toolPhase => {
+  await fixture(async ({ store, id, reads }) => {
+    const draft = { id: 'r1', kind: 'tool', tool: 'bash', callId: 'one', args: '{}', partial: true, toolPhase, argumentChars: 146442 };
+    reads.push(async () => ({ ...readResult(), transcript: [draft] }));
+    expect((await store.reconcile(id, false)).active.transcript).toContainEqual(draft);
+    expect(store.get(id).active.transcript ?? []).not.toContainEqual(draft);
+    const terminal = readResult('r1', true);
+    reads.push(async () => ({ ...terminal, run: { ...terminal.run, status: 'failed', error: 'Pi run aborted' }, transcript: [] }));
+    const result = await store.reconcile(id, false);
+    expect(result.messages.at(-1).run.transcript).toContainEqual(expect.objectContaining({ toolPhase, callId: 'one', argumentChars: 146442 }));
+  });
+});
+
 test('an interrupted run retains its failure and available transcript on subsequent reads', async () => {
   await fixture(async ({ store, id, reads }) => {
     const transcript = [{ id: 'partial-reply', kind: 'text', at: '1', text: '中断前的回复' }];

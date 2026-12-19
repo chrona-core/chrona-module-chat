@@ -126,6 +126,7 @@ export function committedTranscript<Item extends TranscriptRecord | NonNullable<
 }
 
 export class RunReconciler extends ConversationStore {
+  private readonly toolSnapshots = new Map<string, TranscriptRecord[]>();
   private readonly outputByConversation = new Map<string, { runId: string; cursor: string; text: string; sequence: number; transcriptReadAt: number }>();
   liveOutput(id: string, runId?: string) {
     const output = this.outputByConversation.get(id);
@@ -660,7 +661,7 @@ export class RunReconciler extends ConversationStore {
         // Tool output can change without producing another text or progress event.
         const live = incremental && a.liveTranscript === true;
         const results = new Set(a.transcript?.filter((part: TranscriptRecord) => part.kind === 'result').map((part: TranscriptRecord) => part.callId));
-        const pendingTool = live && a.transcript?.some((part: TranscriptRecord) => part.kind === 'tool' && !results.has(part.callId));
+        const pendingTool = live && (this.toolSnapshots.has(runId) || a.transcript?.some((part: TranscriptRecord) => part.kind === 'tool' && !results.has(part.callId)));
         const waitingForFirstOutput = live && !this.liveOutput(id, runId)?.sequence && !a.transcript?.length;
         // Questions may arrive between subscriptions without advancing the event cursor.
         const wait = pendingTool ? 0 : live ? Math.min(waitMs, 1_000) : waitMs;
@@ -707,8 +708,14 @@ export class RunReconciler extends ConversationStore {
         } else if (r.nextCursor) a.cursor = r.nextCursor;
         a.interactions = r.interactions;
         if (r.transcript) {
-          const incoming = (r.transcript as TranscriptRecord[]).filter(item => !incremental || !item.partial || item.thinking === true);
+          const incoming = (r.transcript as TranscriptRecord[]).filter(item => !incremental || item.kind === 'tool' || !item.partial || item.thinking === true);
           mergeTranscript(a, committedTranscript(incoming));
+          if (!r.ended) {
+            const pending = incoming.filter(item => item.kind === 'tool' && item.callId && item.toolPhase &&
+              !incoming.some(result => result.kind === 'result' && result.callId === item.callId));
+            if (pending.length) this.toolSnapshots.set(runId, pending);
+            else this.toolSnapshots.delete(runId);
+          }
           if (!r.ended && incoming.some(item => item.partial === true || item.kind === 'tool' && typeof item.output === 'string')) {
             liveTranscript = projectLiveTranscript(a, incoming);
           }
@@ -734,6 +741,18 @@ export class RunReconciler extends ConversationStore {
         if (incremental && a.transcriptState?.status === 'unavailable' && !a.transcript?.some((item: TranscriptRecord) => item.kind === 'text' && item.thinking !== true)) {
           const text = this.liveOutput(id, runId)?.text;
           if (text) a.transcript = [...(a.transcript ?? []), { id: runId, kind: 'text', text, at: now() }];
+        }
+        const tools = this.toolSnapshots.get(runId);
+        this.toolSnapshots.delete(runId);
+        if (tools && (a.stopConfirmed || a.executionError || ['cancelled', 'stopped'].includes(a.observedStatus))) {
+          const transcript: TranscriptRecord[] = a.transcript ??= [];
+          for (const tool of tools) {
+            if (transcript.some(item => item.kind === 'result' && item.callId === tool.callId)) continue;
+            const call = transcript.find(item => item.kind === 'tool' && item.callId === tool.callId);
+            if (call && !call.toolPhase) call.toolPhase = tool.toolPhase;
+            else if (!call) transcript.push({ kind: 'tool', at: tool.at, tool: tool.tool, callId: tool.callId,
+              args: tool.args, argumentChars: tool.argumentChars, toolPhase: tool.toolPhase });
+          }
         }
         c.context.transcript = a.rawTail ?? [];
         c.messages.push({ id: a.runId, role: 'assistant', text: '', at: now(), run: structuredClone(a) });

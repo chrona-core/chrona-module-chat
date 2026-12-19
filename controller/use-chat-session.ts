@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useQueries, useQueryClient } from '@tanstack/react-query';
+import { replaceEqualDeep, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useIdempotentMutation, useModuleEvent, useModuleHost, useModuleModal, useModuleQuery } from '@chrona/web-ui';
 import { useTranslation } from '../locale';
 import { parseChatFileLink } from '../file-links';
@@ -16,6 +16,24 @@ type Preview = Conversation['messages'][number] & { conversationId?: string; dra
 const settled = (status?: string) => status === 'succeeded' || status === 'rejected' || status === 'failed';
 const emptyArgs = {};
 const projectListArgs = { action: 'list' };
+function mergeSnapshot(old: unknown, incoming: unknown) {
+  const prior = old as Conversation | undefined, next = incoming as Conversation;
+  if (prior && (prior.revision > next.revision || prior.revision === next.revision && (prior.updatedAt ?? '') > (next.updatedAt ?? ''))) return prior;
+  const active = prior?.active;
+  if (active?.runId && next.active?.runId === active.runId && !next.active.ended && (active.outputSequence ?? 0) > (next.active.outputSequence ?? 0)) {
+    return replaceEqualDeep(prior, { ...next, active: { ...next.active, outputSequence: active.outputSequence, liveReply: active.liveReply } });
+  }
+  return replaceEqualDeep(prior, next);
+}
+function trimRetained(next: Map<string, number>) {
+  let total = 0;
+  for (const bytes of next.values()) total += bytes;
+  for (const [key, bytes] of next) {
+    if (next.size <= maxRetainedTabs && total <= maxRetainedBytes) break;
+    next.delete(key);
+    total -= bytes;
+  }
+}
 const makeRead = (id: string) => ({ id, cached: true });
 
 // Budget background snapshots separately from the much smaller pool of mounted threads.
@@ -56,7 +74,8 @@ export function useChatSession({ onSelect, onSendStart, closePanel, chooseModel,
     if (target === id || query.getQueryData(queryKey) || host.eventsDisconnected) return;
     void query.prefetchQuery({ queryKey, queryFn: () => host.call<Conversation>('read', args), retry: false });
   }
-  const read = useModuleQuery<Conversation>('read', makeRead(id), { enabled: !!id,
+  const read = useQuery({ queryKey: [...base, 'read', makeRead(id)], queryFn: () => host.call<Conversation>('read', makeRead(id)),
+    enabled: !!id, structuralSharing: mergeSnapshot,
     staleTime: query.getQueryData<Conversation>([...base, 'read', makeRead(id)])?.active || host.eventsDisconnected ? 0 : reuseMs, placeholderData: undefined, refetchOnWindowFocus: false, refetchOnReconnect: false });
   const previousId = useRef(id);
   const [retained, setRetained] = useState(() => new Map<string, number>());
@@ -70,33 +89,39 @@ export function useChatSession({ onSelect, onSendStart, closePanel, chooseModel,
     if (previous && previous !== id && open.has(previous)) {
       const data = query.getQueryData<Conversation>([...base, 'read', makeRead(previous)]);
       if (data) {
-        // Estimate UTF-16 storage only on departure, never on live updates or keystrokes.
+        // Estimate UTF-16 storage on departure and full background reads.
         const bytes = JSON.stringify(data).length * 2;
         if (bytes <= maxRetainedBytes) next.set(previous, bytes);
       }
     }
-    let total = 0;
-    for (const bytes of next.values()) total += bytes;
-    for (const [key, bytes] of next) {
-      if (next.size <= maxRetainedTabs && total <= maxRetainedBytes) break;
-      next.delete(key);
-      total -= bytes;
-    }
+    trimRetained(next);
     if (previous !== id || next.size !== retained.size) setRetained(next);
   }, [id, tabs.open, fixedId, query, host.moduleId, host.hash]);
-  // Disabled observers prevent GC without fetching, polling or marking background tabs read.
+  useEffect(() => {
+    if (!retained.size) return;
+    return query.getQueryCache().subscribe(event => {
+      if (event.type !== 'updated' || event.action.type !== 'success') return;
+      const [scope, module, hash, tool, args] = event.query.queryKey;
+      const target = (args as { id?: string } | undefined)?.id;
+      if (scope !== base[0] || module !== host.moduleId || hash !== host.hash || tool !== 'read' || !target || !retained.has(target)) return;
+      if (event.action.manual) return;
+      const bytes = JSON.stringify(event.action.data).length * 2;
+      if (bytes === retained.get(target)) return;
+      setRetained(previous => {
+        if (!previous.has(target)) return previous;
+        const next = new Map(previous).set(target, bytes);
+        trimRetained(next);
+        return next;
+      });
+    });
+  }, [retained, query, host.moduleId, host.hash]);
+  // Open tabs respond to invalidations without polling or marking messages read.
   useQueries({ queries: Array.from(retained.keys(), target => ({
-    queryKey: [...base, 'read', makeRead(target)], enabled: false, notifyOnChangeProps: [] as const,
-    queryFn: () => host.call<Conversation>('read', makeRead(target)),
+    queryKey: [...base, 'read', makeRead(target)], staleTime: Infinity, refetchOnMount: false,
+    refetchOnWindowFocus: false, refetchOnReconnect: false, retry: false, notifyOnChangeProps: [] as const,
+    structuralSharing: mergeSnapshot, queryFn: () => host.call<Conversation>('read', makeRead(target)),
   })) });
-  type Stream = { id: string; runId: string; sequence: number; text: string };
-  const [stream, setStream] = useState<Stream>();
-  const streamRef = useRef<Stream | undefined>(undefined);
-  const snapshot = read.data;
-  const snapshotRun = snapshot?.active;
-  const conversation = snapshot && snapshotRun && stream?.id === id && stream.runId === snapshotRun.runId &&
-    stream.sequence > (snapshotRun.outputSequence ?? 0)
-    ? { ...snapshot, active: { ...snapshotRun, outputSequence: stream.sequence, liveReply: stream.text } } : snapshot;
+  const conversation = read.data;
   const active = conversation?.active;
   const { subscribe: subscribeDraft, readDraft, saveDraft, deleteDraft, storedDraft, markSubmitted, wasSubmitted, unsaved, draftEdits, draftVersion } = drafts;
   const submittedDrafts = useRef(new Map<string, { edit?: number }>());
@@ -164,28 +189,37 @@ export function useChatSession({ onSelect, onSendStart, closePanel, chooseModel,
   }, [api, invalidate]);
   useModuleEvent('conversation.output', event => {
     const payload = event.payload as { id: string; runId: string; after: number; sequence: number; from: number; text: string } | undefined;
-    if (!payload || payload.id !== id) return;
-    const { runId, sequence, after, from, text } = payload;
-    const current = snapshotRun;
-    if (!current || current.runId !== runId) return;
-    const previous = streamRef.current;
-    const cached = previous?.id === id && previous.runId === runId && previous.sequence > (current.outputSequence ?? 0) ? previous : undefined;
-    const last = cached?.sequence ?? current.outputSequence ?? 0;
+    if (!payload || payload.id !== id && !retained.has(payload.id)) return;
+    const { id: target, runId, sequence, after, from, text } = payload;
+    const queryKey = [...base, 'read', makeRead(target)];
+    const row = query.getQueryData<Conversation>(queryKey);
+    const current = row?.active;
+    if (!row || !current || current.ended || current.runId !== runId) return;
+    const last = current.outputSequence ?? 0;
     if (last >= sequence) return;
-    const prior = cached?.text ?? current.liveReply ?? '';
-    if (last !== after || from < 0 || from > prior.length) { void read.refetch(); return; }
-    const next = { id, runId, sequence, text: prior.slice(0, from) + text };
-    streamRef.current = next;
-    setStream(next);
+    const prior = current.liveReply ?? '';
+    if (last !== after || from < 0 || from > prior.length) {
+      void query.invalidateQueries({ queryKey, exact: true });
+      return;
+    }
+    const liveReply = prior.slice(0, from) + text;
+    query.setQueryData(queryKey, { ...row, active: { ...current, outputSequence: sequence, liveReply } });
+    if (target !== id) setRetained(previous => {
+      const bytes = previous.get(target);
+      if (bytes === undefined) return previous;
+      const next = new Map(previous).set(target, bytes + (liveReply.length - prior.length) * 2);
+      trimRetained(next);
+      return next;
+    });
   });
   useModuleEvent('conversation.updated', event => {
-    const payload = event.payload as { id?: string } | undefined;
+    const payload = event.payload as { id?: string; list?: boolean } | undefined;
     const target = payload?.id;
     if (typeof target !== 'string') return;
     const filter = { queryKey: [...base, 'read', makeRead(target)], exact: true };
-    if (target === id) void query.invalidateQueries(filter);
+    if (target === id || retained.has(target)) void query.invalidateQueries(filter);
     else if (!fixedId) void query.invalidateQueries({ ...filter, refetchType: 'none' });
-    if (!fixedId && (payload as { list?: boolean }).list) void query.invalidateQueries({ queryKey: [...base, 'list'] });
+    if (!fixedId && payload?.list) void query.invalidateQueries({ queryKey: [...base, 'list'] });
   });
   function cache(row: Conversation) {
     query.setQueryData<Conversation>([...base, 'read', makeRead(row.id)], previous => {
@@ -313,7 +347,7 @@ export function useChatSession({ onSelect, onSendStart, closePanel, chooseModel,
   }
   const unknown = pendingReceipts.filter(receipt => {
     const status = conversation?.operations.find(op => op.key === receipt.requestKey)?.status;
-    return receipt.args.id === id && status !== 'version-blocked' && !settled(status);
+    return receipt.args.id === id && !previews.some(item => item.id === receipt.requestKey) && status !== 'version-blocked' && !settled(status);
   });
   for (const operation of conversation?.operations ?? []) {
     if (!operation.input || operation.key.startsWith('channel:') || !['prepared', 'unknown', 'unconfirmed'].includes(operation.status)) continue;
