@@ -51,7 +51,7 @@ export async function workspaceTool(store: ConversationStore, tool: 'workspace' 
     if (action === 'list') {
       if (!Array.isArray(entries)) throw Error('目录响应无效');
       return { truncated, entries: entries.flatMap(item => typeof item?.name === 'string' && segment(item.name) &&
-        (item.kind === 'file' || item.kind === 'directory') ? [{ name: item.name, kind: item.kind }] : []) };
+        (item.kind === 'file' || item.kind === 'directory') ? [{ name: item.name, kind: item.kind, ...(item.ignored === true && { ignored: true }) }] : []) };
     }
     if (!commit.test(head) || typeof patch !== 'string' || typeof changes !== 'string') throw Error('工作区差异响应无效');
     return { head, changes, patch, truncated, binding };

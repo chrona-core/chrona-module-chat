@@ -18,9 +18,10 @@ const emptyArgs = {};
 const projectListArgs = { action: 'list' };
 const makeRead = (id: string) => ({ id, cached: true });
 
-export function useChatSession({ onSelect, closePanel, chooseModel, drafts, fixedId }: {
+export function useChatSession({ onSelect, onSendStart, closePanel, chooseModel, drafts, fixedId, modelPickerOpen }: {
+  modelPickerOpen: boolean;
   drafts: ReturnType<typeof useDraftStorage>; fixedId?: string;
-  onSelect(target: string): void; closePanel(): void; chooseModel(): void;
+  onSelect(target: string): void; onSendStart(): void; closePanel(): void; chooseModel(): void;
 }) {
   const t = useTranslation();
   const host = useModuleHost();
@@ -44,20 +45,6 @@ export function useChatSession({ onSelect, closePanel, chooseModel, drafts, fixe
   const origins = useRef(new Map<string, string>());
   const projectList = useModuleQuery<{ items: Project[] }>('project', projectListArgs);
   const directory = useModuleQuery<Catalog>('catalog', { deferModels: true }, { staleTime: 60_000 });
-  const pendingModels = directory.data?.providers.filter(p => directory.data?.configs[p.id]?.modelsPending && p.capabilities.conversation && !directory.data.configs[p.id]?.offline) ?? [];
-  const modelQueries = useQueries({ queries: pendingModels.map(p => {
-    const args = { modelsFor: p.id, providerHash: p.hash };
-    return { queryKey: [...base, 'catalog', args, p.revision], staleTime: 60_000, retry: false,
-      queryFn: () => host.call<Pick<Catalog['configs'][string], 'models' | 'defaultModel' | 'warning'>>('catalog', args) };
-  }) });
-  const configs = { ...directory.data?.configs };
-  pendingModels.forEach((p, index) => {
-    const result = modelQueries[index]!;
-    configs[p.id] = { ...configs[p.id]!, ...result.data, modelsPending: result.isPending,
-      warning: result.error?.message ?? result.data?.warning ?? '' };
-  });
-  const catalog = { ...directory, data: directory.data && { ...directory.data, configs },
-    refetch: () => query.invalidateQueries({ queryKey: [...base, 'catalog'] }) };
   const reuseMs = 15_000;
   function preload(target: string) {
     const args = makeRead(target);
@@ -90,6 +77,25 @@ export function useChatSession({ onSelect, closePanel, chooseModel, drafts, fixe
   const uploadScope = `upload:${scopeId}`;
   const uploading = !!pending[uploadScope];
   const workspace = conversation?.workspace ?? (!id ? newWorkspace?.binding : undefined);
+  const pendingModels = directory.data?.providers.filter(p => directory.data?.configs[p.id]?.modelsPending && p.capabilities.conversation && !directory.data.configs[p.id]?.offline) ?? [];
+  const modelQueries = useQueries({ queries: pendingModels.map(p => {
+    const env = directory.data?.configs[p.id]?.environment;
+    const path = workspace && env?.projectModels && sameHost(workspace, env) ? workspace.path : undefined;
+    const args = { modelsFor: p.id, providerHash: p.hash, ...(path && { path }) };
+    return { queryKey: [...base, 'catalog', args, p.revision], staleTime: 60_000, retry: false, refetchOnWindowFocus: (entry: { state: { dataUpdatedAt: number } }) => Date.now() - entry.state.dataUpdatedAt > 300_000,
+      queryFn: () => host.call<Pick<Catalog['configs'][string], 'models' | 'defaultModel' | 'warning'>>('catalog', args) };
+  }) });
+  useEffect(() => {
+    if (modelPickerOpen) void query.refetchQueries({ queryKey: ['chrona-module', host.moduleId, host.hash, 'catalog'], type: 'active', predicate: entry => entry.isStaleByTime(60_000) }, { cancelRefetch: false });
+  }, [modelPickerOpen, query, host.moduleId, host.hash]);
+  const configs = { ...directory.data?.configs };
+  pendingModels.forEach((p, index) => {
+    const result = modelQueries[index]!;
+    configs[p.id] = { ...configs[p.id]!, ...result.data, modelsPending: result.isPending,
+      warning: result.error?.message ?? result.data?.warning ?? '' };
+  });
+  const catalog = { ...directory, data: directory.data && { ...directory.data, configs },
+    refetch: () => query.invalidateQueries({ queryKey: [...base, 'catalog'] }) };
   const projects = projectList.data?.items ?? [];
   const eligible = catalog.data?.providers.filter(provider => !workspace || sameHost(workspace, catalog.data?.configs[provider.id]?.environment)) ?? [];
   const available = eligible.filter(provider => provider.available && provider.capabilities.conversation && !catalog.data?.configs[provider.id]?.offline);
@@ -253,6 +259,7 @@ export function useChatSession({ onSelect, closePanel, chooseModel, drafts, fixe
     if (actionName === 'supplement') {
       if (!active?.runId || sendBlocked || locks.current.has('stop:' + id)) return;
       const input = { runId: active.runId, queueItemId: itemId, version: conversation.queue?.version, text };
+      onSendStart();
       void action('queue:' + id, () => executeCommand({ id, key: crypto.randomUUID(), kind: 'message', input }));
       return;
     }
@@ -317,6 +324,7 @@ export function useChatSession({ onSelect, closePanel, chooseModel, drafts, fixe
     if (activeRunId) draftCommandLock.current.set(id, editorVersion);
     void action(activeRunId ? `message:${key}` : sendScope, async () => {
       const preview = { id: key, role: 'user', text: draft, runId: activeRunId, attachments: activeRunId ? undefined : conversation?.attachments, conversationId: draftId, draftEdit };
+      onSendStart();
       setPreviews(prev => [...prev, preview]);
       try {
         if (activeRunId) {

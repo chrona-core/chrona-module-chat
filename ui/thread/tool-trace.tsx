@@ -75,8 +75,9 @@ function Elapsed({ at }: { at: string }) {
 function ToolGroup({ steps, ended, live, children }: { steps: Steps; ended: boolean; live: boolean; children: ReactNode }) {
   const t = useTranslation();
   const pending = ended ? [] : steps.filter(step => !step.result);
-  const failed = steps.filter(step => step.result?.error || (!step.result && ended));
-  const complete = steps.length - pending.length - failed.length;
+  const failed = steps.filter(step => step.result?.error);
+  const missing = ended ? steps.filter(step => !step.result).length : 0;
+  const complete = steps.length - pending.length - failed.length - missing;
   const counts = new Map<Parameters<Translate>[0], number>();
   for (const { call, result } of steps) {
     if (!result || result.error) continue;
@@ -86,12 +87,13 @@ function ToolGroup({ steps, ended, live, children }: { steps: Steps; ended: bool
     if (category) counts.set(category, (counts.get(category) ?? 0) + 1);
   }
   if (steps.length === 1) return <Trace>{children}</Trace>;
-  return <details className="chat-tool-group">
+  return <details className="chat-tool-group" open={pending.length > 0}>
     <summary>
       <strong>{t('{0} 次工具调用', steps.length)}</strong>
       {complete > 0 && <span>{t('{0} 项完成', complete)}</span>}
       {pending.length > 0 && <span>{live ? t('{0} 项执行中', pending.length) : t('等待工具结果')}</span>}
-      {failed.length > 0 && <span className="chat-run-error">{t('{0} 项失败', failed.length)}</span>}
+      {failed.length > 0 && <span className={ended ? undefined : 'chat-run-error'}>{t(ended ? '过程中有 {0} 项失败' : '{0} 项失败', failed.length)}</span>}
+      {missing > 0 && <span>{t('{0} 项未收到结果', missing)}</span>}
       {!pending.length && counts.size > 0 && <span className="chat-tool-kinds">{[...counts].map(([key, n]) => t(key, n)).join(' · ')}</span>}
       {pending.slice(0, 3).map(({ call }, i) => <span className="chat-tool-preview" key={call?.callId ?? i}>
         {live && <i className="chat-pulse" aria-hidden="true" />}<b>{toolLabel({ call }, t, live)}</b>
@@ -99,7 +101,7 @@ function ToolGroup({ steps, ended, live, children }: { steps: Steps; ended: bool
       </span>)}
       {pending.length > 2 && <span className="chat-more-narrow">{t('另有 {0} 项', pending.length - 2)}</span>}
       {pending.length > 3 && <span className="chat-more-wide">{t('另有 {0} 项', pending.length - 3)}</span>}
-      {failed.map((step, i) => <span className="chat-tool-failure chat-run-error" key={i}>× {toolLabel(step, t, false)}</span>)}
+      {!ended && failed.map((step, i) => <span className="chat-tool-failure chat-run-error" key={i}>× {toolLabel(step, t, false)}</span>)}
     </summary>
     <Trace>{children}</Trace>
   </details>;
@@ -197,12 +199,13 @@ export function RunContent({ blocks, live = false, run, conversationId, fallback
           const parsed = parseToolArgs(call?.args);
           const args = summarizeToolArgs(parsed);
           const summary = args.replace(/\s+/g, ' ').trim();
-          const hasError = result?.error || (!result && run.ended);
+          const missing = !result && run.ended;
+          const hasError = result?.error;
           const imagePath = run.providerId && (result || run.ended) && !result?.error ? readImagePath(call?.tool, call?.args) : undefined;
-          const output = result ? result.text || (imagePath ? undefined : t('无输出')) : call?.output || (hasError ? t('未收到工具结果') : undefined);
+          const output = result ? result.text || (imagePath ? undefined : t('无输出')) : call?.output || (missing ? t('未收到工具结果') : undefined);
           const line = <TraceLine status={hasError ? 'error' : !result && live ? 'running' : undefined}>
             <Terminal aria-hidden="true" /><strong>{toolName}</strong>{summary && <code title={args}>{summary}</code>}
-            <span className={hasError ? 'chat-run-error' : 'chat-tool-status'}>{t(hasError ? '失败' : result ? '已完成' : live ? '执行中' : '等待工具结果')}{!result && live && call?.at && <Elapsed at={call.at} />}</span>
+            <span className={hasError ? 'chat-run-error' : 'chat-tool-status'}>{t(missing ? '未收到工具结果' : hasError ? run.ended ? '工具调用失败' : '失败' : result ? '已完成' : live ? '执行中' : '等待工具结果')}{!result && live && call?.at && <Elapsed at={call.at} />}</span>
           </TraceLine>;
           let details: ReactNode;
           if (output !== undefined) {

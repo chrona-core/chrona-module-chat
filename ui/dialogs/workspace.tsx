@@ -3,7 +3,7 @@ import { asyncDataLoaderFeature, hotkeysCoreFeature } from '@headless-tree/core'
 import { useTree } from '@headless-tree/react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useQueryClient } from '@tanstack/react-query';
-import { AtSign, ChevronRight, File, Folder, RefreshCw } from 'lucide-react';
+import { AtSign, ChevronRight, Eye, File, Folder, GitBranch, RefreshCw } from 'lucide-react';
 import { Alert, Button, CodeBlock, FilterablePicker, useIdempotentMutation, useModuleHost, useModuleQuery } from '@chrona/web-ui';
 import { useTranslation } from '../../locale';
 import type { ConversationWorkspace, WorkspaceFiles, WorkspaceReview } from '../../view-types';
@@ -25,10 +25,16 @@ export function WorkspaceExplorer(props: ExplorerProps) {
   const actions = useRef(props);
   useLayoutEffect(() => { actions.current = props; });
   // The workbench keys this view by conversation, provider, host and root.
-  return <FileTree actions={actions} />;
+  const [hidden, setHidden] = useState(false);
+  const [ignored, setIgnored] = useState(false);
+  return <FileTree key={Number(hidden) + 2 * Number(ignored)} actions={actions}
+    hidden={hidden} ignored={ignored} setHidden={setHidden} setIgnored={setIgnored} />;
 }
 
-const FileTree = memo(function FileTree({ actions }: { actions: { current: ExplorerProps } }) {
+const FileTree = memo(function FileTree({ actions, hidden, ignored, setHidden, setIgnored }: {
+  actions: { current: ExplorerProps }; hidden: boolean; ignored: boolean;
+  setHidden(value: boolean): void; setIgnored(value: boolean): void;
+}) {
   const t = useTranslation();
   const host = useModuleHost();
   const client = useQueryClient();
@@ -60,7 +66,9 @@ const FileTree = memo(function FileTree({ actions }: { actions: { current: Explo
             queryKey: [...scope, relative], staleTime: 30_000, gcTime: 300_000, retry: false,
             queryFn: () => host.call<WorkspaceFiles>('workspace', args),
           });
-          const rows: { id: string; data: Entry }[] = entries.map(data => ({ id: prefix + data.name, data }));
+          const rows: { id: string; data: Entry }[] = entries
+            .filter(entry => (hidden || !entry.name.startsWith('.')) && (ignored || !entry.ignored))
+            .map(data => ({ id: prefix + data.name, data }));
           if (truncated || !rows.length) rows.push({ id: prefix + '/', data: { kind: 'notice', name: truncated ? t('仅显示部分结果') : t('此目录为空') } });
           return rows;
         } catch (error) {
@@ -91,6 +99,8 @@ const FileTree = memo(function FileTree({ actions }: { actions: { current: Explo
   return <div className="chat-explorer">
     <div className="chat-explorer-root">
       <WorkspacePath label={label} />
+      <Button variant="ghost" size="icon-sm" aria-pressed={hidden} aria-label={t('显示点文件和目录')} title={t('显示点文件和目录')} onClick={() => setHidden(!hidden)}><Eye /></Button>
+      <Button variant="ghost" size="icon-sm" aria-pressed={ignored} aria-label={t('显示 Git 忽略项')} title={t('显示 Git 忽略项')} onClick={() => setIgnored(!ignored)}><GitBranch /></Button>
       <Button variant="ghost" size="icon-sm" disabled={busy} aria-label={t('刷新文件树')} title={t('刷新文件树')} onClick={refresh}><RefreshCw /></Button>
     </div>
     {busy && <div role="status" className="chat-muted">{t('正在读取目录…')}</div>}

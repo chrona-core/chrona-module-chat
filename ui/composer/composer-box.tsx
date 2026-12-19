@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react';
 import { Check, ChevronDown, Paperclip, Send, Square, X } from 'lucide-react';
 import { Alert, Button, CodeBlock, Dialog, ConversationKit, type ChatAction, DropdownMenu, InlineRenderer, Textarea, useModuleQuery } from '@chrona/web-ui';
 import { useTranslation } from '../../locale';
@@ -10,7 +10,7 @@ const { ComposerBox } = ConversationKit;
 type Props = {
   hud: ReactNode; pendingInputs: ReactNode; id: string; conversation?: Conversation; workspace?: ProjectBinding; remoteOffline: boolean;
   offlineReason?: string; probing: boolean; retry(): void;
-  composerInput: RefObject<HTMLTextAreaElement | null>; getDraft(): string; editDraft(text: string): void;
+  positionKey: string; composerInput: RefObject<HTMLTextAreaElement | null>; getDraft(): string; editDraft(text: string): void;
   subscribeDraft(onChange: () => void): () => void;
   uploading: boolean; pending: Record<string, boolean>; startingSend: boolean; sendBlocked: boolean; requiresText: boolean; stopUnknown: boolean; stopping: boolean;
   provider?: ProviderList['items'][number]; appActions: readonly ChatAction[]; openAction(item: ChatAction): void;
@@ -23,10 +23,27 @@ type Props = {
 };
 
 export function ChatComposer({ hud, pendingInputs, id, conversation, workspace, remoteOffline, offlineReason, probing, retry,
-  browseFiles, composerInput, getDraft, subscribeDraft, editDraft, pending, uploading, startingSend, sendBlocked, requiresText, stopUnknown, stopping, changeQueue, provider, appActions, openAction, openCommand, send, stop, chooseModel, restoreModel,
+  browseFiles, positionKey, composerInput, getDraft, subscribeDraft, editDraft, pending, uploading, startingSend, sendBlocked, requiresText, stopUnknown, stopping, changeQueue, provider, appActions, openAction, openCommand, send, stop, chooseModel, restoreModel,
   model, modelLabel, thinking, effort, chooseThinking, conversationActions, upload, detach, showImage, contentUrl }: Props) {
   const t = useTranslation();
   const draft = useSyncExternalStore(subscribeDraft, getDraft);
+  // Capture before React detaches this keyed composer and its scrollTop becomes zero.
+  useLayoutEffect(() => {
+    const input = composerInput.current!;
+    const cursor = sessionStorage.getItem(positionKey);
+    if (cursor !== null) {
+      const [start, end = start, direction, top] = cursor.split(':');
+      input.setSelectionRange(Number(start), Number(end), direction === 'backward' ? 'backward' : 'forward');
+      input.scrollTop = Number(top) || 0;
+    }
+    const save = () => {
+      try {
+        sessionStorage.setItem(positionKey, [input.selectionStart, input.selectionEnd, input.selectionDirection, input.scrollTop].join(':'));
+      } catch (error) { console.warn('Chat draft position persistence failed', error); }
+    };
+    window.addEventListener('pagehide', save);
+    return () => { window.removeEventListener('pagehide', save); save(); };
+  }, [composerInput, positionKey]);
   const [menu, setMenu] = useState<{ id: string; draft: string; highlight: number }>();
   const highlight = menu?.id === id && menu.draft === draft ? menu.highlight : 0;
   const [statusVisible, setStatusVisible] = useState(false);

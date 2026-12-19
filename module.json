@@ -161,6 +161,7 @@
         "properties": {
           "deferModels": { "type": "boolean" },
           "modelsFor": { "type": "string" },
+          "path": { "type": "string" },
           "providerHash": { "type": "string" }
         },
         "required": []

@@ -28,9 +28,10 @@ const m=await startModule('index.ts',{self:{moduleId:'chat',name:'chat',hash:'fi
     if(id)return {items:[pi,...others].filter(p=>p.id===id),nextCursor:null};
     return cursor ? {items:others,nextCursor:null} : {items:[pi],nextCursor:'others'};
   },
-  'agent.inspect':({providerId,query,args}:{providerId:string;query:string;args?:{path?:string}})=>{
+  'agent.inspect':({providerId,query,args}:{providerId:string;query:string;args?:{path?:string;cwd?:string}})=>{
     if(query==='environment')return {query,version:1,data:{...(providerId==='remote-beta-pi' ? { locality:'remote',hostId:'beta',hostName:'Beta' } : { locality:'local',hostId:'local',hostName:'Local' }),driver:'pi',driverLabel:'Pi'}};
     if(query==='directories')return {query,version:1,data:{currentPath:resolve(args?.path??directory),parentPath:null,roots:[],entries:[],truncated:false}};
+    if(query==='models' && args?.cwd) return {query,version:1,data:{defaultModel:args.cwd===directory?'pi/astra':null,nextCursor:null,models:[]}};
     assert.equal(query,'models');return {query,version:1,data:{defaultModel:'pi/example',nextCursor:null,models:[{id:'pi/example',label:'Example',effort:{options:['low','high'],default:'low'}}]}};
   },
   'agent.run':(a:{tools: unknown; prompt: string; cwd?: string; providerOptions?: unknown},o:{mode?: string; key?: string})=>{assert.notEqual(o.mode,'async');assert.ok(o.key);assert.deepEqual(a.tools,a.prompt==='QQ hello'?[]:[{moduleId:'chat',tool:'list'}]);if(a.prompt==='Project hello'){assert.equal(a.cwd,directory);assert.deepEqual(a.providerOptions,{model:'pi/example',thinking:'high'});}return a.prompt==='QQ hello'?{...run,runId:'qq-run',contextId:'qq-context'}:run;},
@@ -87,6 +88,7 @@ try {
   const project=await send('project',{action:'create',providerId:'pi',path:directory,name:'Local example'});
   await send('project',{action:'update',id:project.id,defaults:{providerId:'pi',model:'pi/example',thinking:'high',tools:['chat.list']}});
   projectProvidersVisible=true;
+  assert.equal((await send('catalog',{modelsFor:'remote-beta-pi',providerHash:'p',path:directory})).defaultModel,'pi/astra');
   try {
     const pathAlias=`${directory}/.`;
     const listing=await send('browse-directories',{providerId:'pi',path:pathAlias});

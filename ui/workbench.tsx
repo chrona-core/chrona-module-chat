@@ -11,7 +11,7 @@ import { WorkspaceBrowser, WorkspaceExplorer, WorkspaceReviewPanel } from './dia
 import { ModelPicker } from './dialogs/model-picker';
 import { ChatImagePreview } from './dialogs/image-preview';
 import { ConversationSettingsForm } from './dialogs/settings-sheet';
-import { Thread, runPlainText } from './thread/message-list';
+import { Thread, runPlainText, followThreshold } from './thread/message-list';
 import { indexInputs, runUserMessages, subagentGroupStatus } from './thread/run-transcript';
 import { TaskApproval, TaskDock, type TaskActions } from './thread/subagent-card';
 import { SubagentDetails } from './thread/subagent-sheet';
@@ -76,10 +76,10 @@ function Workbench({ drafts, side }: { drafts: ReturnType<typeof useDraftStorage
   const [filter, setFilter] = useState('all');
   const [archived, setArchived] = useState(false);
   const [panel, setPanel] = useState<{ kind: Panel; target?: string }>();
+  const modelPickerOpen = panel?.kind === 'model';
   const [subagentSelection, setSubagentSelection] = useState<{ conversationId: string; taskId: string }>();
   const [finished, setFinished] = useState<{ id: string; tasks: string[] }>();
   const previousTasks = useRef<{ id: string; tasks: SubagentProjection[] } | undefined>(undefined);
-  const inspectorClose = useRef<HTMLButtonElement>(null);
   const inspectorOpener = useRef<HTMLElement | null>(null);
   const desktop = useSyncExternalStore(subscribeDesktop, isDesktop);
   const [image, setImage] = useState<{ file: Attachment; id: string }>();
@@ -87,6 +87,10 @@ function Workbench({ drafts, side }: { drafts: ReturnType<typeof useDraftStorage
   const composerInput = useRef<HTMLTextAreaElement>(null);
   const surface = useRef<HTMLDivElement>(null);
   const safeFocus = useRef<HTMLButtonElement>(null);
+  function focusComposer() {
+    if (window.matchMedia('(pointer: coarse)').matches) return;
+    composerInput.current?.focus({ preventScroll: true });
+  }
 
 
   const { id, tabs, preload, draftId, draftEdits, uploading, readDraft, list, read, catalog, projectList, conversation, active, getDraft, subscribeDraft, workspace, projects, eligible, providerId, model,
@@ -95,8 +99,13 @@ function Workbench({ drafts, side }: { drafts: ReturnType<typeof useDraftStorage
     saveSettings, chosenModel, control, checkReceipt, checkCreation, upload, detach, changeProject, selectProject,
     setNewWorkspace, setNewModel, contentUrl, openFileLink, editProjectArchive, rows, localPreviews, markRead } = useChatSession({ drafts, fixedId: side?.id,
     onSelect(target) { if (!target) setArchived(false); setSidebar(false); setPanel(undefined); setSubagentSelection(undefined); },
+    onSendStart() {
+      const view = surface.current?.querySelector<HTMLElement>('.chat-scroller .renderer-scroll-area');
+      if (view) view.scrollTop = view.scrollHeight;
+      focusComposer();
+    },
     closePanel() { setPanel(undefined); },
-    chooseModel() { setPanel({ kind: 'model' }); },
+    modelPickerOpen, chooseModel() { setPanel({ kind: 'model' }); },
   });
   const select = side?.tabs.select ?? selectHere;
   const secondary = desktop && right !== id && tabs.open.some(tab => tab.id === right) ? right : undefined;
@@ -105,22 +114,17 @@ function Workbench({ drafts, side }: { drafts: ReturnType<typeof useDraftStorage
   const jump = useRef<((messageId: string) => void) | null>(null);
   const positionKey = tabs.storageKey + '.position.' + draftId;
   useLayoutEffect(() => {
-    const input = composerInput.current;
-    if (!input) return;
-    const cursor = sessionStorage.getItem(positionKey);
-    if (cursor !== null) input.setSelectionRange(Number(cursor), Number(cursor));
-    const save = (event?: PageTransitionEvent) => {
-      const view = event && surface.current?.querySelector('.chat-scroller .renderer-scroll-area');
+    const save = () => {
+      const view = surface.current?.querySelector('.chat-scroller .renderer-scroll-area');
       try {
-        sessionStorage.setItem(positionKey, String(input.selectionStart));
         if (view && view.clientHeight) {
-          if (view.scrollHeight - view.clientHeight - view.scrollTop <= 1) sessionStorage.removeItem(positionKey + '.scroll');
+          if (view.scrollHeight - view.clientHeight - view.scrollTop < followThreshold) sessionStorage.removeItem(positionKey + '.scroll');
           else sessionStorage.setItem(positionKey + '.scroll', String(view.scrollTop));
         }
       } catch (error) { console.warn('Chat position persistence failed', error); }
     };
     window.addEventListener('pagehide', save);
-    return () => { window.removeEventListener('pagehide', save); save(); };
+    return () => window.removeEventListener('pagehide', save);
   }, [positionKey]);
   useEffect(() => {
     if (side || switching || handoff || panel || sidebar || new URLSearchParams(location.search).has('question') || window.matchMedia('(pointer: coarse)').matches) return;
@@ -167,7 +171,6 @@ function Workbench({ drafts, side }: { drafts: ReturnType<typeof useDraftStorage
     inspect(item) {
       inspectorOpener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       setSubagentSelection({ conversationId: id, taskId: item.id });
-      if (desktop) requestAnimationFrame(() => inspectorClose.current?.focus());
     },
     openConversation: select,
     stop: runId => void action(`delegate-stop:${runId}`, async () => { await api('delegate-stop', { runId }); await read.refetch(); }),
@@ -335,7 +338,7 @@ function Workbench({ drafts, side }: { drafts: ReturnType<typeof useDraftStorage
     <strong>{t(active?.ended ? '未确认插入' : '待插入')}</strong> <span className="chat-user-text">{input.text}</span>{receiptText(input.id)}
   </div>)} hud={<ProviderHud {...telemetry} />} id={id} conversation={conversation} workspace={workspace} remoteOffline={remoteOffline}
     offlineReason={providerConfig?.offlineReason ?? catalog.error?.message} probing={catalog.isFetching} retry={() => void catalog.refetch()}
-    composerInput={composerInput} getDraft={getDraft} subscribeDraft={subscribeDraft} editDraft={changeDraft} pending={pending} startingSend={startingSend}
+    positionKey={positionKey} composerInput={composerInput} getDraft={getDraft} subscribeDraft={subscribeDraft} editDraft={changeDraft} pending={pending} startingSend={startingSend}
     sendBlocked={sendBlocked} requiresText={requiresText} stopUnknown={stopUnknown} stopping={stopping} send={send}
     stop={() => control('stop', { runId: active?.runId }, `stop:${id}`)} chooseModel={() => setPanel({ kind: 'model' })}
     restoreModel={() => { if (active?.settings && active.providerId) chosenModel({ providerId: active.providerId, model: active.settings.model ?? '', thinking: active.settings.thinking ?? '' }); }}
@@ -525,7 +528,7 @@ function Workbench({ drafts, side }: { drafts: ReturnType<typeof useDraftStorage
             <div className={displayNew ? 'chat-welcome' : 'chat-conversation'}>
               {displayNew && <h2 className="chat-column">{t('有什么想一起做？')}</h2>}
               <RecentThreads current={draftId} tabs={tabs} limit={desktop ? 5 : 2}>
-                {hasThread && <Thread jump={jump} inputIndex={inputIndex} pending={pending} receipts={unknown.map(item => item.requestKey).join()} paused={disconnected || stopping || remoteOffline || read.isError} sending={startingSend} quote={text => {
+                {hasThread && <Thread jump={jump} focusComposer={focusComposer} inputIndex={inputIndex} pending={pending} receipts={unknown.map(item => item.requestKey).join()} paused={disconnected || stopping || remoteOffline || read.isError} sending={startingSend} quote={text => {
                   const before = getDraft();
                   changeDraft((before ? before + '\n\n' : '') + text.replace(/^/gm, '> ') + '\n\n');
                   composerInput.current?.focus();
@@ -551,7 +554,7 @@ function Workbench({ drafts, side }: { drafts: ReturnType<typeof useDraftStorage
             if (event.key === 'Escape' && !event.defaultPrevented) { event.stopPropagation(); closeInspector(); }
           }}>
             <header className="chat-task-inspector-header"><h2>{t('子代理详情')}</h2>
-              <Button ref={inspectorClose} size="icon-sm" variant="ghost" aria-label={t('关闭子代理详情')} onClick={() => closeInspector()}><X aria-hidden="true" /></Button>
+              <Button autoFocus size="icon-sm" variant="ghost" aria-label={t('关闭子代理详情')} onClick={() => closeInspector()}><X aria-hidden="true" /></Button>
             </header>
             {inspector}
           </aside>}

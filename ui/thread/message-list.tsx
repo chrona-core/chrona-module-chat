@@ -59,7 +59,10 @@ function needsWindow(history: ChatMessage[]) {
   return false;
 }
 
-export function Thread({ jump, inputIndex, pending, receipts, paused, sending, quote, positionKey, conversation, messages, contentUrl, showImage, answer, answering, openHistory, receipt, onFileLink, markRead, taskActions }: {
+export const followThreshold = 24;
+
+export function Thread({ jump, focusComposer, inputIndex, pending, receipts, paused, sending, quote, positionKey, conversation, messages, contentUrl, showImage, answer, answering, openHistory, receipt, onFileLink, markRead, taskActions }: {
+  focusComposer(): void;
   jump: React.Ref<((messageId: string) => void)>; inputIndex: ReturnType<typeof indexInputs>;
   pending: Record<string, boolean>; receipts: string;
   paused: boolean; sending: boolean; quote(text: string): void; positionKey: string; conversation?: Conversation; messages: ChatMessage[]; contentUrl(file: Attachment): string; showImage(file: Attachment): void;
@@ -225,7 +228,7 @@ export function Thread({ jump, inputIndex, pending, receipts, paused, sending, q
   const lastOutput = last?.kind === 'tool' ? last.output : last && last.kind !== 'user' ? last.text : undefined;
   const contentKey = !conversation && !messages.length ? undefined : [messages.at(-1)?.id, active?.runId, active?.outputSequence, active?.liveReply?.length,
     active?.transcript?.length, lastOutput?.length, active?.interactions?.at(-1)?.id, conversation?.mindUpdates?.length].join(':');
-  return <><MessageScroller label={t('消息记录')} follow contentKey={contentKey} initialScrollTop={initialTop}
+  return <><MessageScroller label={t('消息记录')} follow followThreshold={followThreshold} onJumpToLatest={focusComposer} contentKey={contentKey} initialScrollTop={initialTop}
     onLeave={top => {
       if (!id) return;
       try {
@@ -241,6 +244,7 @@ export function Thread({ jump, inputIndex, pending, receipts, paused, sending, q
     {away && progress && <Button variant="ghost" size="sm" className="chat-progress-jump" onClick={() => {
       const view = marker.current?.closest('.renderer-scroll-area');
       if (view) view.scrollTop = view.scrollHeight;
+      focusComposer();
     }}><i className="chat-pulse" aria-hidden="true" /><span>{progress}</span> ↓ {t('跳到最新消息')}</Button>}
   </>;
 }

@@ -159,7 +159,7 @@ export async function getProvider(id: string | undefined) {
  if (!provider) throw new ModelError('not_found', '提供方不存在');
  return provider;
 }
-async function readProviderModels(id: string, call: (target: CallTarget, args: Record<string, unknown>, options: CallOptions) => Promise<unknown>) {
+async function readProviderModels(id: string, call: (target: CallTarget, args: Record<string, unknown>, options: CallOptions) => Promise<unknown>, cwd?: string) {
  const deadline = Date.now() + 20_000;
  for (let attempt = 0; ; attempt++) {
   let cursor: string | null = null;
@@ -170,7 +170,7 @@ async function readProviderModels(id: string, call: (target: CallTarget, args: R
    do {
     const timeoutMs = deadline - Date.now();
     if (timeoutMs <= 0) throw Error('模型目录读取超时');
-    const page = readModelsPage(await call('agent.inspect', { providerId: id, query: 'models', version: 1, args: cursor ? { cursor } : {} }, { timeoutMs }));
+    const page = readModelsPage(await call('agent.inspect', { providerId: id, query: 'models', version: 1, args: { ...(cursor && { cursor }), ...(cwd && { cwd }) } }, { timeoutMs }));
     defaultModel = page.defaultModel;
     models.push(...page.models);
     cursor = page.nextCursor;
@@ -184,10 +184,10 @@ async function readProviderModels(id: string, call: (target: CallTarget, args: R
   }
  }
 }
-export async function providerModels(id: string, hash?: string) {
+export async function providerModels(id: string, hash?: string, cwd?: string) {
  const provider = await getProvider(id);
  if (!provider.available || provider.hash !== hash || !supports(provider, 'models')) throw new ModelError('conflict', '提供方已变化，请刷新模型目录');
- return readProviderModels(id, chrona.call);
+ return readProviderModels(id, chrona.call, cwd);
 }
 export async function catalog(projects: () => Project[], callId?:string, deferModels = false){
  const started=performance.now(),startedAt=new Date().toISOString();

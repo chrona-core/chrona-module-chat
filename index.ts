@@ -79,7 +79,7 @@ on('tool',async event=>{
 
  try{
   switch(event.id){
-   case 'catalog':result=a.modelsFor ? await providerModels(a.modelsFor, a.providerHash) : await catalog(() => store.projects(), event.call?.id, a.deferModels);break;
+   case 'catalog':result=a.modelsFor ? await providerModels(a.modelsFor, a.providerHash, a.path) : await catalog(() => store.projects(), event.call?.id, a.deferModels);break;
    case 'list':result=Object.keys(a).length ? store.search(a) : {items:store.list()};break;
    case 'locate-question': {
     const caller = event.caller;

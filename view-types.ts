@@ -4,10 +4,10 @@ export type ProjectBinding = { hostName: string; path: string } & (
 export type ConversationWorkspace = ProjectBinding & { projectId: string | null; worktree?: { base: string; source: string; conversationId?: string } };
 export type CommandTarget = { providerId: string; hash?: string; revision?: string; contextId?: string };
 export type WorkspaceReview = { head: string; changes: string; patch: string; truncated: boolean; binding: string };
-export type WorkspaceFiles = { entries: { name: string; kind: 'file' | 'directory' }[]; truncated: boolean };
+export type WorkspaceFiles = { entries: { name: string; kind: 'file' | 'directory'; ignored?: boolean }[]; truncated: boolean };
 export type Project = { id: string; name: string; binding: ProjectBinding; pinned?: boolean; archived?: boolean; allowDelegation?: boolean;
   defaults?: { providerId?: string; model?: string; thinking?: string | null; tools?: string[] }; createdAt: string; updatedAt: string };
-export type ProviderEnvironment = { locality: 'local' | 'remote'; hostId: string; hostName: string; driver: string; driverLabel: string;
+export type ProviderEnvironment = { projectModels?: boolean; locality: 'local' | 'remote'; hostId: string; hostName: string; driver: string; driverLabel: string;
   platform: string; homeDir: string | null; defaultCwd: string; directoryPolicy: { mode: 'unrestricted' | 'restricted'; allowedRoots: string[] } };
 export type DirectoryListing = { currentPath: string; parentPath: string | null; roots: { label: string; path: string }[];
   entries: { name: string; path: string; isGitRepo?: boolean }[]; truncated: boolean };
