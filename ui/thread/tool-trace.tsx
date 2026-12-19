@@ -82,9 +82,31 @@ function interruption({ call, result }: Steps[number], run: Run) {
   if (call?.toolPhase === 'interrupted' || run.ended && call?.toolPhase === 'generating') return '参数生成已中断';
   if (run.ended && call?.toolPhase === 'executing' && (run.stopConfirmed || run.executionError || ['cancelled', 'stopped'].includes(run.observedStatus ?? ''))) return '工具执行已中断';
 }
-function ToolGroup({ steps, run, live, children }: { steps: Steps; run: Run; live: boolean; children: ReactNode }) {
+function groupKey(run: Run, steps: Steps, index: number) {
+  const { call, result } = steps[0]!;
+  return JSON.stringify([run.runId ?? run.key, call?.callId ?? result?.callId ?? call?.id ?? result?.id ?? index]);
+}
+
+function ToolGroup({ steps, run, live, children, groupId, followedByReply }: {
+  steps: Steps; run: Run; live: boolean; children: ReactNode; groupId: string; followedByReply: boolean;
+}) {
   const t = useTranslation();
   const ended = run.ended;
+  const storageKey = 'chrona.chat.tool-group.' + groupId;
+  const [manual, setManual] = useState<boolean | undefined>(() => {
+    if (!run.runId && !run.key) return;
+    try {
+      const saved = sessionStorage.getItem(storageKey);
+      if (saved !== null) return saved === 'open';
+    } catch { /* Storage is optional. */ }
+  });
+  const open = manual ?? (!ended && !followedByReply);
+  function toggle() {
+    setManual(!open);
+    if (!run.runId && !run.key) return;
+    try { sessionStorage.setItem(storageKey, open ? 'closed' : 'open'); }
+    catch { /* Keep the in-memory choice. */ }
+  }
   const unresolved = steps.filter(step => !step.result);
   const interrupted = unresolved.filter(step => interruption(step, run)).length;
   const pending = ended ? [] : unresolved.filter(step => !interruption(step, run));
@@ -100,8 +122,8 @@ function ToolGroup({ steps, run, live, children }: { steps: Steps; run: Run; liv
     if (category) counts.set(category, (counts.get(category) ?? 0) + 1);
   }
   if (steps.length === 1) return <Trace>{children}</Trace>;
-  return <details className="chat-tool-group" open={!ended}>
-    <summary>
+  return <details className="chat-tool-group" open={open}>
+    <summary onClick={event => { event.preventDefault(); toggle(); }}>
       <strong>{t('{0} 次工具调用', steps.length)}</strong>
       {complete > 0 && <span>{t('{0} 项完成', complete)}</span>}
       {pending.length > 0 && <span>{live ? toolCount(pending, t) : t('等待工具结果')}</span>}
@@ -200,13 +222,15 @@ export function RunContent({ blocks, live = false, run, conversationId, fallback
 }) {
   const t = useTranslation();
   const tail = liveTextTail(run, blocks);
+  const lastReply = tail.trim() ? blocks.length : blocks.findLastIndex(block => block.kind === 'text' && !!block.text.trim());
   const renderText = (content: string) => <div data-chat-unread-output={unread && content.trim() ? '' : undefined}>
     <ReplyMarkdown content={content} onFileLink={onFileLink} providerId={run.providerId} runId={run.runId} complete={!!run.ended} />
   </div>;
   return <>
-    {blocks.map((block, index) => <Fragment key={index}>
+    {blocks.map((block, index) => <Fragment key={block.kind === 'tools' ? groupKey(run, block.steps, index) : index}>
       {block.kind === 'text' ? renderText(block.text) : block.kind === 'thinking' ? <Reasoning text={block.text} running={live && !!block.partial} />
-        : block.kind === 'user' ? renderUser?.(block.item) : block.kind === 'subagents' ? <SubagentCard items={block.items} actions={taskActions} /> : <ToolGroup steps={block.steps} run={run} live={live}>
+        : block.kind === 'user' ? renderUser?.(block.item) : block.kind === 'subagents' ? <SubagentCard items={block.items} actions={taskActions} /> : <ToolGroup
+          steps={block.steps} run={run} live={live} groupId={groupKey(run, block.steps, index)} followedByReply={index < lastReply}>
         {block.steps.map(({call, result}, i) => {
           const key = call?.callId ?? result?.callId ?? i;
           const toolName = call?.tool || result?.tool || t('工具执行');

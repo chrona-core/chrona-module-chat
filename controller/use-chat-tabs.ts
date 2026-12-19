@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useModuleHost } from '@chrona/web-ui';
 import type { Conversation, ConversationSummary, ProjectBinding } from '../view-types';
 
@@ -11,13 +11,17 @@ type Tab = { key: string; id?: string; preview?: boolean; pinned?: boolean; opti
 type Session = { activeKey?: string; open: Tab[]; closed: Tab[] };
 const fresh = (options?: DraftOptions): Tab => ({ key: `draft:${crypto.randomUUID()}`, options });
 
-function restore(key: string): Session {
+function readTabs(key: string, persistent = false): Session | undefined {
   try {
-    const value = JSON.parse(sessionStorage.getItem(key) ?? 'null');
+    const storage = persistent ? localStorage : sessionStorage;
+    const value = JSON.parse(storage.getItem(key) ?? 'null');
     const valid = (tab: Tab) => typeof tab?.key === 'string' && (!tab.id || typeof tab.id === 'string');
     if (Array.isArray(value?.open) && value.open.every(valid) && Array.isArray(value.closed) && value.closed.every(valid)) return value;
   } catch (error) { console.warn('Chat tab restore failed', error); }
-  return { open: [], closed: [] };
+}
+
+function restore(key: string): Session {
+  return readTabs(key) ?? readTabs(key, true) ?? { open: [], closed: [] };
 }
 
 export function useChatTabs(rows: ConversationSummary[] | undefined, onSelect: (id: string) => void, fixedId?: string) {
@@ -50,10 +54,15 @@ export function useChatTabs(rows: ConversationSummary[] | undefined, onSelect: (
       return { open: [...prev.open, current], closed: prev.closed.filter(tab => tab.key !== activeKey && (!id || tab.id !== id)) };
     });
   }, [activeKey, id, newChat, resume]);
-  useEffect(() => {
-    if (fixedId) return;
+  useLayoutEffect(() => {
+    if (fixedId || !session.open.some(tab => tab.key === activeKey)) return;
     try { sessionStorage.setItem(storageKey, JSON.stringify({ ...session, activeKey })); }
-    catch (error) { console.warn('Chat tab persistence failed', error); }
+    catch (error) { console.warn('Chat tab session save failed', error); }
+    // Only navigation survives a closed window. Draft contents and settings stay session-local.
+    try {
+      const open = session.open.map(({ key, id, pinned, preview }) => ({ key, id, pinned, preview }));
+      localStorage.setItem(storageKey, JSON.stringify({ open, activeKey, closed: [] }));
+    } catch (error) { console.warn('Chat tab persistence failed', error); }
   }, [session, storageKey, activeKey, fixedId]);
   useEffect(() => {
     if (!rows) return;
