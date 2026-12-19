@@ -86,6 +86,7 @@ function Workbench({ drafts, side }: { drafts: ReturnType<typeof useDraftStorage
   const [delivery, setDelivery] = useState<Conversation>();
   const composerInput = useRef<HTMLTextAreaElement>(null);
   const surface = useRef<HTMLDivElement>(null);
+  const [followRequest, setFollowRequest] = useState<{ id: string; key: string }>();
   const safeFocus = useRef<HTMLButtonElement>(null);
   function focusComposer() {
     if (window.matchMedia('(pointer: coarse)').matches) return;
@@ -99,9 +100,8 @@ function Workbench({ drafts, side }: { drafts: ReturnType<typeof useDraftStorage
     saveSettings, chosenModel, control, checkReceipt, checkCreation, upload, detach, changeProject, selectProject,
     setNewWorkspace, setNewModel, contentUrl, openFileLink, editProjectArchive, rows, localPreviews, markRead } = useChatSession({ drafts, fixedId: side?.id,
     onSelect(target) { if (!target) setArchived(false); setSidebar(false); setPanel(undefined); setSubagentSelection(undefined); },
-    onSendStart() {
-      const view = surface.current?.querySelector<HTMLElement>('.chat-scroller .renderer-scroll-area');
-      if (view) view.scrollTop = view.scrollHeight;
+    onSendStart(key) {
+      setFollowRequest({ id: draftId, key });
       focusComposer();
     },
     closePanel() { setPanel(undefined); },
@@ -528,7 +528,7 @@ function Workbench({ drafts, side }: { drafts: ReturnType<typeof useDraftStorage
             <div className={displayNew ? 'chat-welcome' : 'chat-conversation'}>
               {displayNew && <h2 className="chat-column">{t('有什么想一起做？')}</h2>}
               <RecentThreads current={draftId} tabs={tabs} limit={desktop ? 5 : 2}>
-                {hasThread && <Thread jump={jump} focusComposer={focusComposer} inputIndex={inputIndex} pending={pending} receipts={unknown.map(item => item.requestKey).join()} paused={disconnected || stopping || remoteOffline || read.isError} sending={startingSend} quote={text => {
+                {hasThread && <Thread followKey={followRequest?.id === draftId ? followRequest.key : undefined} jump={jump} focusComposer={focusComposer} inputIndex={inputIndex} pending={pending} receipts={unknown.map(item => item.requestKey).join()} paused={disconnected || stopping || remoteOffline || read.isError} sending={startingSend} quote={text => {
                   const before = getDraft();
                   changeDraft((before ? before + '\n\n' : '') + text.replace(/^/gm, '> ') + '\n\n');
                   composerInput.current?.focus();

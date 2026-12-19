@@ -43,7 +43,7 @@ const maxRetainedBytes = 64 * 1024 * 1024;
 export function useChatSession({ onSelect, onSendStart, closePanel, chooseModel, drafts, fixedId, modelPickerOpen }: {
   modelPickerOpen: boolean;
   drafts: ReturnType<typeof useDraftStorage>; fixedId?: string;
-  onSelect(target: string): void; onSendStart(): void; closePanel(): void; chooseModel(): void;
+  onSelect(target: string): void; onSendStart(key: string): void; closePanel(): void; chooseModel(): void;
 }) {
   const t = useTranslation();
   const host = useModuleHost();
@@ -328,8 +328,9 @@ export function useChatSession({ onSelect, onSendStart, closePanel, chooseModel,
     if (actionName === 'supplement') {
       if (!active?.runId || sendBlocked || locks.current.has('stop:' + id)) return;
       const input = { runId: active.runId, queueItemId: itemId, version: conversation.queue?.version, text };
-      onSendStart();
-      void action('queue:' + id, () => executeCommand({ id, key: crypto.randomUUID(), kind: 'message', input }));
+      const key = crypto.randomUUID();
+      onSendStart(key);
+      void action('queue:' + id, () => executeCommand({ id, key, kind: 'message', input }));
       return;
     }
     const add = actionName === 'add';
@@ -393,7 +394,7 @@ export function useChatSession({ onSelect, onSendStart, closePanel, chooseModel,
     if (activeRunId) draftCommandLock.current.set(id, editorVersion);
     void action(activeRunId ? `message:${key}` : sendScope, async () => {
       const preview = { id: key, role: 'user', text: draft, runId: activeRunId, attachments: activeRunId ? undefined : conversation?.attachments, conversationId: draftId, draftEdit };
-      onSendStart();
+      onSendStart(key);
       setPreviews(prev => [...prev, preview]);
       try {
         if (activeRunId) {

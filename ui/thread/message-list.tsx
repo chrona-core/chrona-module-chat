@@ -61,9 +61,9 @@ function needsWindow(history: ChatMessage[]) {
 
 export const followThreshold = 24;
 
-export function Thread({ jump, focusComposer, inputIndex, pending, receipts, paused, sending, quote, positionKey, conversation, messages, contentUrl, showImage, answer, answering, openHistory, receipt, onFileLink, markRead, taskActions }: {
+export function Thread({ followKey, jump, focusComposer, inputIndex, pending, receipts, paused, sending, quote, positionKey, conversation, messages, contentUrl, showImage, answer, answering, openHistory, receipt, onFileLink, markRead, taskActions }: {
   focusComposer(): void;
-  jump: React.Ref<((messageId: string) => void)>; inputIndex: ReturnType<typeof indexInputs>;
+  followKey?: string; jump: React.Ref<((messageId: string) => void)>; inputIndex: ReturnType<typeof indexInputs>;
   pending: Record<string, boolean>; receipts: string;
   paused: boolean; sending: boolean; quote(text: string): void; positionKey: string; conversation?: Conversation; messages: ChatMessage[]; contentUrl(file: Attachment): string; showImage(file: Attachment): void;
   answer(id: string, value: unknown): void; answering(id: string): boolean; openHistory(runId: string): void;
@@ -232,7 +232,7 @@ export function Thread({ jump, focusComposer, inputIndex, pending, receipts, pau
   const lastOutput = last?.kind === 'tool' ? last.output : last && last.kind !== 'user' ? last.text : undefined;
   const contentKey = !conversation && !messages.length ? undefined : [messages.at(-1)?.id, active?.runId, active?.outputSequence, active?.liveReply?.length,
     active?.transcript?.length, lastOutput?.length, last?.kind === 'tool' && last.argumentChars, active?.interactions?.at(-1)?.id, conversation?.mindUpdates?.length].join(':');
-  return <><MessageScroller label={t('消息记录')} follow followThreshold={followThreshold} onJumpToLatest={focusComposer} contentKey={contentKey} initialScrollTop={initialTop}
+  return <><MessageScroller followKey={followKey} label={t('消息记录')} follow followThreshold={followThreshold} onJumpToLatest={focusComposer} contentKey={contentKey} initialScrollTop={initialTop}
     onLeave={top => {
       if (!id) return;
       try {

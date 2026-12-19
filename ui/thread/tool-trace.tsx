@@ -100,7 +100,7 @@ function ToolGroup({ steps, run, live, children }: { steps: Steps; run: Run; liv
     if (category) counts.set(category, (counts.get(category) ?? 0) + 1);
   }
   if (steps.length === 1) return <Trace>{children}</Trace>;
-  return <details className="chat-tool-group" open={pending.length > 0}>
+  return <details className="chat-tool-group" open={!ended}>
     <summary>
       <strong>{t('{0} 次工具调用', steps.length)}</strong>
       {complete > 0 && <span>{t('{0} 项完成', complete)}</span>}
