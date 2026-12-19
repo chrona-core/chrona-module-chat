@@ -139,7 +139,7 @@ export function Sidebar({ controls, summary, id, desktop, extraActions, active, 
     const recentRows = unpinnedOutsideProjects.filter(row => !row.origin);
     return <div className="chat-sidebar">
       <div className="chat-sidebar-top"><div className="chat-actions"><Button variant="primary" onClick={() => select()}><Plus />{t('新对话')}</Button>
-      <Button variant="outline" aria-label={t('新建项目')} title={t('新建项目')} onClick={() => { setSidebar(false); setPanel({ kind: 'project-create' }); }}><FolderPlus /></Button>{controls}</div>
+      <Button variant="outline" size="icon-sm" aria-label={t('新建项目')} title={t('新建项目')} onClick={() => { setSidebar(false); setPanel({ kind: 'project-create' }); }}><FolderPlus /></Button>{controls}</div>
       {attention > 0 && <Button variant="outline" size="sm" aria-pressed={filter === 'attention' && !archived} onClick={() => {
         setFilter(filter === 'attention' && !archived ? 'all' : 'attention'); setArchived(false); setSearch('');
       }}>{t('待处理对话（{0}）', attention)}</Button>}

@@ -89,11 +89,11 @@
   "artifacts": [
     {
       "path": "dist/ui.js",
-      "sha256": "704e52e46254f073064ead463f601a5d849f9287b86c6f13c61b64b09c394a49"
+      "sha256": "b0d88526fa070a570c9b0dc932bdc700613c7c863bd1ac0b49db218f427f0332"
     },
     {
       "path": "dist/ui.css",
-      "sha256": "5fbea246c7f94b75a3a1ac7f9e9358ef59d8ebb7ef3bdac31c5a0bc14f026c82"
+      "sha256": "cf3e7a66245149affceea154a8e024f99b64dbeef49566393ace30b5d3c65c24"
     }
   ],
   "build": {

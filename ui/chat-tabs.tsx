@@ -1,4 +1,4 @@
-import { useEffect, useRef, useSyncExternalStore } from 'react';
+import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from 'react';
 import { Columns2, Pin, Plus, Undo2, X } from 'lucide-react';
 import { Button } from '@chrona/web-ui';
 import { menu } from './workbench-controls';
@@ -12,7 +12,7 @@ export function ChatTabBar({ tabs, rows, conversation, subscribe, read, mobile, 
   tabs: ChatTabs; rows: ConversationSummary[]; subscribe(fn: () => void): () => void; read(key: string): string;
 }) {
   const t = useTranslation();
-  const active = useRef<HTMLButtonElement>(null);
+  const active = useRef<HTMLDivElement>(null);
   const hover = useRef<number | undefined>(undefined);
   const clearHover = () => window.clearTimeout(hover.current);
   useEffect(() => clearHover, []);
@@ -24,7 +24,22 @@ export function ChatTabBar({ tabs, rows, conversation, subscribe, read, mobile, 
     return (conversation?.id === id && conversation.title) || summaries.get(id)?.title || t('正在读取对话…');
   }
   const drafts = useSyncExternalStore(subscribe, () => tabs.open.map(tab => read(tab.key) ? '1' : '0').join(''));
-  useEffect(() => { active.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }, [current.key]);
+  useLayoutEffect(() => {
+    const tab = active.current;
+    if (!tab) return;
+    const reveal = () => tab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    reveal();
+    if (mobile) return;
+    const observer = new ResizeObserver(reveal);
+    const strip = tab.parentElement!;
+    observer.observe(strip);
+    // Earlier titles can expand after the conversation list loads.
+    for (const item of Array.from(strip.children)) {
+      observer.observe(item);
+      if (item === tab) break;
+    }
+    return () => observer.disconnect();
+  }, [current.key, mobile, tabs.open.length]);
   return <nav className={mobile ? 'chat-mobile-tabs' : 'chat-tabs'} aria-label={t('已打开的对话')}>
     <div className="chat-tab-strip">
       {tabs.open.map((tab, index) => {
@@ -33,7 +48,7 @@ export function ChatTabBar({ tabs, rows, conversation, subscribe, read, mobile, 
         const title = tabTitle(tab.id, index);
         const state = row?.needsCheck || row?.queuePaused ? 'waiting' : row?.runState;
         const status = row?.needsCheck ? t('执行待核对') : row?.queuePaused ? t('队列已暂停') : state === 'running' ? t('执行中') : state === 'waiting' ? t('需要你回复') : state === 'error' ? t('执行未完成') : '';
-        return <div className="chat-tab" data-current={selected} key={tab.key} draggable={!mobile}
+        return <div className="chat-tab" ref={selected ? active : undefined} data-current={selected} key={tab.key} draggable={!mobile}
           onDragStart={event => {
             moving.current = tab.key;
             event.dataTransfer.effectAllowed = 'move';
@@ -48,7 +63,7 @@ export function ChatTabBar({ tabs, rows, conversation, subscribe, read, mobile, 
           }} onAuxClick={event => {
           if (event.button === 1 && !tab.pinned) tabs.close(tab.key);
         }}>
-          <Button type="button" size="xs" variant="ghost" className="chat-tab-select" ref={selected ? active : undefined} aria-current={selected ? 'page' : undefined}
+          <Button type="button" size="xs" variant="ghost" className="chat-tab-select" aria-current={selected ? 'page' : undefined}
             onPointerEnter={event => {
               const target = tab.id;
               if (target && !selected && event.pointerType === 'mouse') hover.current = window.setTimeout(() => preload(target), 150);
