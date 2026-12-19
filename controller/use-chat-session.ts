@@ -18,6 +18,10 @@ const emptyArgs = {};
 const projectListArgs = { action: 'list' };
 const makeRead = (id: string) => ({ id, cached: true });
 
+// Budget background snapshots separately from the much smaller pool of mounted threads.
+const maxRetainedTabs = 32;
+const maxRetainedBytes = 64 * 1024 * 1024;
+
 export function useChatSession({ onSelect, onSendStart, closePanel, chooseModel, drafts, fixedId, modelPickerOpen }: {
   modelPickerOpen: boolean;
   drafts: ReturnType<typeof useDraftStorage>; fixedId?: string;
@@ -54,6 +58,37 @@ export function useChatSession({ onSelect, onSendStart, closePanel, chooseModel,
   }
   const read = useModuleQuery<Conversation>('read', makeRead(id), { enabled: !!id,
     staleTime: query.getQueryData<Conversation>([...base, 'read', makeRead(id)])?.active || host.eventsDisconnected ? 0 : reuseMs, placeholderData: undefined, refetchOnWindowFocus: false, refetchOnReconnect: false });
+  const previousId = useRef(id);
+  const [retained, setRetained] = useState(() => new Map<string, number>());
+  useEffect(() => {
+    if (fixedId) return;
+    const previous = previousId.current;
+    previousId.current = id;
+    const open = new Set(tabs.open.map(tab => tab.id));
+    const next = new Map(retained);
+    for (const key of next.keys()) if (key === id || !open.has(key)) next.delete(key);
+    if (previous && previous !== id && open.has(previous)) {
+      const data = query.getQueryData<Conversation>([...base, 'read', makeRead(previous)]);
+      if (data) {
+        // Estimate UTF-16 storage only on departure, never on live updates or keystrokes.
+        const bytes = JSON.stringify(data).length * 2;
+        if (bytes <= maxRetainedBytes) next.set(previous, bytes);
+      }
+    }
+    let total = 0;
+    for (const bytes of next.values()) total += bytes;
+    for (const [key, bytes] of next) {
+      if (next.size <= maxRetainedTabs && total <= maxRetainedBytes) break;
+      next.delete(key);
+      total -= bytes;
+    }
+    if (previous !== id || next.size !== retained.size) setRetained(next);
+  }, [id, tabs.open, fixedId, query, host.moduleId, host.hash]);
+  // Disabled observers prevent GC without fetching, polling or marking background tabs read.
+  useQueries({ queries: Array.from(retained.keys(), target => ({
+    queryKey: [...base, 'read', makeRead(target)], enabled: false, notifyOnChangeProps: [] as const,
+    queryFn: () => host.call<Conversation>('read', makeRead(target)),
+  })) });
   type Stream = { id: string; runId: string; sequence: number; text: string };
   const [stream, setStream] = useState<Stream>();
   const streamRef = useRef<Stream | undefined>(undefined);
