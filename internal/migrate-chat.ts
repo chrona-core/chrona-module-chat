@@ -9,7 +9,7 @@ import type { Conversation } from '../view-types';
 
 const shared = ['projects', 'create_requests', 'worktree_requests', 'observation_meta',
   'observation_scopes', 'observation_objects', 'observation_events', 'observation_withdrawals', 'sqlite_sequence'];
-class MigrationError extends Error {}
+export class MigrationError extends Error {}
 function check(ok: unknown, reason: string): asserts ok {
   if (!ok) throw new MigrationError(reason);
 }

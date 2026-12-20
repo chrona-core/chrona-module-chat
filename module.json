@@ -22,7 +22,8 @@
   "registrationKeys": { "web.page-set": ["main"] },
   "content": true,
   "data": {
-    "schema": 2
+    "schema": 2,
+    "migrate": "migrate.ts"
   },
   "effects": [],
   "uses": ["*", "web.page-set", "mind.updates", "notify.send"],

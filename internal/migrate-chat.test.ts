@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ConversationStore } from '../engine/store';
@@ -70,6 +70,52 @@ test('[CHAT-091] CLI converts WAL snapshot, checkpoints, attachment index and re
     s.db.run("INSERT INTO observation_events(value,at) VALUES('{}','tomorrow')");
     expect(s.db.query('SELECT CAST(seq AS TEXT) AS seq FROM observation_events').get()).toEqual({ seq: '9007199254740994' });
   } finally { s.close(); }
+});
+
+test('[CHAT-092] published entry upgrades only the staged V1 copy with WAL and keeps setup and references', () => {
+  using f = fixture();
+  const source = join(import.meta.dir, '..');
+  const code = join(f.dir, 'code'), data = join(f.dir, 'data');
+  const material = JSON.parse(readFileSync(join(source, 'chrona-material.json'), 'utf8'));
+  for (const path of material.source) {
+    mkdirSync(join(code, path, '..'), { recursive: true });
+    copyFileSync(join(source, path), join(code, path));
+  }
+  const { migrate: entry, schema } = JSON.parse(readFileSync(join(code, 'module.json'), 'utf8')).data;
+  const sdk = process.env.CHRONA_SDK ?? join(source, '..', 'Chrona/packages/app-sdk');
+  const run = (from = 1) => Bun.spawnSync([process.execPath, '--no-install', '--preload', join(sdk, 'chrona-sdk-loader.ts'), join(code, entry)], {
+    cwd: code, env: { CHRONA_DATA: data, CHRONA_SDK: sdk }, stdin: Buffer.from(JSON.stringify({ migrate: { from, to: schema } })),
+  });
+  mkdirSync(data);
+  const db = join(data, 'chat.sqlite');
+  writeFileSync(join(data, 'chat-setup.json'), '{}');
+  expect(run(0).exitCode).not.toBe(0);
+  expect(run().exitCode).toBe(0);
+  writeFileSync(db + '-wal', 'orphan');
+  expect(run().exitCode).not.toBe(0);
+  writeFileSync(db, 'invalid-private-record');
+  const failed = run();
+  expect(failed.exitCode).not.toBe(0);
+  expect(failed.stderr.toString()).not.toContain('invalid-private-record');
+  expect(readFileSync(db, 'utf8')).toBe('invalid-private-record');
+  const image = { id: 'image', file: 'photo.png', ref: 'chat/photo.png', name: 'photo', mime: 'image/png' };
+  f.add('a', { messages: [{ id: 'm', role: 'user', text: 'old', attachments: [image] }],
+    active: { key: 'op', runId: 'live', cursor: 'cursor', events: [], transcript: [], baseline: [], rawTail: [] },
+    operations: [{ key: 'op', status: 'unknown', kind: 'send' }] });
+  for (const suffix of ['', '-wal', '-shm']) copyFileSync(f.input + suffix, db + suffix);
+  const result = run();
+  expect(result.stderr.toString()).toBe('');
+  expect(result.exitCode).toBe(0);
+  expect(readdirSync(data).sort()).toEqual(['chat-setup.json', 'chat.sqlite']);
+  expect(readFileSync(join(data, 'chat-setup.json'), 'utf8')).toBe('{}');
+  expect(f.db.query('PRAGMA user_version').get()).toEqual({ user_version: 0 });
+  const store = new ConversationStore(data, join(f.dir, 'content'), async () => { throw Error('offline'); });
+  try {
+    expect(store.get('a')?.draft).toBe('draft');
+    expect(store.work('a', 'op').active.cursor).toBe('cursor');
+    expect(store.imageFile('a', 'image').path).toBe(join(store.content, 'photo.png'));
+  } finally { store.close(); }
+  expect(run().exitCode).not.toBe(0);
 });
 
 test('[CHAT-091] failure on second row leaves no published data; retry from corrected copy succeeds', () => {
