@@ -19,7 +19,9 @@ Chat requires a configured, available conversation Provider and an installed, bo
 - While a run is active, you can add instructions, answer questions, or request a stop. If the request outcome is unknown, check the original request in Execution Details. Stop requests and observed execution state are stored separately. Capacity remains reserved while stopping is unconfirmed.
 - New Execution Context keeps Chat messages and starts later runs in a new Provider context. App Delivery checks app status using the submission receipt and shows submission, approval, activation, and browser verification separately.
 
-Conversations and operations are stored in `chat.sqlite` in the host-provided private app data directory. Images go in the app's private content directory. The browser stores drafts locally so you can recover an unfinished save. Chat relies on host-provided paths for workspaces and data.
+Chat requires a fresh schema-2 `chat.sqlite` in the host-provided private app data directory. It does not import, migrate or dual-write older stores. Do not activate it over an existing schema-1 installation. Convert a separate copy offline and verify it before any future cutover.
+
+Messages are addressed by (conversation, sequence), with durable revisions and a 512-generation change horizon. Reads select a bounded preview window; `read.detailSeq` uses the returned UTF-16 offsets for large bodies, and `transcript-page` with `archive: true` reads locally persisted execution items. Use the provider for a complete transcript if the local capture has gaps. Draft revisions and live output sequences are independent of storage generations. Images go in the app's private content directory. The browser stores drafts locally so you can recover an unfinished save. Chat relies on host-provided paths for workspaces and data.
 
 ## Conversation history and unread replies
 
@@ -90,7 +92,7 @@ In a new conversation, choose a project or browse directories on local and remot
 | Chrona app check | `test.ts` in `module.json` | The Chrona app check supplies the `chrona/testing` SDK process test utilities. |
 | Chrona kernel integration | `host-agent.integration.test.ts`, using the command below | Sibling `../Chrona` checkout, installed kernel dependencies, a generated Prisma client, and a temporary SQLite database. Uses an offline Provider fixture. |
 | Chat and Mind integration | `bun test ./integration/chat-mind-updates.bun.test.ts` | Sibling `../chrona-module-mind` checkout and its dependencies. |
-| Browser checks | `bun run test:browser chat-viewport.browser-test.ts` in `../chrona-module-web` | Web, Chat, File Viewer, and Mermaid build artifacts plus Web's Playwright dependencies and Chromium. |
+| Browser checks | `bun run test:browser chat-viewport.browser-test.ts` in `../chrona-module-web` | Web, Chat, Files, and Mermaid build artifacts plus Web's Playwright dependencies and Chromium. |
 
 The kernel integration test initializes the database on import. Run it from this directory with the sibling Chrona checkout's migrations and isolated data and configuration.
 

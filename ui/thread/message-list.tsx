@@ -2,13 +2,13 @@ import { useVirtualizer, observeElementOffset } from '@tanstack/react-virtual';
 import { useCallback, useImperativeHandle, useLayoutEffect, useMemo, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from '../../locale';
 import { Quote } from 'lucide-react';
-import { Button, ConversationKit, DecisionCard, InlineRenderer, Input, Textarea } from '@chrona/web-ui';
+import { useModuleHost, Button, ConversationKit, DecisionCard, InlineRenderer, Input, Textarea } from '@chrona/web-ui';
 import type { Attachment, ChatMessage, Conversation, Run } from '../../view-types';
 
 import { latestUsage } from '../../controller/provider-telemetry';
 import { CopyReplyButton, MessageFooter } from './message-footer';
 import { ReplyMarkdown, RunContent, toolCount, toolLabel, type FileLinkClick } from './tool-trace';
-import { type indexInputs, liveTextTail, runTranscriptBlocks, runUserMessages } from './run-transcript';
+import { indexInputs, liveTextTail, runTranscriptBlocks, runUserMessages } from './run-transcript';
 import type { TaskActions } from './subagent-card';
 
 const { MessageScroller, MessageItem, UserBubble } = ConversationKit;
@@ -61,7 +61,31 @@ function needsWindow(history: ChatMessage[]) {
 
 export const followThreshold = 24;
 
-export function Thread({ followKey, jump, focusComposer, inputIndex, pending, receipts, paused, sending, quote, positionKey, conversation, messages, contentUrl, showImage, answer, answering, openHistory, receipt, onFileLink, markRead, taskActions }: {
+function MessageDetail({ id, seq }: { id: string; seq: number }) {
+  const t = useTranslation(), host = useModuleHost();
+  const [page, setPage] = useState<{ text: string; next: number | null; offsets: number[] }>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  async function load(offsets: number[]) {
+    setBusy(true);
+    setError('');
+    try {
+      const result = await host.call<{ text: string; next: number | null }>('read', { id, cached: true, detailSeq: seq, offset: offsets.at(-1) });
+      setPage({ ...result, offsets });
+    } catch (cause) { setError(String(cause)); } finally { setBusy(false); }
+  }
+  return <div>
+    {error && <p role="alert">{error}</p>}
+    {page && <pre className="chat-user-text">{page.text}</pre>}
+    <Button size="sm" variant="outline" disabled={busy} onClick={() => page ? setPage(undefined) : void load([0])}>
+      {page ? t('收起正文') : t('分段查看完整内容')}
+    </Button>
+    {page && page.offsets.length > 1 && <Button size="sm" variant="ghost" disabled={busy} onClick={() => void load(page.offsets.slice(0, -1))}>{t('上一段')}</Button>}
+    {page && page.next !== null && <Button size="sm" variant="ghost" disabled={busy} onClick={() => void load([...page.offsets, page.next!])}>{t('下一段')}</Button>}
+  </div>;
+}
+
+export function Thread({ followKey, jump, focusComposer, inputIndex: tailInputs, pending, receipts, paused, sending, quote, positionKey, conversation, messages: tail, contentUrl, showImage, answer, answering, openHistory, receipt, onFileLink, markRead, taskActions }: {
   focusComposer(): void;
   followKey?: string; jump: React.Ref<((messageId: string) => void)>; inputIndex: ReturnType<typeof indexInputs>;
   pending: Record<string, boolean>; receipts: string;
@@ -79,7 +103,34 @@ export function Thread({ followKey, jump, focusComposer, inputIndex, pending, re
     return top !== null && Number.isFinite(Number(top)) ? Number(top) : undefined;
   });
   const id = conversation?.id;
-  const active = conversation?.active;
+  const host = useModuleHost();
+  const [reading, setReading] = useState<Conversation>();
+  const [loading, setLoading] = useState(false);
+  const [pageError, setPageError] = useState('');
+  const request = useRef(0);
+  const older = reading && reading.id === id ? reading : undefined;
+  const messages = older?.messages ?? tail;
+  const inputIndex = useMemo(() => older ? indexInputs(messages) : tailInputs, [older, messages, tailInputs]);
+  const active = older ? null : conversation?.active;
+  const first = (older ?? conversation)?.window?.first ?? 1;
+  const lastSeq = older?.messages.at(-1)?.seq ?? 0;
+  function latestPage() {
+    request.current++;
+    setPageError(''); setLoading(false); setReading(undefined);
+  }
+  useLayoutEffect(() => { latestPage(); }, [id, followKey]);
+  async function move(direction: 'before' | 'after') {
+    const ticket = ++request.current;
+    setLoading(true); setPageError('');
+    try {
+      const page = await host.call<Conversation>('read', { id, cached: true,
+        ...(direction === 'before' ? { beforeSeq: first } : { afterSeq: lastSeq }) });
+      if (ticket !== request.current) return;
+      if (page.messages.length) setReading(page);
+      else latestPage();
+    } catch (cause) { if (ticket === request.current) setPageError(String(cause)); }
+    finally { if (ticket === request.current) setLoading(false); }
+  }
   const history = useMemo(() => messages.filter(message => message.role !== 'user' || !message.runId), [messages]);
   // Keep the latest turn keyed alongside the live reply so completion preserves open tools.
   const virtualized = useMemo(() => needsWindow(history), [history]);
@@ -184,6 +235,7 @@ export function Thread({ followKey, jump, focusComposer, inputIndex, pending, re
   }
   const renderUser = (message: ChatMessage, at = message.at) => <UserBubble key={message.id} author={t('你')} time={at} actions={quoteButton(message, message.text)}>
     {message.text && <p className="chat-user-text">{message.text}</p>}
+    {message.abbreviated && id && message.seq && <MessageDetail id={id} seq={message.seq} />}
     {message.attachments?.map(file => <Button key={file.id} variant="outline" size="sm" className="chat-thumbnail" onClick={() => events.current.showImage(file)}><img src={contentUrl(file)} alt="" />{file.name}</Button>)}
     {receipt(message.id)}
   </UserBubble>;
@@ -211,6 +263,7 @@ export function Thread({ followKey, jump, focusComposer, inputIndex, pending, re
       {message.run?.interactions?.filter(item => item.status === 'pending' ? running : item.source === 'tool-confirmation').map(item => <div key={item.id} id={running && item.status === 'pending' ? 'chat-question-' + item.id : undefined} tabIndex={-1}>
         <Question item={item} disabled={!running || answering(item.id)} answer={answer.bind(null, item.id)} />
       </div>)}
+      {message.abbreviated && id && message.seq && <MessageDetail id={id} seq={message.seq} />}
       <div className="chat-reply-actions"><CopyReplyButton text={copyable} outputs={outputs} />{quoteButton(message, copyable)}</div>
       {!running && <>
       {message.attachments?.map(file => <Button key={file.id} variant="outline" size="sm" className="chat-thumbnail" onClick={() => events.current.showImage(file)}><img src={contentUrl(file)} alt="" />{file.name}</Button>)}
@@ -232,21 +285,25 @@ export function Thread({ followKey, jump, focusComposer, inputIndex, pending, re
   const lastOutput = last?.kind === 'tool' ? last.output : last && last.kind !== 'user' ? last.text : undefined;
   const contentKey = !conversation && !messages.length ? undefined : [messages.at(-1)?.id, active?.runId, active?.outputSequence, active?.liveReply?.length,
     active?.transcript?.length, lastOutput?.length, last?.kind === 'tool' && last.argumentChars, active?.interactions?.at(-1)?.id, conversation?.mindUpdates?.length].join(':');
-  return <><MessageScroller followKey={followKey} label={t('消息记录')} follow followThreshold={followThreshold} onJumpToLatest={focusComposer} contentKey={contentKey} initialScrollTop={initialTop}
+  return <><MessageScroller key={older ? 'history:' + first : 'tail'} followKey={followKey} label={t('消息记录')} follow followThreshold={followThreshold} onJumpToLatest={focusComposer} contentKey={contentKey} initialScrollTop={older ? undefined : initialTop}
     onLeave={top => {
-      if (!id) return;
+      if (!id || older) return;
       try {
         if (top === undefined) sessionStorage.removeItem(positionKey);
         else sessionStorage.setItem(positionKey, String(top));
       } catch (error) { console.warn('Chat scroll persistence failed', error); }
     }}><div ref={thread} className="chat-column chat-thread">
+    {first > 1 && <Button size="sm" variant="outline" disabled={loading} onClick={() => void move('before')}>{t('更早的消息')}</Button>}
     {active ? [...visible, renderTurn({ id: active.runId ?? 'pending', role: 'assistant', text: '', run: active })] : visible}
-    {sending && !active && <MessageItem author={t('助手')}>
+    {older && lastSeq < (conversation?.window?.total ?? 0) && <Button size="sm" variant="outline" disabled={loading} onClick={() => void move('after')}>{t('更新的消息')}</Button>}
+    {!older && sending && !active && <MessageItem author={t('助手')}>
       {paused ? <div className="chat-reply-status" role="status">{t('正在发送…')}</div> : <ReplyStatus sending />}
     </MessageItem>}
     {live && <div ref={marker} className="chat-progress-end" />}
-    {conversation?.mindUpdates?.map((item, index) => <div className="chat-mind-update" key={index} role="status"><strong>{item.goal}</strong><p>{item.nextStep || item.waitReason || item.status}</p></div>)}
+    {!older && conversation?.mindUpdates?.map((item, index) => <div className="chat-mind-update" key={index} role="status"><strong>{item.goal}</strong><p>{item.nextStep || item.waitReason || item.status}</p></div>)}
   </div></MessageScroller>
+    {pageError && <p role="alert">{pageError}</p>}
+    {older && <Button variant="outline" size="sm" onClick={latestPage}>{t('跳到最新消息')}</Button>}
     {away && progress && <Button variant="ghost" size="sm" className="chat-progress-jump" onClick={() => {
       const view = marker.current?.closest('.renderer-scroll-area');
       if (view) view.scrollTop = view.scrollHeight;

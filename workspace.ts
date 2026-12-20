@@ -21,7 +21,7 @@ export async function workspaceTool(store: ConversationStore, tool: 'workspace' 
     if (prior) return { id: prior.id };
     request = { key, intent };
   }
-  const source = input.id && !input.id.startsWith('draft:') ? store.get(input.id) as Conversation : undefined;
+  const source = input.id && !input.id.startsWith('draft:') ? store.metadata(input.id) as Conversation : undefined;
   if (source && (!source.workspace || source.origin || source.delegation)) throw Error('仅支持绑定目录的普通对话');
   const providerId = source?.settings.providerId ?? input.providerId;
   const path = source?.workspace?.path ?? input.path;
@@ -35,7 +35,7 @@ export async function workspaceTool(store: ConversationStore, tool: 'workspace' 
   const binding = digest(stable([input.id, current, provider.id, provider.moduleId, provider.hash, provider.revision]));
   function checkSource() {
     if (!source) return;
-    const latest = store.get(source.id);
+    const latest = store.metadata(source.id);
     if (latest.settings.providerId !== providerId || stable(latest.workspace) !== stable(workspace)) throw Error('工作区已变化，请重新核对');
   }
   checkSource();

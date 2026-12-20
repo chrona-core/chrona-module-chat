@@ -56,11 +56,31 @@ export type TranscriptItem = { id?: string } & (
   | { kind: 'tool'; at?: string; tool?: string; args?: string; partial?: boolean; argumentChars?: number; toolPhase?: 'generating' | 'ready' | 'executing' | 'interrupted'; output?: string; callId?: string; messageId?: string; subagent?: SubagentProjection }
   | { kind: 'result'; text?: string; tool?: string; error?: boolean; callId?: string; batchDetails?: unknown; subagent?: SubagentProjection }
 );
-export type ChatMessage = { id: string; role: string; text: string; at?: string; attachments?: Attachment[]; run?: Run; runId?: string; channelNotice?: boolean };
+// The response describes the entire selected interval, including positions omitted
+// from the wire because their display version matches the caller's cache.
+export function materializeWindow(previous: Conversation | undefined, incoming: Conversation) {
+  const page = incoming.window;
+  if (!page) return incoming;
+  const changed = new Map(incoming.messages.map(message => [message.seq, message]));
+  const messages: ChatMessage[] = [];
+  for (const [index, version] of page.versions.entries()) {
+    const seq = page.first + index;
+    const prior = previous?.window;
+    const offset = prior && seq - prior.first;
+    const row = changed.get(seq) ?? (prior && offset !== undefined && previous?.id === incoming.id && prior.versions[offset] === version
+      ? previous.messages[offset] : undefined);
+    if (row?.seq !== seq) return undefined;
+    messages.push(row);
+  }
+  return { ...incoming, messages };
+}
+export type MessageWindow = { first: number; total: number; versions: string[] };
+export type ChatMessage = { seq?: number; abbreviated?: boolean; id: string; role: string; text: string; at?: string; attachments?: Attachment[]; run?: Run; runId?: string; channelNotice?: boolean };
 export function confirmedCancellation(run: Run) {
   return run.stopConfirmed && (run.observedStatus === 'cancelled' || run.observedStatus === 'stopped');
 }
 export type Run = {
+  status?: string;
   providerId?: string; hash?: string; revision?: string;
   settings?: { model?: string; thinking?: string };
   contextId?: string; key?: string; runId?: string; ended?: boolean; stopRequested?: boolean; stopConfirmed?: boolean;
@@ -74,6 +94,7 @@ export type Run = {
   } }[];
 };
 export type Operation = {
+  stage?: string; notAccepted?: boolean;
   key: string; kind: string; input?: Record<string, unknown>;
   status: string; recoveryNotice?: string; error?: string; snapshot?: { attachments?: Attachment[] };
 };
@@ -98,6 +119,11 @@ export type Conversation = {
   workspace?: ConversationWorkspace | null;
   autoTools?: boolean; updatedAt?: string; attachments: Attachment[]; active: Run | null; operations: Operation[];
   settings: { providerId: string; model: string; thinking: string; tools: ToolTarget[]; confirmTools?: Record<string, string[] | false>; confirmationTimeoutSeconds?: number };
+  usageSummary?: { cost?: number; complete: boolean; context?: { used: number; window: number } };
+  generation?: number;
+  reset?: boolean;
+  changedSeqs?: number[];
+  window?: MessageWindow;
   messages: ChatMessage[];
   latestCompletedReply?: { id: string; at: string | null } | null;
   unread?: boolean;

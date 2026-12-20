@@ -24,6 +24,8 @@
     "engine/channels.ts",
     "engine/conversation-list.ts",
     "engine/delegations.ts",
+    "engine/history.ts",
+    "engine/message-window.ts",
     "engine/reconciler.ts",
     "engine/store.ts",
     "engine/turn-queue.ts",
@@ -45,6 +47,8 @@
     "playwright.config.json",
     "projects.ts",
     "provider-catalog.ts",
+    "message-window.bun.test.ts",
+    "storage.bun.test.ts",
     "provider-telemetry.bun.test.ts",
     "reconcile.bun.test.ts",
     "registration-checks.ts",
@@ -89,7 +93,7 @@
   "artifacts": [
     {
       "path": "dist/ui.js",
-      "sha256": "4084fc5c543d18c36d252780ebd803762673c09c390e438fd88e3173c1b0cdce"
+      "sha256": "90ea95c6348d44b650f120461c49b134ab658fb892a808beb2de87ec2fda1912"
     },
     {
       "path": "dist/ui.css",

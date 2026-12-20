@@ -523,7 +523,7 @@ test('saved owner execution facts track pending, foreground and confirmed termin
   const agent = agentFixture();
   const { store } = fixture(agent.call);
   scope(store);
-  const c = store.create('pi');
+  let c = store.create('pi');
   const executionRef = { kind: 'execution', id: c.id };
   c.draft = 'unsent-execution-draft-secret';
   c.operations.push({ key: 'execution-send', kind: 'send', status: 'prepared', createdAt: new Date().toISOString(), sourceAdmission: store.observations.admission(c.id), args: { prompt: 'execution-command-args-secret' }, errors: [] });
@@ -539,6 +539,7 @@ test('saved owner execution facts track pending, foreground and confirmed termin
   for (const [index, step] of steps.entries()) {
     const occurredAt = new Date(started + index * 10000).toISOString();
     setSystemTime(new Date(occurredAt));
+    c = store.get(c.id);
     step.change();
     store.save(c);
     const persisted = store.get(c.id);

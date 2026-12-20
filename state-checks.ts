@@ -21,7 +21,8 @@ export async function runStateChecks() {
       }
       if (mode === 'refuse') throw Object.assign(Error('explicit rejection'), { code: 'invalid' });
       if (mode === 'unknown' && t === 'agent.stop') throw Object.assign(Error('abort outcome unknown'), { code: 'unknown' });
-      if (!receipts.has(o.key)) receipts.set(o.key, t === 'agent.run' ? run : t === 'agent.stop' ? { ...run, stopConfirmed: stop } : { accepted: true });
+      if (t === 'agent.run' && !receipts.has(o.key) && terminal) run.runId = 'r' + (receipts.size + 1);
+      if (!receipts.has(o.key)) receipts.set(o.key, t === 'agent.run' ? { ...run } : t === 'agent.stop' ? { ...run, stopConfirmed: stop } : { accepted: true });
       if (t === 'agent.stop' && stop) receipts.set(o.key, { ...run, stopConfirmed: true });
       if (mode === 'lost') { mode = 'ok'; throw Object.assign(Error('reply lost'), { code: 'unknown' }); }
       return receipts.get(o.key);

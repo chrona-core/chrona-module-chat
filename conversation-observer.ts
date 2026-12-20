@@ -59,7 +59,7 @@ export function observeConversations(store: Store) {
       return;
      }
      const previous = live.get(row.id);
-     const next = await (row.delegation ? store.reconcileDelegation(row.id) : store.reconcile(row.id, false, 8_000)) as Conversation;
+     const next = await (row.delegation ? store.reconcileDelegation(row.id) : store.syncRun(row.id, false, 8_000)) as Conversation;
      const visible = next.active;
      if (visible) delay = Math.min(delay, Math.max(250, Math.min(store.runReadRetryAt(visible.runId), deadline) - Date.now()));
      const ended = !visible || !run.ended && !!visible.ended;

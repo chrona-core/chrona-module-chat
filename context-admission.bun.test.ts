@@ -113,8 +113,7 @@ test('Chat titles use the first submitted text and preserve explicit renames', a
   const expected = `排查 ${'𠮷'.repeat(56)}…`;
   expect(sent.title).toBe(expected);
 
-  // Simulate a conversation created by the previous version.
-  store.db.query('UPDATE conversations SET value = ? WHERE id = ?').run(JSON.stringify({ ...sent, title: '新会话' }), id);
+  // The derived title is persisted independently of message bodies.
   expect(store.get(id).title).toBe(expected);
   expect(store.list().find(item => item.id === id)?.title).toBe(expected);
   store.edit(id, { title: '手动命名' });

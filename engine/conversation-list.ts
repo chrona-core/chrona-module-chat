@@ -3,9 +3,9 @@ import { needsAttention, type Conversation, type ConversationSummary } from '../
 
 type Message = Conversation['messages'][number];
 type StoredConversation = Conversation & { readReplyId?: string | null };
-type SearchRow = { summary: ConversationSummary; conversation: StoredConversation; completedAt: string | null };
+type SearchRow = { contains?: (query: string) => boolean; summary: ConversationSummary; conversation: StoredConversation; completedAt: string | null };
 
-function assistantText(message: Message): string[] {
+export function assistantText(message: Message): string[] {
   const blocks: string[] = [];
   let previous: (NonNullable<NonNullable<Message['run']>['transcript']>)[number] | undefined;
   for (const part of message.run?.transcript ?? []) {
@@ -112,10 +112,10 @@ function inRange(value: number | null, from?: number, to?: number) {
   return value !== null && (from === undefined || value >= from) && (to === undefined || value <= to);
 }
 
-function matchesQuery({ conversation, summary }: SearchRow, query: string) {
+function matchesQuery({ conversation, summary, contains }: SearchRow, query: string) {
   const matches = (value?: string) => value?.toLowerCase().includes(query);
-  return matches(summary.title) || conversation.messages.some(message =>
-    message.role === 'user' ? matches(message.text) : message.role === 'assistant' && assistantText(message).some(matches));
+  return matches(summary.title) || (contains ? contains(query) : conversation.messages.some(message =>
+    message.role === 'user' ? matches(message.text) : message.role === 'assistant' && assistantText(message).some(matches)));
 }
 
 export function searchConversations(args: Record<string, unknown>, rows: Iterable<SearchRow>) {

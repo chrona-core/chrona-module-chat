@@ -7,7 +7,6 @@ import meta from './meta.json';
 import { Store } from './engine/channels';
 import { digest, stable, type ChannelImage } from './engine/store';
 import { attachRunUserInputs, committedTranscript } from './engine/reconciler';
-import { replyReadState } from './engine/conversation-list';
 import { receiptWithMembers, submittedReceipts } from './delivery';
 import { createMindUpdatesReader } from './mind-updates';
 import { discoverTools, defaultTools } from './tool-selection';
@@ -17,7 +16,8 @@ import { attachDelegations, DELEGATION_REQUEST_PREFIX, projectDelegation, type D
 import type { ChatMessage, Conversation, Delivery, ModuleDirectory, Project, Run, TranscriptItem } from './view-types';
 import { catalog, providerModels, channelConversationToolPolicy, chatSettings, getProvider, newConversationProvider, providers } from './provider-catalog';
 import { observeConversations } from './conversation-observer';
-type ToolArgs = { model?: string; thinking?: string; deferModels?: boolean; modelsFor?: string; providerHash?: string; id: string; requestKey: string; requestId: string; emptyTools?: boolean; observe?: boolean; cached?: boolean; patch: string;
+import { boundedJson, windowView, type WindowRequest } from './engine/message-window';
+type ToolArgs = WindowRequest & { archive?: boolean; model?: string; thinking?: string; deferModels?: boolean; modelsFor?: string; providerHash?: string; id: string; requestKey: string; requestId: string; emptyTools?: boolean; observe?: boolean; cached?: boolean; patch: string;
  key: string; kind: string; input: string; confirmed: boolean; revision: number; attachmentId: string; ref: string; pursuitId?: string; type: string; receiptId?: string; questionId?: string; runId: string; cursor?: string;
  projectId?: string; conversationId?: string; messageId?: string; replyId: string; channelModuleId?: string; admission?: string; providerId?: string; workspace?: { path: string }; path?: string; includeHidden?: boolean;
  relative?: string; base?: string; binding?: string; action?: string; values?: Record<string, unknown>; name?: string; archiveConversations?: boolean; pinned?: boolean; archived?: boolean; allowDelegation?: boolean; defaults?: Project['defaults'];
@@ -38,7 +38,7 @@ async function deliveries(c:Conversation){
   d.members=[];for(const member of r.members){const m=installed.items.find(m=>m.id===member.moduleId);const activated=m?.activeHash===member.hash&&m.health?.activation?.hash===member.hash&&m.health.activation.status==='verified';d.members.push({...member,implementationCheck:member.status,activation:activated?'已安装激活':'未知或尚未激活',health:m?.health??null,pageIdentity:'未知：公开 web.pages 只返回调用应用自己的页面，未提供其他应用的版本绑定页面查询',browserAcceptance:'未知，需要独立浏览器证据'});
   }
  }catch(e){d.error=(e as Error).message;d.state='回执核对未知';}}
- const current=store.get(c.id) as Conversation;
+ const current=store.metadata(c.id) as Conversation;
  const updates=new Map(receipts.map(receipt=>[receipt.receiptId,receipt]));
  current.deliveries=[...current.deliveries.filter(receipt=>!updates.has(receipt.receiptId)),...receipts];
  return store.save(current);
@@ -53,13 +53,16 @@ function publishLater(id: string, invalidate = false) {
 store.onCompletedReply = id => publishLater(id, true);
 store.onDelegationChanged = id => publishLater(id, true);
 onDisconnect(close);
-function conversationView(conversation: Conversation) {
- const children = store.delegatedChildren(conversation.id);
+function conversationView(id: string, args: WindowRequest = {}, key?: string, observed?: Conversation) {
+ const { conversation, page } = store.history.page(id, args, key);
+ if (observed?.active?.runId && observed.active.runId === conversation.active?.runId) conversation.active = observed.active;
+ const runIds = [conversation.active?.runId, ...conversation.messages.map(m => m.run?.runId)].filter((id): id is string => !!id);
+ const children = store.childPreviews(conversation.id, runIds);
  const messagesById = new Map(conversation.messages.map(message => [message.id, message]));
  const refused = new Set(conversation.operations.filter(operation => operation.kind === 'message' &&
   (operation.status === 'failed' || operation.status === 'rejected')).map(operation => operation.key));
  const supplements = new Map<string, ChatMessage[]>();
- for (const message of conversation.messages) {
+ for (const message of [...conversation.messages].sort((a,b) => a.seq! - b.seq!)) {
   if (!message.runId || message.role !== 'user' || refused.has(message.id)) continue;
   const inputs = supplements.get(message.runId) ?? [];
   inputs.push(message);
@@ -67,12 +70,12 @@ function conversationView(conversation: Conversation) {
  }
  const decorate = (run: Run) => {
   const related = children.filter(child => child.delegation.parentRunId === run.runId);
-  if (!run.transcript && !related.length) return run;
+  if (!related.length && (!run.runId || !supplements.has(run.runId)) &&
+      !run.transcript?.some(item => (item.kind === 'tool' || item.kind === 'result') && item.subagent?.execution === 'chrona')) return run;
   const view = attachRunUserInputs(run, run.key ? messagesById.get(run.key) : undefined, run.runId ? supplements.get(run.runId) ?? [] : []);
   return { ...view, transcript: attachDelegations(view.transcript ?? [], related, id => live.get(id)?.reply) };
  };
- return { ...conversation, active: conversation.active && decorate(conversation.active),
-  messages: conversation.messages.map(message => message.run ? { ...message, run: decorate(message.run) } : message) };
+ return windowView(conversation, args, decorate, page);
 }
 on('tool',async event=>{
  const a=event.args as ToolArgs;let result:unknown;
@@ -89,7 +92,7 @@ on('tool',async event=>{
     result = {};
     if (!row) break;
     const { id } = JSON.parse(row.value) as Conversation;
-    const { active } = await store.reconcile(id, false) as Conversation;
+    const { active } = await store.syncRun(id, false) as Conversation;
     if (!active || active.runId !== a.runId || active.ended || active.stopRequested) break;
     if (active.error) throw new ModelError('unavailable', '暂时无法核对请求，请重试');
     const question = active.interactions?.find(item => item.status === 'pending' &&
@@ -124,7 +127,7 @@ on('tool',async event=>{
     if (event.call?.executionRunId) throw new ModelError('forbidden', '项目设置需要用户操作');
     if (a.action === 'list') result = { items: store.projects() };
     else if (a.action === 'create') {
-     const binding = a.conversationId ? store.get(a.conversationId).workspace : await bindDirectory(chrona.call, await getProvider(a.providerId), a.path!);
+     const binding = a.conversationId ? store.metadata(a.conversationId).workspace : await bindDirectory(chrona.call, await getProvider(a.providerId), a.path!);
      if (!binding || (a.name !== undefined && a.name.length > 120)) throw new ModelError('invalid', '项目目录或名称无效');
      const { locality, hostId, hostName, path } = binding;
      result = store.createProject({ locality, hostId, hostName, path }, a.name);
@@ -181,7 +184,7 @@ on('tool',async event=>{
    }
    case 'channel-origin': {
     if (event.caller?.kind !== 'module' || event.caller.moduleId !== chrona.dependencies.mind) throw new ModelError('forbidden', 'Only the configured Mind may check an observed conversation route');
-    const conversation = store.get(a.id);
+    const conversation = store.metadata(a.id);
     const admission = store.observations.admission(a.id);
     result = admission && conversation.origin ? { ...conversation.origin, admission } : null;
     break;
@@ -277,7 +280,11 @@ on('tool',async event=>{
     break;
    }
    case 'read':{
-    const conversation=a.cached===true ? {...store.get(a.id)} as Conversation : await store.reconcile(a.id,a.observe!==true) as Conversation,admission=store.observations.admission(a.id);
+    if (a.detailSeq !== undefined) { result=store.history.detail(a.id,a.detailSeq,a.offset); break; }
+    const cached = a.cached === true || a.beforeSeq !== undefined || a.afterSeq !== undefined || a.known !== undefined;
+    const conversation = cached ? store.metadata(a.id) : await store.syncRun(a.id,a.observe!==true);
+    if (cached && conversation.active) conversation.active = store.history.activePreview(a.id);
+    const admission = store.observations.admission(a.id);
     const latest=live.get(a.id), output=store.liveOutput(a.id, conversation.active?.runId);
     if (conversation.active && output) conversation.active = { ...conversation.active, liveReply: output.text, outputSequence: output.sequence };
     if (a.cached === true && conversation.active && latest?.transcript && latest.runId === conversation.active.runId && !conversation.active.ended &&
@@ -288,14 +295,14 @@ on('tool',async event=>{
     const updates=admission?await readMindUpdates(chrona.dependencies.mind,a.id,
      {epoch:source.epoch,scopeRevision:source.revision}):[];
     const current=store.observations.scopeTool();
-    result={...conversationView(conversation),...replyReadState(conversation),mindUpdates:admission&&current.epoch===source.epoch&&current.revision===source.revision?updates:[]};break;
+    result={...conversationView(a.id,a,undefined,conversation),mindUpdates:admission&&current.epoch===source.epoch&&current.revision===source.revision?updates:[]};break;
    }
    case 'run-file-preview': {
     if (event.caller?.kind !== 'module' || event.caller.moduleId !== chrona.dependencies.web || event.call?.executionRunId) {
      throw new ModelError('forbidden', 'Web owns browser Run previews');
     }
-    const conversation = store.get(a.id) as Conversation;
-    const run = conversation.active?.runId === a.runId ? conversation.active : conversation.messages.find(message => message.run?.runId === a.runId)?.run;
+    const conversation = store.metadata(a.id) as Conversation;
+    const run = conversation.active?.runId === a.runId ? conversation.active : store.history.run(a.id, a.runId);
     if (!run || run.providerId !== a.providerId) throw new ModelError('not_found', 'Run does not belong to this conversation and Provider');
     return { result: await chrona.call('agent.inspect', { runId: a.runId, query: 'preview', version: 2, args: event.args.preview as Record<string, never> }) };
    }
@@ -303,7 +310,7 @@ on('tool',async event=>{
    case 'run-commands': {
     if (event.call?.executionRunId) throw new ModelError('forbidden', '目录和模板仅供用户查看');
     const current = () => {
-      const run = store.get(a.id).active;
+      const run = store.metadata(a.id).active;
       return run?.runId === a.runId && !run.ended && !run.stopRequested;
     };
     if (!current()) throw new ModelError('conflict', '原任务已结束或已切换');
@@ -327,19 +334,22 @@ on('tool',async event=>{
     break;
    }
    case 'transcript-page': {
-    const c = store.get(a.id) as Conversation;
-    if (c.active?.runId !== a.runId && !c.messages.some(message => message.run?.runId === a.runId)) {
+    const c = store.metadata(a.id) as Conversation;
+    if (c.active?.runId !== a.runId && !store.history.run(a.id, a.runId)) {
      throw new ModelError('not_found', '执行记录不属于此对话');
+    }
+    if (a.archive || a.cursor?.startsWith('archive:')) {
+     result = store.history.transcript(a.id, a.runId, a.cursor); break;
     }
     try {
      const reply = await chrona.call('agent.read', {runId: a.runId, transcriptPage: {limit: 50, ...(a.cursor ? {cursor: a.cursor} : {})}});
      if (!('transcriptPage' in reply)) throw new ModelError('failed', '执行记录分页响应缺失');
      const page = reply.transcriptPage as { items: TranscriptItem[] };
-     result = { status: 'available', ...page, items: attachDelegations(page.items, store.delegatedChildren(a.id, a.runId), id => live.get(id)?.reply, false) };
+     result = { status: 'available', ...page, items: attachDelegations(page.items, store.childPreviews(a.id, [a.runId]), id => live.get(id)?.reply, false) };
     } catch (error) {
      if (!(error instanceof ModelError)) throw error;
      if (error.reason === 'cursor_expired') result = { status: 'expired' };
-     else if (error.reason === 'unsupported') result = { status: 'unsupported' };
+     else if (error.reason === 'unsupported') result = a.cursor ? { status: 'unsupported' } : store.history.transcript(a.id, a.runId);
      else throw error;
     }
     break;
@@ -391,7 +401,7 @@ on('tool',async event=>{
    }
    case 'execute': {
     if (event.call?.executionRunId) throw new ModelError('forbidden', '会话执行控制需要用户操作');
-    result=conversationView(await store.operate(a.id,a.key,a.kind,typeof a.input === 'string' ? JSON.parse(a.input) : a.input));
+    result=conversationView(a.id,{},a.key,await store.dispatch(a.id,a.key,a.kind,typeof a.input === 'string' ? JSON.parse(a.input) : a.input));
     break;
    }
    case 'observations':result=store.observations.observations(a);break;
@@ -404,7 +414,7 @@ on('tool',async event=>{
    case 'snapshot':result=store.observations.snapshot(a);break;
    case 'observation-inventory':result=store.observations.inventory(a);break;
    case 'observation-scope':result=store.observations.scopeTool(a);break;
-   case 'delivery':{const c=store.get(a.id) as Conversation;if(a.receiptId&&!c.deliveries.some(d=>d.receiptId===a.receiptId))c.deliveries.push({receiptId:a.receiptId,state:'待核对用户指定回执'});result=await deliveries(c);break;}
+   case 'delivery':{const c=store.work(a.id) as Conversation;if(a.receiptId&&!c.deliveries.some(d=>d.receiptId===a.receiptId))c.deliveries.push({receiptId:a.receiptId,state:'待核对用户指定回执'});result=await deliveries(c);break;}
    default:throw Error('未知工具');
   }
   if (result && changeTools.has(event.id)) {
@@ -417,7 +427,10 @@ on('tool',async event=>{
     publishLater(id, invalidate);
    }
   }
-  return { result: structuredChannelTools.has(event.id) ? result : { json: JSON.stringify(result) } };
+  if (!(result as Conversation)?.window && Array.isArray((result as Conversation)?.messages) && Array.isArray((result as Conversation).operations)) {
+    result = conversationView((result as Conversation).id);
+  }
+  return { result: structuredChannelTools.has(event.id) ? result : { json: boundedJson(result) } };
  }catch(e){const error=e as Error & {code?:string};console.error(JSON.stringify({component:'chat',event:event.id,error:error.message}));throw new ModelError(error.code??'failed',error.message);}
 });
 on('activated',async()=>{

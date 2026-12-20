@@ -140,7 +140,7 @@ export class RunReconciler extends ConversationStore {
   }
   private delegationParent(runId: string) {
     const row = this.activeConversationForRun(runId);
-    const c = row && JSON.parse(row.value);
+    const c = row && this.work(JSON.parse(row.value).id);
     if (!c || c.active.ended || c.active.stopRequested) throw delegationError('forbidden', '委派需要当前活动的 Chat 父任务');
     if ((c.delegation?.depth ?? 0) + 1 > MAX_DELEGATION_DEPTH) throw delegationError('forbidden', '已达到最大子代理递归深度');
     return c;
@@ -319,10 +319,20 @@ export class RunReconciler extends ConversationStore {
     }
     return this.reconcileDelegation(id);
   }
+  // Consumers requesting the entire domain object (e.g. channel integrations)
+  // are distinct from Web and the background observer, which never need the archive.
   async operate(id: string, key: string, kind: string, input: any, channelImages?: ChannelImage[]) {
+    return this.snapshot(await this.dispatch(id, key, kind, input, channelImages));
+  }
+  private snapshot(current: any) {
+    const stored = this.get(current.id);
+    if (stored.active && stored.active.runId === current.active?.runId) stored.active = current.active;
+    return stored;
+  }
+  async dispatch(id: string, key: string, kind: string, input: any, channelImages?: ChannelImage[]) {
     try { return await this.perform(id, key, kind, input, undefined, undefined, channelImages); }
     catch (e: any) {
-      const c = this.get(id);
+      const c = this.work(id, key);
       // No saved operation means perform never reached its external write. Record that proof.
       // Existing operations and storage/transport failures after dispatch are never recast as refusal.
       if (!key || c.operations.some((op: any) => op.key === key)) throw e;
@@ -332,7 +342,7 @@ export class RunReconciler extends ConversationStore {
     }
   }
   async advanceQueue(id: string) {
-    const c = this.get(id);
+    const c = this.work(id);
     // A crash may leave a reserved turn without its receipt. Recover only the original key.
     const reserved = c.active?.key;
     if (reserved?.startsWith('queued:') && !c.active.runId && c.operations.some((op: any) => op.key === reserved && op.status === 'prepared')) {
@@ -347,7 +357,7 @@ export class RunReconciler extends ConversationStore {
       await this.perform(id, key, 'send', { queueSource: head.runId, snapshot: { draft: head.text, revision: -1, attachmentIds: [], settings: c.settings } },
         undefined, undefined, undefined, undefined, q.version);
     } catch (error) {
-      const latest = this.get(id);
+      const latest = this.metadata(id);
       if (latest.queue?.version !== q.version || latest.active) return;
       latest.queue.paused = true;
       latest.queue.error = error instanceof Error ? error.message : String(error);
@@ -357,14 +367,14 @@ export class RunReconciler extends ConversationStore {
   }
   private async perform(id: string, key: string, kind: string, input: any,
     providers?: Awaited<ReturnType<Call>>, catalog?: any[], channelImages?: ChannelImage[], environment?: ProviderEnvironment, queueVersion?: number): Promise<ReturnType<ConversationStore['get']>> {
-    let c = this.get(id);
+    let c = this.work(id, key);
     if (!key || key.length > 128) throw Error('需要稳定调用 key');
     const prior = c.operations.find((o: any) => o.key === key);
     if (prior) {
       if (queueVersion !== undefined || prior.kind === 'queue' && kind === 'queue' && stable(prior.input) === stable(input)) return c;
       if (stable(prior.input) !== stable(input) || prior.kind !== kind) throw Error('同一调用 key 的请求不能改变');
       if (pending(prior) && !(prior.kind === 'send' && key.startsWith('channel:'))) await this.invoke(id, key);
-      return this.reconcile(id, false);
+      return this.syncRun(id, false);
     }
     if (key.startsWith('queued:') && queueVersion === undefined) throw Error('无效的队列请求');
     if (kind === 'queue') {
@@ -493,7 +503,7 @@ export class RunReconciler extends ConversationStore {
       try { await this.reconcileDelegation(child.id); }
       catch (error) { console.error(JSON.stringify({ component: 'chat', event: 'child_stop_failed', id: child.id, error: String(error) })); }
     })]);
-    return this.reconcile(id, false);
+    return this.syncRun(id, false);
   }
   async invoke(id: string, key: string) {
     const identity = stable([id, key]);
@@ -504,7 +514,7 @@ export class RunReconciler extends ConversationStore {
     try { await task; } finally { this.invoking.delete(identity); }
   }
   private async invokeOnce(id: string, key: string) {
-    let c = this.get(id), op = c.operations.find((o: any) => o.key === key);
+    let c = this.work(id, key), op = c.operations.find((o: any) => o.key === key);
     if (!op || !pending(op)) return;
     if (key === c.delegation?.requestKey && (c.delegation.stopReason || Date.parse(c.delegation.deadlineAt) <= Date.now())) return;
     if (this.version && op.applicationHash && op.applicationHash !== this.version) {
@@ -522,12 +532,12 @@ export class RunReconciler extends ConversationStore {
     try {
       // The Agent keeps its own command receipt. Exact same key and arguments reconcile it.
       const output = await this.call(op.target, op.args, { key: op.key });
-      c = this.get(id); op = c.operations.find((o: any) => o.key === key);
+      c = this.work(id, key); op = c.operations.find((o: any) => o.key === key);
       if (op.kind === 'stop' && op.output?.stopConfirmed === true) return;
       op.output = output; op.status = op.kind === 'stop' && output.stopConfirmed !== true ? 'unconfirmed' : 'succeeded';
       this.apply(c, op);
     } catch (e: any) {
-      c = this.get(id); op = c.operations.find((o: any) => o.key === key);
+      c = this.work(id, key); op = c.operations.find((o: any) => o.key === key);
       if (op.kind === 'stop' && op.output?.stopConfirmed === true) return;
       const error = { code: e.code ?? 'transport', message: e.message ?? String(e), at: now() };
       op.errors ??= [];
@@ -601,12 +611,12 @@ export class RunReconciler extends ConversationStore {
       const code = (error as { code?: string } | null)?.code;
       console.error(JSON.stringify({ component: 'chat', event: 'recover_send_failed', id, runId: args.runId, code, error: String(error) }));
       if (args.runId && code === 'not_found') {
-        const { active } = this.get(id);
+        const { active } = this.metadata(id);
         if (active?.runId === args.runId && active.key === key) this.runReadRetry.set(args.runId, Date.now() + missingRunRetryMs);
       }
       return;
     }
-    const c = this.get(id), op = c.operations.find((item: any) => item.key === key);
+    const c = this.work(id, key), op = c.operations.find((item: any) => item.key === key);
     if (!op || c.active?.key !== key || (c.active.runId && c.active.runId !== proof.runId)) return;
     if (args.runId) this.runReadRetry.delete(args.runId);
     if (proof.state === 'unadmitted' || (proof.state === 'stopped' && proof.effectsPending === false)) {
@@ -633,13 +643,17 @@ export class RunReconciler extends ConversationStore {
     this.save(c);
   }
   async reconcile(id: string, recover = true, waitMs = 0) {
-    let c = this.get(id);
+    return this.snapshot(await this.syncRun(id, recover, waitMs));
+  }
+  async syncRun(id: string, recover = true, waitMs = 0) {
+    let c = this.metadata(id);
+    if (!c.active && !c.operations.some(pending)) return c;
     if (recover) for (const op of c.operations.filter(pending)) {
       if (op.kind === 'send' && op.key.startsWith('channel:')) {
         if (c.active?.key === op.key && !c.active.runId) await this.recoverChannelSend(c, op);
       } else if (!op.key.startsWith('channel:') && op.key !== c.delegation?.requestKey) await this.invoke(id, op.key);
     }
-    c = this.get(id);
+    c = this.work(id);
     if (!c.active?.runId) return c;
     let a = c.active;
     const runId = a.runId, key = a.key;
@@ -649,7 +663,7 @@ export class RunReconciler extends ConversationStore {
     let cursor = readCursor();
     let liveTranscript: TranscriptRecord[] | undefined;
     if (this.version && c.context?.applicationHash !== this.version) {
-      await this.recoverSend(id, key, {runId, contextId:a.contextId ?? c.context?.contextId}); return this.get(id);
+      await this.recoverSend(id, key, {runId, contextId:a.contextId ?? c.context?.contextId}); return this.work(id);
     }
     const read = Symbol();
     let before = stable(c);
@@ -681,7 +695,7 @@ export class RunReconciler extends ConversationStore {
         }
         // Drafts and controls can change while the gateway is reading. Merge only
         // into the current actor; another reader may also have advanced its cursor.
-        c = this.get(id);
+        c = this.work(id);
         if (c.active?.runId !== runId || c.active.key !== key || (incremental ? this.liveOutput(id, runId)?.cursor ?? '' : c.active.cursor ?? '') !== cursor) return c;
         a = c.active;
         if (r.run.runId !== runId) throw Error('执行身份不一致');
@@ -710,6 +724,9 @@ export class RunReconciler extends ConversationStore {
         if (r.transcript) {
           const incoming = (r.transcript as TranscriptRecord[]).filter(item => !incremental || item.kind === 'tool' || !item.partial || item.thinking === true);
           mergeTranscript(a, committedTranscript(incoming));
+          // Subsequent turns only compare provider identities. Do not copy every
+          // previous tool response into rawTail, the context and the next baseline.
+          a.rawTail = a.rawTail?.map(({ id }: TranscriptRecord) => ({ id }));
           if (!r.ended) {
             const pending = incoming.filter(item => item.kind === 'tool' && item.callId && item.toolPhase &&
               !incoming.some(result => result.kind === 'result' && result.callId === item.callId));
@@ -764,7 +781,7 @@ export class RunReconciler extends ConversationStore {
         this.outputByConversation.delete(id);
       } else if (a.ended && !a.stopRequested) a.status = a.drained ? '执行已结束，正在读取回复' : '正在读取剩余记录';
     } catch (e: any) {
-      c = this.get(id);
+      c = this.work(id);
       if (c.active?.runId !== runId || c.active.key !== key || (incremental ? this.liveOutput(id, runId)?.cursor ?? '' : c.active.cursor ?? '') !== cursor) return c;
       a = c.active;
       before = stable(c);

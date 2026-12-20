@@ -167,8 +167,8 @@ function ToolBatchOutput({ result, raw }: { result: Extract<TranscriptItem, { ki
 }
 
 export type FileLinkClick = (href: string, providerId?: string, runId?: string) => boolean;
-export function ToolImage({ path, providerId, baseDir, conversationId, runId, onFileLink }: {
-  path: string; providerId: string; baseDir?: string; conversationId?: string; runId?: string; onFileLink?: FileLinkClick;
+export function ToolImage({ path, alt, providerId, baseDir, conversationId, runId, onFileLink }: {
+  path: string; alt?: string; providerId: string; baseDir?: string; conversationId?: string; runId?: string; onFileLink?: FileLinkClick;
 }) {
   const t = useTranslation();
   const [image, setImage] = useState<{ path: string; name: string; url: string }>();
@@ -190,9 +190,9 @@ export function ToolImage({ path, providerId, baseDir, conversationId, runId, on
     })().catch(() => { if (!controller.signal.aborted) setError('unavailable'); });
     return () => controller.abort();
   }, [path, providerId, baseDir, conversationId, runId]);
-  if (error) return <p role="status" className="chat-muted">{t(error === 'missing' ? '原图已不存在。' : '无法加载图片预览。')}</p>;
-  if (!image) return <p role="status" className="chat-muted">{t('正在加载图片…')}</p>;
-  const thumbnail = <img className="chat-tool-image" src={image.url} alt={image.name} loading="lazy" fetchPriority="low" onError={() => setError('unavailable')} />;
+  if (error) return <span role="status" className="chat-muted">{alt} {t(error === 'missing' ? '原图已不存在。' : '无法加载图片预览。')}</span>;
+  if (!image) return <span role="status" className="chat-muted">{t('正在加载图片…')}</span>;
+  const thumbnail = <img className="chat-tool-image" src={image.url} alt={alt || image.name} loading="lazy" fetchPriority="low" onError={() => setError('unavailable')} />;
   if (!onFileLink) return thumbnail;
   const absolute = image.path.replace(/\\/g, '/');
   const href = absolute.split('/').map(encodeURIComponent).join('/').replace(/^([A-Za-z])%3A\//, '$1:/');
@@ -208,10 +208,12 @@ function Reasoning({ text, running }: { text: string; running: boolean }) {
   </TraceCollapsible></Trace>;
 }
 
-export const ReplyMarkdown = memo(function ReplyMarkdown({ content, onFileLink, providerId, runId, complete }: {
+export const ReplyMarkdown = memo(function ReplyMarkdown({ content, onFileLink, providerId, runId, complete, conversationId, baseDir }: {
+  conversationId?: string; baseDir?: string;
   content: string; onFileLink?: FileLinkClick; providerId?: string; runId?: string; complete?: boolean;
 }) {
-  return <Markdown content={content} renderCode={complete ? renderInlineCode : undefined} renderTable={renderInlineTable}
+  return <Markdown content={content} renderImage={providerId && complete ? (path, alt) =>
+    <ToolImage key={path} path={path} alt={alt} providerId={providerId} runId={runId} baseDir={baseDir} conversationId={conversationId} onFileLink={onFileLink} /> : undefined} renderCode={complete ? renderInlineCode : undefined} renderTable={renderInlineTable}
     onLinkClick={onFileLink ? href => onFileLink(href, providerId, runId) : undefined} />;
 });
 
@@ -224,7 +226,7 @@ export function RunContent({ blocks, live = false, run, conversationId, fallback
   const tail = liveTextTail(run, blocks);
   const lastReply = tail.trim() ? blocks.length : blocks.findLastIndex(block => block.kind === 'text' && !!block.text.trim());
   const renderText = (content: string) => <div data-chat-unread-output={unread && content.trim() ? '' : undefined}>
-    <ReplyMarkdown content={content} onFileLink={onFileLink} providerId={run.providerId} runId={run.runId} complete={!!run.ended} />
+    <ReplyMarkdown content={content} conversationId={conversationId} baseDir={baseDir} onFileLink={onFileLink} providerId={run.providerId} runId={run.runId} complete={!!run.ended} />
   </div>;
   return <>
     {blocks.map((block, index) => <Fragment key={block.kind === 'tools' ? groupKey(run, block.steps, index) : index}>

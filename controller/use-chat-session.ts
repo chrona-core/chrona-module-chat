@@ -5,6 +5,7 @@ import { useTranslation } from '../locale';
 import { parseChatFileLink } from '../file-links';
 import { sameHost } from '../projects';
 import type { Attachment, Catalog, CommandTarget, Conversation, ConversationSummary, Project, ProjectBinding } from '../view-types';
+import { materializeWindow } from '../view-types';
 import { providerTelemetry } from './provider-telemetry';
 import { useChatTabs } from './use-chat-tabs';
 import type { useDraftStorage } from './use-draft-storage';
@@ -18,6 +19,7 @@ const emptyArgs = {};
 const projectListArgs = { action: 'list' };
 function mergeSnapshot(old: unknown, incoming: unknown) {
   const prior = old as Conversation | undefined, next = incoming as Conversation;
+  if (prior?.generation !== undefined && next.generation !== undefined && prior.generation > next.generation) return prior;
   if (prior && (prior.revision > next.revision || prior.revision === next.revision && (prior.updatedAt ?? '') > (next.updatedAt ?? ''))) return prior;
   const active = prior?.active;
   if (active?.runId && next.active?.runId === active.runId && !next.active.ended && (active.outputSequence ?? 0) > (next.active.outputSequence ?? 0)) {
@@ -37,7 +39,7 @@ function trimRetained(next: Map<string, number>) {
 const makeRead = (id: string) => ({ id, cached: true });
 
 // Budget background snapshots separately from the much smaller pool of mounted threads.
-const maxRetainedTabs = 32;
+const maxRetainedTabs = 8;
 const maxRetainedBytes = 64 * 1024 * 1024;
 
 export function useChatSession({ onSelect, onSendStart, closePanel, chooseModel, drafts, fixedId, modelPickerOpen }: {
@@ -68,13 +70,20 @@ export function useChatSession({ onSelect, onSendStart, closePanel, chooseModel,
   const projectList = useModuleQuery<{ items: Project[] }>('project', projectListArgs);
   const directory = useModuleQuery<Catalog>('catalog', { deferModels: true }, { staleTime: 60_000 });
   const reuseMs = 15_000;
+  async function readWindow(target: string) {
+    const args = makeRead(target);
+    const prior = query.getQueryData<Conversation>([...base, 'read', args]);
+    const known = prior?.window?.versions.join(',');
+    const page = await host.call<Conversation>('read', known ? { ...args, known, sinceGeneration: prior?.generation } : args);
+    return materializeWindow(prior, page) ?? host.call<Conversation>('read', args);
+  }
   function preload(target: string) {
     const args = makeRead(target);
     const queryKey = [...base, 'read', args];
     if (target === id || query.getQueryData(queryKey) || host.eventsDisconnected) return;
     void query.prefetchQuery({ queryKey, queryFn: () => host.call<Conversation>('read', args), retry: false });
   }
-  const read = useQuery({ queryKey: [...base, 'read', makeRead(id)], queryFn: () => host.call<Conversation>('read', makeRead(id)),
+  const read = useQuery({ queryKey: [...base, 'read', makeRead(id)], queryFn: () => readWindow(id),
     enabled: !!id, structuralSharing: mergeSnapshot,
     staleTime: query.getQueryData<Conversation>([...base, 'read', makeRead(id)])?.active || host.eventsDisconnected ? 0 : reuseMs, placeholderData: undefined, refetchOnWindowFocus: false, refetchOnReconnect: false });
   const previousId = useRef(id);
@@ -119,8 +128,14 @@ export function useChatSession({ onSelect, onSendStart, closePanel, chooseModel,
   useQueries({ queries: Array.from(retained.keys(), target => ({
     queryKey: [...base, 'read', makeRead(target)], staleTime: Infinity, refetchOnMount: false,
     refetchOnWindowFocus: false, refetchOnReconnect: false, retry: false, notifyOnChangeProps: [] as const,
-    structuralSharing: mergeSnapshot, queryFn: () => host.call<Conversation>('read', makeRead(target)),
+    structuralSharing: mergeSnapshot, queryFn: () => readWindow(target),
   })) });
+  const disconnected = useRef(host.eventsDisconnected);
+  useEffect(() => {
+    const resumed = disconnected.current && !host.eventsDisconnected;
+    disconnected.current = host.eventsDisconnected;
+    if (resumed) void query.invalidateQueries({ queryKey: [...base, 'read'] });
+  }, [host.eventsDisconnected, host.moduleId, host.hash, query]);
   const conversation = read.data;
   const active = conversation?.active;
   const { subscribe: subscribeDraft, readDraft, saveDraft, deleteDraft, storedDraft, markSubmitted, wasSubmitted, unsaved, draftEdits, draftVersion } = drafts;
@@ -223,6 +238,7 @@ export function useChatSession({ onSelect, onSendStart, closePanel, chooseModel,
   });
   function cache(row: Conversation) {
     query.setQueryData<Conversation>([...base, 'read', makeRead(row.id)], previous => {
+      if (previous?.generation !== undefined && row.generation !== undefined && previous.generation > row.generation) return previous;
       if (previous && (previous.revision > row.revision || previous.revision === row.revision && (previous.updatedAt ?? '') > (row.updatedAt ?? ''))) return previous;
       return row;
     });
@@ -533,7 +549,7 @@ export function useChatSession({ onSelect, onSendStart, closePanel, chooseModel,
   }
   return { id, tabs, preload, draftId, draftEdits, uploading, readDraft, list, read, catalog, projectList, conversation: visibleConversation, active, getDraft, subscribeDraft, workspace, projects, eligible, providerId, model,
     providerConfig, remoteOffline, modelLabel: modelOption?.label, effort: modelOption?.effort, thinking, chooseThinking,
-    telemetry: providerTelemetry(conversation), api, action, pending, error: error || (unsaved.has(draftId) ? t('草稿未能保存，刷新页面会丢失本次编辑。') : ''), setError,
+    telemetry: conversation?.usageSummary ?? providerTelemetry(conversation), api, action, pending, error: error || (unsaved.has(draftId) ? t('草稿未能保存，刷新页面会丢失本次编辑。') : ''), setError,
     unresolvedCreation, changeQueue, unknown, stopUnknown, stopping, startingSend, sendBlocked, requiresText, send, select, edit, editDraft, deleteConversation, resetContext,
     saveSettings, chosenModel, control, checkReceipt, checkCreation, upload, detach, changeProject, selectProject,
     setNewWorkspace, setNewModel, contentUrl, openFileLink, editProjectArchive, rows, localPreviews, markRead };

@@ -33,7 +33,8 @@ export type Delegation = {
   deadlineAt: string;
   stopReason?: 'parent' | 'timeout' | 'requested';
 };
-export type DelegatedConversation = Conversation & { delegation: Delegation };
+export type DelegatedConversation = Conversation & { delegation: Delegation;
+  childPreview?: Extract<SubagentProjection, { execution: 'chrona' }> };
 
 export function delegationError(code: string, message: string) {
   return Object.assign(new Error(message), { code });
@@ -76,6 +77,8 @@ function step(item: Extract<TranscriptItem, { kind: SubagentStepSummary['kind'] 
 }
 
 export function projectDelegation(c: DelegatedConversation, liveReply?: string | null): Extract<SubagentProjection, { execution: 'chrona' }> {
+  if (c.childPreview) return liveReply && c.active?.key === c.delegation.requestKey
+    ? { ...c.childPreview, summary: clip(liveReply, 2000) } : c.childPreview;
   const d = c.delegation;
   const operation = c.operations.find(op => op.key === d.requestKey);
   const active = c.active as (Run & { key?: string }) | null;

@@ -6,9 +6,10 @@ import { defaultConfirmationTimeoutSeconds, validateTools } from '../tool-select
 import { Observations } from '../observations';
 import { confirmedCancellation } from '../view-types';
 import { sameWorkspace } from '../projects';
+import { History } from './history';
 import { latestSubagents } from '../subagent-projections';
 import type { Conversation, ConversationWorkspace, Project, ProjectBinding } from '../view-types';
-import { hasCompletedReply, latestCompletedReply, replyReadState, searchConversations } from './conversation-list';
+import { hasCompletedReply, searchConversations } from './conversation-list';
 import type { DelegatedConversation, Delegation } from './delegations';
 export type Call = (target: any, args?: any, options?: any) => Promise<any>;
 export const now = () => new Date().toISOString();
@@ -44,6 +45,7 @@ function taskNotice(before: Conversation, next: Conversation) {
 
 export class ConversationStore {
   db: Database;
+  history: History;
   version = '';
   moduleId = '';
   observations: Observations;
@@ -54,8 +56,10 @@ export class ConversationStore {
   constructor(public data: string, public content: string, public call: Call) {
     mkdirSync(data, { recursive: true }); mkdirSync(content, { recursive: true });
     this.db = new Database(join(data, 'chat.sqlite'));
+    try { this.history = new History(this.db); }
+    catch (error) { this.db.close(); throw error; }
     this.db.run('PRAGMA journal_mode=WAL');
-    this.db.run('CREATE TABLE IF NOT EXISTS conversations (id TEXT PRIMARY KEY, value TEXT NOT NULL)');
+    this.db.run(`CREATE INDEX IF NOT EXISTS child_runs ON conversations(json_extract(value,'$.delegation.parentConversationId'),json_extract(value,'$.delegation.parentRunId'))`);
     this.db.run(`CREATE INDEX IF NOT EXISTS conversations_active_runs ON conversations(id) WHERE ${activeRunFilter}`);
     this.db.run(`CREATE INDEX IF NOT EXISTS conversations_delegation_parent ON conversations(json_extract(value,'$.delegation.parentConversationId'))
       WHERE json_extract(value,'$.delegation.parentConversationId') IS NOT NULL`);
@@ -67,24 +71,23 @@ export class ConversationStore {
   save(c: any) {
     let parentToRefresh: string | undefined;
     let notice: { key: string; title: string } | undefined;
-    const appendedReply = this.db.transaction(() => {
-      const row = this.db.query('SELECT value FROM conversations WHERE id=?').get(c.id) as any;
-      const before = row ? JSON.parse(row.value) : null;
-      // Legacy conversations start read at their previously saved output. A save that
-      // archives the first new reply must establish the baseline before adding it.
-      c.readReplyId = before?.readReplyId !== undefined ? before.readReplyId :
-        before ? latestCompletedReply(before)?.id ?? null : null;
+    const change = this.db.transaction(() => {
+      const row = this.history.header(c.id);
+      c.readReplyId = row ? JSON.parse(row.value).readReplyId : null;
       c.title = conversationTitle(c);
       c.updatedAt = now();
-      this.db.query('INSERT OR REPLACE INTO conversations VALUES (?,?)').run(c.id, stable(c));
-      this.observations.saved(before, c);
-      if (before && this.onTaskNotice && !c.archived && !c.origin && !c.delegation) notice = taskNotice(before, c);
+      const delta = this.history.persist(c);
+      const { before, after } = delta;
+      this.observations.saved(before, after);
+      if (before && this.onTaskNotice && !c.archived && !c.origin && !c.delegation) notice = taskNotice(before, after);
       const delegation = c.delegation as Delegation | undefined;
       if (delegation && (before?.active?.key === delegation.requestKey || c.active?.key === delegation.requestKey)) {
         parentToRefresh = delegation.parentConversationId;
       }
-      return c.messages.slice(before?.messages.length ?? 0).some(hasCompletedReply);
+      return delta;
     }).immediate();
+    change.commit();
+    const appendedReply = change.added.some(hasCompletedReply);
     if (c.queue?.items.length && !c.queue.paused && !c.active && !c.operations.some(pending)) this.onQueueReady?.(c.id);
     if (notice) this.onTaskNotice?.(c.id, notice.key, notice.title);
     if (appendedReply) this.onCompletedReply?.(c.id);
@@ -96,37 +99,29 @@ export class ConversationStore {
       throw Object.assign(new Error('无效的会话或回复标识'), { code: 'invalid' });
     }
     return this.db.transaction(() => {
-      const c = this.get(id);
-      const viewed = c.messages.findIndex((message: Conversation['messages'][number]) => message.id === replyId && hasCompletedReply(message));
-      if (viewed < 0) throw Object.assign(new Error('对话中没有这条已归档的回复'), { code: 'not_found' });
-      const baseline = c.readReplyId === undefined ? latestCompletedReply(c)?.id : c.readReplyId;
-      const previous = c.messages.findIndex((message: Conversation['messages'][number]) => message.id === baseline && hasCompletedReply(message));
-      const changed = viewed > previous;
-      if (changed) {
-        c.readReplyId = replyId;
-        this.db.query("UPDATE conversations SET value=json_set(value,'$.readReplyId',?) WHERE id=?").run(replyId, id);
-      }
-      return { id, changed, unread: replyReadState(c).unread };
+      const row = this.history.header(id);
+      const position = this.db.query<{ seq: number }, [string, string | null]>('SELECT seq FROM messages WHERE cid=? AND id=? AND completed=1');
+      const viewed = position.get(id, replyId);
+      if (!row || !viewed) throw Object.assign(new Error('对话中没有这条已归档的回复'), { code: 'not_found' });
+      const baseline = JSON.parse(row.value).readReplyId;
+      const changed = viewed.seq > (position.get(id, baseline)?.seq ?? 0);
+      if (changed) this.db.query("UPDATE conversations SET value=json_set(value,'$.readReplyId',?) WHERE id=?").run(replyId, id);
+      return { id, changed, unread: JSON.parse(row.stats).latest?.id !== (changed ? replyId : baseline) };
     }).immediate();
   }
-  get(id: string) {
-    const row = this.db.query('SELECT value FROM conversations WHERE id=?').get(id) as any;
-    if (!row) throw Object.assign(new Error('会话不存在'), { code: 'not_found' });
-    const c = JSON.parse(row.value);
-    c.title = conversationTitle(c);
-    return c;
-  }
+  get(id: string) { return this.history.load(id); }
+  work(id: string, key?: string) { return this.history.load(id, 'work', key); }
+  metadata(id: string) { return this.history.load(id, 'metadata'); }
   requestStatus(requestId: string, sharedOnly: boolean) {
     if (typeof requestId !== 'string' || !requestId || requestId.length > 128) throw Error('原请求标识无效');
-    const rows = this.db.query<{ id: string; value: string }, [string]>(`SELECT c.id,c.value FROM conversations AS c WHERE EXISTS (
-      SELECT 1 FROM json_each(c.value,'$.operations') AS op
-      WHERE json_extract(op.value,'$.key')=? AND json_extract(op.value,'$.kind') IN ('send','message'))`).all(requestId);
+    const rows = this.db.query<{ id: string }, [string]>(
+      "SELECT cid AS id FROM operations WHERE key=? AND json_extract(value,'$.kind') IN ('send','message')").all(requestId);
     const matches = rows.filter(row => !sharedOnly || this.observations.admission(row.id));
     if (matches.length !== 1) return { found: false, ambiguous: matches.length > 1 };
-    const c = JSON.parse(matches[0]!.value), op = c.operations.find((value: any) => value.key === requestId);
+    const c = this.work(matches[0]!.id, requestId), op = c.operations.find((value: any) => value.key === requestId);
     const request = c.messages.find((message: any) => message.role === 'user' && message.id === requestId);
     const runId = op.kind === 'send' ? op.output?.runId ?? (c.active?.key === requestId ? c.active.runId : undefined) : op.args?.runId;
-    const reply = runId && c.messages.find((message: any) => message.role === 'assistant' && message.run?.runId === runId);
+    const reply = runId && this.history.message(c.id, runId);
     const active = c.active && (c.active.key === requestId || !!runId && c.active.runId === runId) ? c.active : null;
     const run = active ?? reply?.run;
     return { found: true, conversationId: c.id, requestRecorded: !!request, commandState: op.status,
@@ -145,24 +140,28 @@ export class ConversationStore {
       AND NOT COALESCE(json_extract(value,'$.active.ended'),0)`).all();
     const parentsWaiting = new Set(children.filter(child => child.waiting).map(child => child.id));
     const parentsRunning = new Set(children.filter(child => child.running).map(child => child.id));
-    for (const row of this.db.query<{ value: string }, []>("SELECT value FROM conversations WHERE json_type(value,'$.delegation') IS NULL").iterate()) {
-      const conversation = JSON.parse(row.value) as Conversation & { readReplyId?: string | null };
+    for (const row of this.db.query<{ value: string; stats: string; total: number }, []>("SELECT value,stats,total FROM conversations WHERE json_type(value,'$.delegation') IS NULL").iterate()) {
+      const conversation = JSON.parse(row.value) as Conversation & { readReplyId?: string | null; queuePaused: boolean };
+      const stats = JSON.parse(row.stats);
+      conversation.operations = this.db.query<{ status: string }, [string]>("SELECT status FROM operations WHERE cid=? AND status NOT IN ('succeeded','failed','rejected')").all(conversation.id) as Conversation['operations'];
       const { messages, operations, active, deliveries: _deliveries, context: _context, attachments: _attachments,
-        queue: _queue, draft: _draft, settings: _settings, readReplyId: _readReplyId, ...c } = conversation;
-      const lastRun = messages.at(-1)?.run;
-      const providerTasks = [...latestSubagents([...messages.map(message => message.run), active]).values()].filter(item => item.execution === 'provider');
+        queuePaused, settings: _settings, readReplyId: _readReplyId, ...c } = conversation;
+      const lastRun = stats.lastRun;
+      const tasks = new Map(Object.entries(stats.tasks ?? {}));
+      for (const item of latestSubagents([active]).values()) if (item.execution === 'provider') tasks.set(item.id, item.status);
+      const providerTasks = [...tasks.values()].map(status => ({ status }));
       const waiting = parentsWaiting.has(c.id) || active?.interactions?.some(item => item.status === 'pending') === true || providerTasks.some(item => item.status === 'waiting');
       const running = parentsRunning.has(c.id) || !!(active && !active.ended && !active.executionError && !active.error) ||
         operations?.some(pending) === true || providerTasks.some(item => item.status === 'running');
       const latest = active ?? lastRun;
       const failed = latest && (latest.error || (latest.executionError && !confirmedCancellation(latest)));
       const runState = waiting ? 'waiting' as const : running ? 'running' as const : failed ? 'error' as const : undefined;
-      const { latestCompletedReply, unread } = replyReadState(conversation);
-      const queuePaused = !!(_queue?.paused && _queue.items.length);
+      const latestCompletedReply = stats.latest;
+      const unread = !!latestCompletedReply && latestCompletedReply.id !== _readReplyId;
       const needsCheck = operations?.some(op => ['unknown', 'unconfirmed', 'version-blocked'].includes(op.status));
-      const summary = { ...c, ...(queuePaused && { queuePaused }), ...(needsCheck && { needsCheck }), title: conversationTitle({ ...c, messages }), messageCount: messages.length,
+      const summary = { ...c, ...(queuePaused && { queuePaused }), ...(needsCheck && { needsCheck }), messageCount: row.total,
         ...(runState ? { runState } : {}), ...(unread ? { unread } : {}) };
-      yield { summary, conversation, completedAt: latestCompletedReply?.at ?? null };
+      yield { summary, conversation, contains: (query: string) => this.history.contains(c.id, query), completedAt: latestCompletedReply?.at ?? null };
     }
   }
   list() {
@@ -188,7 +187,7 @@ export class ConversationStore {
   private projectConversations(project: Project, attach: boolean, archive = false) {
     const rows = this.db.query<{ value: string }, []>("SELECT value FROM conversations WHERE json_type(value,'$.workspace')='object'").all();
     for (const row of rows) {
-      const conversation = JSON.parse(row.value);
+      const conversation = this.metadata(JSON.parse(row.value).id);
       const workspace = conversation.workspace as ConversationWorkspace;
       if (attach ? workspace.projectId === null && sameWorkspace(project.binding, workspace) : workspace.projectId === project.id) {
         workspace.projectId = attach ? project.id : null;
@@ -222,11 +221,12 @@ export class ConversationStore {
     }).immediate();
   }
   readyQueues() {
-    return this.db.query<{ id: string }, []>(`SELECT id FROM conversations WHERE json_array_length(value,'$.queue.items') > 0
-      AND NOT json_extract(value,'$.queue.paused') AND json_extract(value,'$.active') IS NULL
+    return this.db.query<{ id: string }, []>(`SELECT id FROM conversations WHERE EXISTS (
+      SELECT 1 FROM queues q WHERE q.cid=conversations.id AND json_array_length(q.value,'$.items')>0)
+      AND NOT json_extract(value,'$.queuePaused') AND json_extract(value,'$.active') IS NULL
       OR (json_extract(value,'$.active.key') GLOB 'queued:*' AND json_extract(value,'$.active.runId') IS NULL
-          AND EXISTS (SELECT 1 FROM json_each(conversations.value,'$.operations') op
-            WHERE json_extract(op.value,'$.key')=json_extract(conversations.value,'$.active.key') AND json_extract(op.value,'$.status')='prepared'))`).all();
+          AND EXISTS (SELECT 1 FROM operations op WHERE op.cid=conversations.id
+            AND op.key=json_extract(conversations.value,'$.active.key') AND op.status='prepared'))`).all();
   }
   activeRuns() {
     return this.db.query<{ id: string; active: string; delegation: string | null }, []>(`SELECT id, json_extract(value,'$.active') AS active,
@@ -239,22 +239,31 @@ export class ConversationStore {
     return this.db.query<{ value: string }, [string]>("SELECT value FROM conversations WHERE json_extract(value,'$.active.runId')=?")
       .get(runId);
   }
+  childPreviews(parentId: string, runIds: string[]): DelegatedConversation[] {
+    if (!runIds.length) return [];
+    return this.db.query<{value: string; preview: string}, [string, string]>(`SELECT c.value,p.value AS preview
+      FROM conversations c JOIN child_previews p ON p.cid=c.id
+      WHERE json_extract(c.value,'$.delegation.parentConversationId')=?
+      AND json_extract(c.value,'$.delegation.parentRunId') IN (SELECT value FROM json_each(?))
+      ORDER BY json_extract(c.value,'$.delegation.deadlineAt'),c.rowid`).all(parentId, JSON.stringify(runIds))
+      .map(row => ({ ...JSON.parse(row.value), childPreview: JSON.parse(row.preview) }));
+  }
   delegatedChildren(parentId: string, runId?: string): DelegatedConversation[] {
     return this.db.query<{ value: string }, [string, string | null, string | null]>(`SELECT value FROM conversations
       WHERE json_extract(value,'$.delegation.parentConversationId')=? AND (? IS NULL OR json_extract(value,'$.delegation.parentRunId')=?)
-      ORDER BY json_extract(value,'$.delegation.deadlineAt'), rowid`).all(parentId, runId ?? null, runId ?? null).map(row => JSON.parse(row.value));
+      ORDER BY json_extract(value,'$.delegation.deadlineAt'), rowid`).all(parentId, runId ?? null, runId ?? null).map(row => this.get(JSON.parse(row.value).id));
   }
   markChildStops(parentRunId: string) {
-    return this.db.query<{ id: string }, [string]>(`UPDATE conversations SET value=json_set(value,'$.delegation.stopReason','parent')
+    return this.db.query<{ id: string }, [string]>(`UPDATE conversations SET generation=generation+1,value=json_set(value,'$.delegation.stopReason','parent')
       WHERE json_extract(value,'$.delegation.parentRunId')=? AND json_type(value,'$.delegation.stopReason') IS NULL
       AND json_extract(value,'$.active.key')=json_extract(value,'$.delegation.requestKey')
       AND NOT COALESCE(json_extract(value,'$.active.ended'),0) RETURNING id`).all(parentRunId);
   }
   delegatedConversation(id: string | null, runId: string | null) {
     const row = this.db.query<{ value: string }, [string | null, string | null]>(`SELECT value FROM conversations AS c
-      WHERE json_type(c.value,'$.delegation')='object' AND (c.id=? OR EXISTS (SELECT 1 FROM json_each(c.value,'$.operations') AS op
-        WHERE json_extract(op.value,'$.key')=json_extract(c.value,'$.delegation.requestKey') AND json_extract(op.value,'$.output.runId')=?))`).get(id, runId);
-    return row ? JSON.parse(row.value) as DelegatedConversation : null;
+      WHERE json_type(c.value,'$.delegation')='object' AND (c.id=? OR EXISTS (SELECT 1 FROM operations AS op
+        WHERE op.cid=c.id AND op.key=json_extract(c.value,'$.delegation.requestKey') AND json_extract(op.value,'$.output.runId')=?))`).get(id, runId);
+    return row ? this.get(JSON.parse(row.value).id) as DelegatedConversation : null;
   }
   created(requestKey: string, emptyTools = false) {
     if (typeof requestKey !== 'string' || !requestKey.trim() || requestKey.length > 128) throw Error('新建会话需要1至128字符的稳定requestKey');
@@ -278,7 +287,7 @@ export class ConversationStore {
     }).immediate();
   }
   draft(id: string, patch: any, revision: number) {
-    const c = this.get(id);
+    const c = this.metadata(id);
     if (!Number.isInteger(revision) || c.revision !== revision) throw Error('草稿已在其他窗口更新，请核对后编辑');
     if (typeof patch.draft === 'string') c.draft = patch.draft;
     if (patch.settings) {
@@ -299,7 +308,7 @@ export class ConversationStore {
     return this.save(c);
   }
   edit(id: string, patch: any) {
-    const c = this.get(id);
+    const c = this.metadata(id);
     for (const k of ['title', 'pinned', 'archived', 'notifyCompletion']) if (k in patch) {
       if (k === 'title' && (typeof patch[k] !== 'string' || !patch[k].trim() || patch[k].length > 120)) throw Error('名称须为1至120个字符');
       if (k !== 'title' && typeof patch[k] !== 'boolean') throw Error('标记须为布尔值');
@@ -309,10 +318,11 @@ export class ConversationStore {
     return this.save(c);
   }
   delete(id: string, confirmed: boolean) {
-    const c = this.get(id);
+    const c = this.metadata(id);
     if (!confirmed) throw Error('需要确认删除');
     if (c.active || c.operations.some(pending)) throw Object.assign(Error('任务或请求尚未确认，暂不能删除'), { code: 'conflict' });
-    const files = new Set([...c.attachments, ...c.messages.flatMap((m: any) => m.attachments ?? [])].map((a: any) => a.file));
+    const archived = this.db.query<{value: string}, [string]>('SELECT value FROM attachments WHERE cid=?').all(id);
+    const files = new Set([...c.attachments, ...archived.map(file => JSON.parse(file.value))].map((a: any) => a.file));
     for (const file of files) { try { unlinkSync(join(this.content, String(file))); } catch (e: any) { if (e.code !== 'ENOENT') throw e; } }
     return this.db.transaction(() => {
       this.db.query('DELETE FROM conversations WHERE id=?').run(id);
@@ -332,14 +342,14 @@ export class ConversationStore {
     return { id, file, ref: 'chat/' + file, name: String(args.name).slice(0, 200), mime: args.mime, size: bytes.length };
   }
   upload(id: string, args: ChannelImage | UploadImage) {
-    const c = this.get(id);
+    const c = this.metadata(id);
     if (c.attachments.length >= 10) throw Error('最多10个附件');
     c.attachments.push(this.storeImage(args));
     c.revision++;
     return this.save(c);
   }
   detach(id: string, attachmentId: string) {
-    const c = this.get(id), a = c.attachments.find((a: any) => a.id === attachmentId);
+    const c = this.metadata(id), a = c.attachments.find((a: any) => a.id === attachmentId);
     if (!a) return c;
     if (c.operations.some((o: any) => o.kind === 'send' && pending(o) && o.snapshot?.attachments?.some((x: any) => x.id === a.id))) throw Error('待确认的发送仍引用此图片，请先核对请求');
     c.attachments = c.attachments.filter((x: any) => x.id !== attachmentId);
@@ -347,7 +357,9 @@ export class ConversationStore {
     return this.save(c);
   }
   imageFile(id: string, attachmentId: string) {
-    const c = this.get(id), a = [...c.attachments, ...c.messages.flatMap((m: any) => m.attachments ?? [])].find((a: any) => a.id === attachmentId);
+    const c = this.metadata(id);
+    const stored = this.db.query<{value: string}, [string, string]>('SELECT value FROM attachments WHERE cid=? AND id=?').get(id, attachmentId);
+    const a = c.attachments.find((file: any) => file.id === attachmentId) ?? (stored && JSON.parse(stored.value));
     if (!a) throw Object.assign(new Error('附件不属于此会话'), { code: 'not_found' });
     return { mime: a.mime as string, path: join(this.content, a.file) };
   }
@@ -356,7 +368,7 @@ export class ConversationStore {
     return { mime, base64: readFileSync(path).toString('base64') };
   }
   newContext(id: string, confirmed: boolean) {
-    const c = this.get(id);
+    const c = this.work(id);
     if (!confirmed || c.active || c.operations.some(pending)) throw Error('仍有未确认执行，不能切换上下文');
     if (c.queue?.items.length) { c.queue.paused = true; c.queue.version++; }
     c.context = null; c.contextNotice = '已显式开始新执行上下文，保留 Chat 消息；旧 Provider 上下文不会续接。';

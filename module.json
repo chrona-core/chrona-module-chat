@@ -22,7 +22,7 @@
   "registrationKeys": { "web.page-set": ["main"] },
   "content": true,
   "data": {
-    "schema": 1
+    "schema": 2
   },
   "effects": [],
   "uses": ["*", "web.page-set", "mind.updates", "notify.send"],
@@ -300,7 +300,7 @@
     {
       "name": "read",
       "readOnly": true,
-      "description": "核对已有执行及读取会话；observe=true 仅观测，不恢复待执行命令",
+      "description": "默认最近 50 条；beforeSeq 向前、afterSeq 向后分页，window.first 为首序号，total 为消息数；detailSeq 和 offset 分段读取大消息。observe=true 仅观测，不恢复待执行命令",
       "visibility": [
         "owner"
       ],
@@ -312,6 +312,13 @@
             "type": "string"
           },
           "cached": { "type": "boolean" },
+          "sinceGeneration": { "type": "integer", "minimum": 0 },
+          "beforeSeq": { "type": "integer", "minimum": 1 },
+          "afterSeq": { "type": "integer", "minimum": 0 },
+          "limit": { "type": "integer", "minimum": 1, "maximum": 100 },
+          "known": { "type": "string" },
+          "detailSeq": { "type": "integer", "minimum": 1 },
+          "offset": { "type": "integer", "minimum": 0 },
           "observe": {
             "type": "boolean"
           }
@@ -683,7 +690,8 @@
         "properties": {
           "id": { "type": "string" },
           "runId": { "type": "string" },
-          "cursor": { "type": "string" }
+          "cursor": { "type": "string" },
+          "archive": { "type": "boolean", "description": "从 Chat 已落库的执行项分页，不调用提供方" }
         },
         "required": ["id", "runId"]
       },

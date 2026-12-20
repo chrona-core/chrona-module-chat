@@ -1,6 +1,4 @@
 import { afterEach, expect, test } from 'bun:test';
-import { Database } from 'bun:sqlite';
-import { join } from 'node:path';
 import { observationChat, runRead } from './test-support/observation-chat';
 import type { Conversation, ConversationSummary } from './view-types';
 
@@ -98,11 +96,12 @@ async function fixture(directory?: string) {
 afterEach(() => { for (const chat of fixtures.reverse().splice(0)) chat.close(); });
 
 function changeStored(chat: Chat, id: string, change: (row: Conversation & { readReplyId?: string | null }) => void) {
-  using db = new Database(join(chat.directory, 'data/chat.sqlite'));
-  const { value } = db.query<{ value: string }, [string]>('SELECT value FROM conversations WHERE id=?').get(id)!;
-  const row = JSON.parse(value);
-  change(row);
-  db.run('UPDATE conversations SET value=? WHERE id=?', [JSON.stringify(row), id]);
+  const store = chat.store;
+  store.db.transaction(() => {
+    const row = store.get(id);
+    change(row);
+    store.history.persist(row).commit();
+  }).immediate();
 }
 
 async function finish(chat: Chat, conversation: Conversation, status: string, text?: string) {
@@ -203,12 +202,12 @@ test('[CHAT-057] explicit pages use time and ID positions while the legacy list 
   }
 });
 
-test('[CHAT-058] reading legacy history does not mark the first newly archived output read', async () => {
+test('[CHAT-058] reading acknowledged history does not mark the next archived output read', async () => {
   const chat = await fixture();
   const c = await chat.send(await chat.create('legacy'), 'legacy-active', 'continue the history');
   const legacy = reply('legacy-reply', 'historical answer');
   changeStored(chat, c.id, row => {
-    delete row.readReplyId;
+    row.readReplyId = legacy.id;
     row.messages.unshift(legacy);
   });
   const oldState = { unread: false, latestCompletedReply: { id: legacy.id, at: t1 } };
