@@ -87,6 +87,18 @@ export class History {
       'SELECT seq,revision FROM messages JOIN runs USING(cid,seq) WHERE cid=? AND run_id=?').get(id, runId);
     if (!record) return { status: 'unsupported' as const };
     const prefix = 'archive:' + record.seq + ':' + record.revision + ':';
+    // Resolve oversized entries from the same revision without flattening tools into prose.
+    if (cursor?.startsWith(prefix + 'item:') || cursor?.startsWith(prefix + 'text:')) {
+      const kind = cursor.startsWith(prefix + 'text:') ? 'text' : 'transcript';
+      const [pos, part] = cursor.slice(prefix.length + 5).split(':').map(Number);
+      if (cursor !== prefix + (kind === 'text' ? 'text:' : 'item:') + pos + ':' + part || !Number.isSafeInteger(pos) || !Number.isSafeInteger(part)) return { status: 'expired' as const };
+      const rows = this.db.query<{ part: number; value: Uint8Array }, [string, number, string, number, number]>(
+        "SELECT part,value FROM run_items WHERE cid=? AND seq=? AND kind=? AND pos=? AND part>=? ORDER BY part LIMIT 9").all(id, record.seq, kind, pos, part);
+      if (rows[0]?.part !== part) return { status: 'expired' as const };
+      const next = rows[8];
+      return { status: 'available' as const, items: [], gaps: [], fragment: Buffer.concat(rows.slice(0, 8).map(row => row.value)).toString('base64'),
+        nextCursor: next ? cursor.slice(0, cursor.lastIndexOf(':') + 1) + next.part : null };
+    }
     const start = cursor ? Number(cursor.slice(prefix.length)) : 0;
     if (cursor && (cursor !== prefix + start || !Number.isSafeInteger(start) || start < 0)) return { status: 'expired' as const };
     const rows = this.db.query<{ pos: number; part: number; value: Uint8Array }, [string, number, number]>(
@@ -109,7 +121,9 @@ export class History {
       if (length <= 128 * 1024) { chunks.push(row.value); bytes += row.value.length; }
     }
     finish();
-    return { status: 'available' as const, items, gaps, nextCursor };
+    const textCursor = !start && this.db.query("SELECT 1 FROM run_items WHERE cid=? AND seq=? AND kind='text' AND pos=0 AND part=0 AND length(value)>2").get(id, record.seq)
+      ? prefix + 'text:0:0' : undefined;
+    return { status: 'available' as const, items, gaps, nextCursor, start, textCursor, itemPrefix: prefix + 'item:' };
   }
   private auxiliary(c: any, all: boolean) {
     delete c.queuePaused;

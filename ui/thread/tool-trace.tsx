@@ -57,7 +57,7 @@ export function toolLabel(step: Steps[number], t: Translate, live: boolean) {
   // Keep free-form arguments, command tails and private text out of compact previews.
   if (name === 'tool_batch' && 'calls' in args && Array.isArray(args.calls)) return t('{0} 次工具调用', args.calls.length);
   if (name === 'bash' && 'command' in args && typeof args.command === 'string') {
-    const command = args.command.trim().match(/^[\w.-]+/u)?.[0];
+    const command = args.command.split(/\n|&&|;|\|\|/).map(line => line.trim()).find(line => line && !/^(?:set|cd|export|unset)\b/.test(line))?.match(/^[\w.-]+/u)?.[0];
     return command ? label + ' · ' + command : label;
   }
   if (['read', 'edit', 'write', 'find', 'grep'].includes(name)) {
@@ -142,7 +142,7 @@ function ToolGroup({ steps, run, live, children, groupId, followedByReply }: {
       </span>)}
       {pending.length > 2 && <span className="chat-more-narrow">{t('另有 {0} 项', pending.length - 2)}</span>}
       {pending.length > 3 && <span className="chat-more-wide">{t('另有 {0} 项', pending.length - 3)}</span>}
-      {failed.map((step, i) => <span className="chat-tool-failure chat-run-error" key={i}>× {toolLabel(step, t, false)}</span>)}
+      {failed.map((step, i) => <span className="chat-tool-failure chat-run-error" key={i}>× {toolLabel(step, t, false)}<span>{t('工具调用失败')}</span></span>)}
     </TraceCollapsibleTrigger>
     <TraceCollapsibleContent keepMounted><Trace>{children}</Trace></TraceCollapsibleContent>
   </TraceCollapsible>;
@@ -230,7 +230,7 @@ export function RunContent({ blocks, live = false, run, conversationId, fallback
   const t = useTranslation();
   const tail = liveTextTail(run, blocks);
   const lastReply = tail.trim() ? blocks.length : blocks.findLastIndex(block => block.kind === 'text' && !!block.text.trim());
-  const renderText = (content: string) => <div data-chat-unread-output={unread && content.trim() ? '' : undefined}>
+  const renderText = (content: string) => <div className={live ? 'chat-live-prose' : undefined} data-chat-unread-output={unread && content.trim() ? '' : undefined}>
     <ReplyMarkdown content={content} conversationId={conversationId} baseDir={baseDir} onFileLink={onFileLink} providerId={run.providerId} runId={run.runId} complete={!!run.ended} />
   </div>;
   return <>
@@ -245,7 +245,7 @@ export function RunContent({ blocks, live = false, run, conversationId, fallback
           const args = summarizeToolArgs(parsed).slice(0, 1024);
           const summary = args.replace(/\s+/g, ' ').trim();
           const missing = !result && run.ended;
-          const phase = !result && call?.toolPhase;
+          const phase = result ? undefined : call?.toolPhase;
           const stopped = interruption({ call, result }, run);
           const status = stopped ? t(stopped)
             : missing ? t('未收到工具结果') : phase === 'generating' ? t('正在生成参数 · {0} 字符', call?.argumentChars ?? 0)
@@ -254,9 +254,10 @@ export function RunContent({ blocks, live = false, run, conversationId, fallback
           const imagePath = run.providerId && (result || run.ended) && !result?.error ? readImagePath(call?.tool, call?.args) : undefined;
           const output = result ? result.text || (imagePath ? undefined : t('无输出')) : call?.output || (missing || stopped ? status : undefined);
           const Icon = toolName === 'read' ? FileText : ['grep', 'find'].includes(toolName) ? Search : Terminal;
-          const line = <TraceLine status={hasError ? 'error' : !result && !stopped && live ? 'running' : undefined}>
-            <TraceIcon><Icon aria-hidden="true" /></TraceIcon><TraceTitle>{toolName}</TraceTitle>{summary && <code title={args}>{summary}</code>}
-            <TraceDescription className={hasError ? 'chat-run-error' : result ? 'chat-tool-status chat-success' : 'chat-tool-status'}>{result && !hasError && <Check aria-hidden />}{status ?? t(hasError ? run.ended ? '工具调用失败' : '失败' : result ? '已完成' : live ? '执行中' : '等待工具结果')}{!result && live && call?.at && <Elapsed at={call.at} />}</TraceDescription>
+          const phaseName = hasError ? 'error' : result ? 'done' : stopped || missing ? 'interrupted' : phase ?? (live ? 'executing' : 'ready');
+          const line = <TraceLine data-phase={phaseName} status={hasError ? 'error' : !result && !stopped && live ? 'running' : undefined}>
+            <TraceIcon>{phaseName === 'executing' ? <LoaderCircle aria-hidden /> : <Icon aria-hidden />}</TraceIcon><TraceTitle>{toolName}</TraceTitle>{summary && <code title={args}>{summary}</code>}
+            <TraceDescription key={phaseName} className={hasError ? 'chat-run-error' : result ? 'chat-tool-status chat-success' : 'chat-tool-status'}>{result && !hasError && <Check aria-hidden />}{status ?? t(hasError ? run.ended ? '工具调用失败' : '失败' : result ? '已完成' : live ? '执行中' : '等待工具结果')}{!result && live && call?.at && <Elapsed at={call.at} />}</TraceDescription>
           </TraceLine>;
           let details: ReactNode;
           if (output !== undefined) {
@@ -269,7 +270,7 @@ export function RunContent({ blocks, live = false, run, conversationId, fallback
               : fallback;
             if (changes) details = <>{details}<CodeBlock code={changes} /></>;
           }
-          return <div key={key}><TraceCollapsible>
+          return <div key={key} className={live ? 'chat-live-tool' : undefined}><TraceCollapsible>
             <TraceCollapsibleTrigger>{line}</TraceCollapsibleTrigger>
             <TraceCollapsibleContent>
               {details ?? (!imagePath && <p className="chat-muted">{status ?? t('等待工具输出…')}</p>)}

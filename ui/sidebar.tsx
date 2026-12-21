@@ -1,7 +1,7 @@
 import { useLayoutEffect, useMemo, useEffect, useRef, useState } from 'react';
 import { useInfiniteQuery } from '@tanstack/react-query';
 import { Archive, ChevronDown, ChevronRight, FolderGit2, FolderPlus, MessageSquare, Plus, Search, Server, X } from 'lucide-react';
-import { Alert, Collapsible, Badge, Button, EmptyState, Input, ScrollList, Select, useModuleHost } from '@chrona/web-ui';
+import { Alert, Collapsible, Badge, Button, EmptyState, Input, ScrollList, Select, useSelectionMotion, useModuleHost } from '@chrona/web-ui';
 import { useTranslation } from '../locale';
 import { sameHost } from '../projects';
 import { needsAttention, type Catalog, type Conversation, type ConversationRunState, type ConversationSummary, type Project } from '../view-types';
@@ -50,6 +50,8 @@ function ConversationGroup({ selected, title, children, hint }: { selected?: str
 export function Sidebar({ controls, summary, id, desktop, extraActions, active, rows, projects, catalog, search, setSearch, filter, setFilter, archived, setArchived,
   loading, failed, retry, projectsLoading, projectsFailed, retryProjects, pending, select, edit, setSidebar, setPanel, selectProject, pinProject, editProjectArchive }: Props) {
   const t = useTranslation();
+  const root = useRef<HTMLDivElement>(null);
+  useSelectionMotion(root, 'li[data-selected=true]', id);
   const groupKey = 'chrona.chat.groupBy';
   const [groupBy, setGroupBy] = useState(() => {
     const saved = localStorage.getItem(groupKey);
@@ -114,7 +116,7 @@ export function Sidebar({ controls, summary, id, desktop, extraActions, active, 
     const origin = !hideOrigin && row.origin ? channelDisplayName(row.origin.name) : '';
     const projectId = row.workspace?.projectId;
     const workspace = projectId ? groupBy !== 'source' || row.pinned ? projectNames.get(projectId) || t('项目不可用') : '' : row.workspace ? workspaceLabel(t, row.workspace) : '';
-    const meta = [workspace, origin, groupBy !== 'provider' && (row.providerId || t('未知提供方'))].filter(Boolean).join(' · ');
+    const meta = [workspace, origin, groupBy !== 'provider' && row.providerId && provider(row)].filter(Boolean).join(' · ');
     return <li key={row.id} data-selected={row.id === id} data-run-state={liveState}>
       <Button size="sm" variant="ghost" title={row.title} aria-current={row.id === id ? 'page' : undefined} onClick={event => select(row.id, desktop && !event.ctrlKey && !event.metaKey && event.detail < 2)}
         onAuxClick={event => { if (desktop && event.button === 1) select(row.id); }}>
@@ -177,7 +179,7 @@ export function Sidebar({ controls, summary, id, desktop, extraActions, active, 
       grouped.get(key)!.push(row);
     }
     const order = groupBy === 'state' ? states : dates;
-    return <div className="chat-sidebar">
+    return <div ref={root} className="chat-sidebar">
       <div className="chat-sidebar-top"><div className="chat-actions"><Button variant="primary" onClick={() => select()}><Plus />{t('新对话')}</Button>
       <Button variant="outline" size="icon-sm" aria-label={t('新建项目')} title={t('新建项目')} onClick={() => { setSidebar(false); setPanel({ kind: 'project-create' }); }}><FolderPlus /></Button>{controls}</div>
       {attention > 0 && <Button variant="outline" size="sm" aria-pressed={filter === 'attention' && !archived} onClick={() => {

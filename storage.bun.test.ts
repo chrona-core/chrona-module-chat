@@ -109,18 +109,26 @@ test('[CHAT-091] local transcript pages are isolated by conversation, report ove
   const { store, id } = f;
   const c = store.work(id);
   const transcript = Array.from({ length: 60 }, (_, i) => ({ kind: 'text', text: String(i) }));
-  transcript[15].text = 'x'.repeat(140000);
-  c.messages.push({ id: 'm', role: 'assistant', text: '', run: { runId: 'r', transcript } });
+  transcript[15].text = '中文🙂'.repeat(40000);
+  c.messages.push({ id: 'm', role: 'assistant', text: '全文'.repeat(4000), run: { runId: 'r', transcript } });
   store.save(c);
   const page = store.history.transcript(id, 'r');
   expect(page.items).toHaveLength(49);
   expect(page.gaps).toEqual(['oversized:15']);
+  expect(JSON.parse(Buffer.from(store.history.transcript(id, 'r', page.textCursor).fragment!, 'base64').toString())).toBe('全文'.repeat(4000));
+  const cursor = page.itemPrefix + '15:0';
+  const first = store.history.transcript(id, 'r', cursor);
+  expect(first.nextCursor).toBeTruthy();
+  const last = store.history.transcript(id, 'r', first.nextCursor!);
+  expect(last.nextCursor).toBeNull();
+  expect(JSON.parse(Buffer.concat([first, last].map(p => Buffer.from(p.fragment!, 'base64'))).toString())).toEqual(transcript[15]);
   expect(store.history.transcript(id, 'r', page.nextCursor!).items).toEqual(transcript.slice(50));
   expect(store.history.transcript(store.create().id, 'r')).toEqual({ status: 'unsupported' });
   const edit = store.work(id, 'm');
   edit.messages[0].text = 'correction';
   store.save(edit);
   expect(store.history.transcript(id, 'r', page.nextCursor!)).toEqual({ status: 'expired' });
+  expect(store.history.transcript(id, 'r', cursor)).toEqual({ status: 'expired' });
 });
 
 test('[CHAT-091] expired cursor resets even with matching versions; delete cascades only its own records', () => {

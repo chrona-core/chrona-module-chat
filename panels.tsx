@@ -10,7 +10,7 @@ type Action = (fn: () => Promise<void>) => Promise<void>;
 const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
 
 type HistoryItem = Exclude<TranscriptItem, { kind: 'user' }>;
-export type HistoryPage = { status: 'available'; items: TranscriptItem[]; nextCursor: string | null; gaps: string[] }
+export type HistoryPage = { status: 'available'; start?: number; itemPrefix?: string; textCursor?: string; fragment?: string; items: TranscriptItem[]; nextCursor: string | null; gaps: string[] }
   | { status: 'expired' | 'unsupported' };
 
 export function TranscriptHistory({ api, id, runId, providerId, baseDir, onFileLink }: {

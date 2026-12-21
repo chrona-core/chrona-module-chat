@@ -27,6 +27,18 @@ export function ChatComposer({ hud, pendingInputs, id, conversation, workspace, 
   model, modelLabel, thinking, effort, chooseThinking, conversationActions, upload, detach, showImage, contentUrl }: Props) {
   const t = useTranslation();
   const draft = useSyncExternalStore(subscribeDraft, getDraft);
+  const previousHeight = useRef(0);
+  useLayoutEffect(() => {
+    const input = composerInput.current!;
+    const height = input.offsetHeight;
+    const before = previousHeight.current;
+    previousHeight.current = height;
+    if (!before || !height || before === height || !input.animate || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    // Reserve the final height immediately so the viewport stays pinned during growth.
+    const frame = input.closest<HTMLElement>('.renderer-composer');
+    const animation = frame?.animate([{ translate: '0 ' + Math.min(14, Math.max(-14, height - before)) + 'px' }, { translate: '0 0' }], { duration: 140, easing: 'ease-out' });
+    return () => animation?.cancel();
+  }, [draft, composerInput]);
   // Capture before React detaches this keyed composer and its scrollTop becomes zero.
   useLayoutEffect(() => {
     const input = composerInput.current!;

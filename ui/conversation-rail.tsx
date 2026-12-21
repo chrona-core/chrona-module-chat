@@ -37,6 +37,21 @@ export function useConversationRail(surface: RefObject<HTMLDivElement | null>, s
   }, [surface, rightPanel]);
   const docked = !split && mode !== 'true' && space >= (mode === 'false' ? width + 560 : 1224);
   const floating = !!peek && !docked;
+  // Animate docking changes, never pointer resizing or restored widths.
+  const previousMode = useRef(mode);
+  useLayoutEffect(() => {
+    const root = surface.current!;
+    const changed = previousMode.current !== mode;
+    previousMode.current = mode;
+    if (!changed || split || floating || !space || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const grid = root.querySelector<HTMLElement>('.renderer-workspace');
+    if (!grid?.animate || root.clientWidth < 768) return;
+    const main = grid.querySelector<HTMLElement>('.workspace-main')!;
+    const options = { duration: 240, easing: 'cubic-bezier(.2,.75,.25,1)' };
+    const animation = docked ? grid.animate([{ gridTemplateColumns: '0px minmax(0, 1fr)' }, { gridTemplateColumns: width + 'px minmax(0, 1fr)' }], options)
+      : main.animate([{ marginInlineStart: width + 'px' }, { marginInlineStart: '0px' }], options);
+    return () => animation.cancel();
+  }, [mode, docked, floating, split, space, surface, width]);
   function close() { clearTimeout(timer.current); setPeek(undefined); }
   function choose(value: string | null) {
     close(); setMode(value);

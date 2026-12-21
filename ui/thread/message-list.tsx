@@ -71,58 +71,74 @@ function ArchivedTurn({ id, message, version, render }: {
   id: string; message: ChatMessage; version?: string; render(message: ChatMessage, notice?: ReactNode): ReactNode;
 }) {
   const host = useModuleHost(), t = useTranslation();
-  const runId = message.run!.runId!;
+  const runId = message.run?.runId;
   const archive = useQuery({
-    queryKey: ['chrona-module', host.moduleId, host.hash, 'archive', id, runId, version],
+    queryKey: ['chrona-module', host.moduleId, host.hash, 'archive', id, message.seq, runId, version],
     staleTime: Infinity, gcTime: 60_000, retry: false,
     queryFn: async ({ signal }) => {
+      if (!runId) {
+        const chunks: string[] = [];
+        let offset = 0;
+        for (;;) {
+          signal.throwIfAborted();
+          const part = await host.call<{ text: string; next: number | null }>('read', { id, cached: true, detailSeq: message.seq, offset });
+          chunks.push(part.text);
+          if (part.next === null) return { text: chunks.join(''), gaps: 0 };
+          if (!(part.next > offset)) throw Error('Invalid body offset');
+          offset = part.next;
+        }
+      }
+      const seen = new Set<string>();
+      async function read(cursor?: string) {
+        signal.throwIfAborted();
+        if (cursor && seen.has(cursor)) throw Error('Repeated archive cursor');
+        if (cursor) seen.add(cursor);
+        const page = await host.call<HistoryPage>('transcript-page', { id, runId, archive: true, cursor });
+        if (page.status !== 'available') throw Error('Archive unavailable');
+        return page;
+      }
+      async function decode(next: string | null) {
+        const decoder = new TextDecoder('utf-8', { fatal: true });
+        let json = '';
+        while (next) {
+          const part = await read(next);
+          if (!part.fragment) throw Error('Missing archive fragment');
+          json += decoder.decode(Uint8Array.from(atob(part.fragment), c => c.charCodeAt(0)), { stream: true });
+          next = part.nextCursor;
+        }
+        return JSON.parse(json + decoder.decode());
+      }
+      let textCursor: string | undefined;
       const transcript: TranscriptItem[] = [];
       let cursor: string | undefined, gaps = 0;
       do {
-        signal.throwIfAborted();
-        const page: HistoryPage = await host.call<HistoryPage>('transcript-page', { id, runId, archive: true, cursor });
-        if (page.status !== 'available' || page.nextCursor && page.nextCursor === cursor) throw Error('Archive unavailable');
-        transcript.push(...page.items);
-        gaps += page.gaps.length;
+        const page = await read(cursor);
+        textCursor ??= page.textCursor;
+        const items = [...page.items];
+        for (const gap of page.gaps) {
+          const pos = /^oversized:(\d+)$/.exec(gap);
+          if (!pos || !page.itemPrefix || page.start === undefined) { gaps++; continue; }
+          items.splice(Number(pos[1]) - page.start, 0, await decode(page.itemPrefix + pos[1] + ':0'));
+        }
+        transcript.push(...items);
         cursor = page.nextCursor ?? undefined;
       } while (cursor);
-      return { transcript, gaps };
+      const text: string = textCursor ? await decode(textCursor) : message.text;
+      return { transcript, gaps, text };
     },
   });
   if (!archive.data) return render(message, archive.isError ? <div role="alert">
     {t('无法读取这页执行记录。')} <Button size="sm" variant="outline" onClick={() => void archive.refetch()}>{t('重试读取')}</Button>
   </div> : <div role="status" className="chat-muted">{t('正在读取执行记录…')}</div>);
-  const { transcript, gaps } = archive.data;
-  // An oversized final text can be absent even when earlier progress was restored.
+  const { transcript, gaps, text } = archive.data;
+  if (!transcript) return render({ ...message, text: archive.data.text });
+  // Keep a separately stored final reply when only intermediate output was archived.
   const last = transcript.findLast(item => item.kind === 'text' && !item.thinking);
-  const keepPreview = gaps && message.text && last?.kind === 'text' && !last.text.startsWith(message.text);
-  const items = keepPreview ? [...transcript, { kind: 'text' as const, text: message.text, messageId: message.id }] : transcript;
-  return render({ ...message, run: { ...message.run, transcript: items } },
+  const keepPreview = (gaps || text !== message.text) && text && last?.kind === 'text' && !last.text.startsWith(text)
+    && runPlainText({ transcript }) !== text;
+  const items = keepPreview ? [...transcript, { kind: 'text' as const, text, messageId: message.id }] : transcript;
+  return render({ ...message, text, run: { ...message.run, transcript: items } },
     gaps ? <div role="status" className="chat-muted">{t('有 {0} 处记录无法读取。', gaps)}</div> : null);
-}
-
-function MessageDetail({ id, seq }: { id: string; seq: number }) {
-  const t = useTranslation(), host = useModuleHost();
-  const [page, setPage] = useState<{ text: string; next: number | null; offsets: number[] }>();
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  async function load(offsets: number[]) {
-    setBusy(true);
-    setError('');
-    try {
-      const result = await host.call<{ text: string; next: number | null }>('read', { id, cached: true, detailSeq: seq, offset: offsets.at(-1) });
-      setPage({ ...result, offsets });
-    } catch (cause) { setError(String(cause)); } finally { setBusy(false); }
-  }
-  return <div>
-    {error && <p role="alert">{error}</p>}
-    {page && <pre className="chat-user-text">{page.text}</pre>}
-    <Button size="sm" variant="outline" disabled={busy} onClick={() => page ? setPage(undefined) : void load([0])}>
-      {page ? t('收起正文') : t('分段查看完整内容')}
-    </Button>
-    {page && page.offsets.length > 1 && <Button size="sm" variant="ghost" disabled={busy} onClick={() => void load(page.offsets.slice(0, -1))}>{t('上一段')}</Button>}
-    {page && page.next !== null && <Button size="sm" variant="ghost" disabled={busy} onClick={() => void load([...page.offsets, page.next!])}>{t('下一段')}</Button>}
-  </div>;
 }
 
 export function Thread({ followKey, jump, focusComposer, inputIndex: tailInputs, pending, receipts, paused, sending, quote, positionKey, conversation, messages: tail, contentUrl, showImage, answer, answering, openHistory, receipt, onFileLink, markRead, taskActions }: {
@@ -273,19 +289,23 @@ export function Thread({ followKey, jump, focusComposer, inputIndex: tailInputs,
         events.current.quote(selected.trim() || text);
       }}><Quote size={13} aria-hidden="true" /></Button>}</span>;
   }
-  const renderUser = (message: ChatMessage, at = message.at) => <UserBubble key={message.id} author={t('你')} time={at} actions={quoteButton(message, message.text)}>
-    {message.text && <p className="chat-user-text">{message.text}</p>}
-    {message.abbreviated && id && message.seq && <MessageDetail id={id} seq={message.seq} />}
-    {message.attachments?.map(file => <AttachmentTrigger key={file.id} className="chat-thumbnail" onClick={() => events.current.showImage(file)}><img src={contentUrl(file)} alt="" />{file.name}</AttachmentTrigger>)}
-    {receipt(message.id)}
-  </UserBubble>;
+  const renderUser = (message: ChatMessage, at = message.at) => {
+    const bubble = (item: ChatMessage, notice?: ReactNode) => <UserBubble key={message.id} author={t('你')} time={at} actions={quoteButton(item, item.text)}>
+      {item.text && <p className="chat-user-text">{item.text}</p>}
+      {notice}
+      {message.attachments?.map(file => <AttachmentTrigger key={file.id} className="chat-thumbnail" onClick={() => events.current.showImage(file)}><img src={contentUrl(file)} alt="" />{file.name}</AttachmentTrigger>)}
+      {receipt(message.id)}
+    </UserBubble>;
+    return archived(message, bubble);
+  };
+  function archived(message: ChatMessage, render: (item: ChatMessage, notice?: ReactNode) => ReactNode) {
+    if (!message.abbreviated || !id || !message.seq) return render(message);
+    const version = (older ?? conversation)?.window?.versions[message.seq - first];
+    return <ArchivedTurn key={message.id} id={id} message={message} version={version} render={render} />;
+  }
   function renderTurn(message: ChatMessage) {
     if (message.role === 'user') return renderUser(message);
-    if (message.abbreviated && id && message.seq && message.run?.runId) {
-      const version = (older ?? conversation)?.window?.versions[message.seq - first];
-      return <ArchivedTurn key={message.id} id={id} message={message} version={version} render={renderAssistant} />;
-    }
-    return renderAssistant(message);
+    return archived(message, renderAssistant);
   }
   function renderAssistant(message: ChatMessage, notice?: ReactNode) {
     const running = active && message.run === active;
@@ -307,11 +327,10 @@ export function Thread({ followKey, jump, focusComposer, inputIndex: tailInputs,
           return input && <div className="chat-run-user">{renderUser(input, item.at || input.at)}</div>;
         }} /> : plain}
       {notice}
-      {running && progress && <ReplyStatus label={progress} />}
+      {running && progress && <ReplyStatus key={tools.length ? 'tool' : latest?.kind ?? 'waiting'} label={progress} />}
       {message.run?.interactions?.filter(item => item.status === 'pending' ? running : item.source === 'tool-confirmation').map(item => <div key={item.id} id={running && item.status === 'pending' ? 'chat-question-' + item.id : undefined} tabIndex={-1}>
         <Question item={item} disabled={!running || answering(item.id)} answer={answer.bind(null, item.id)} />
       </div>)}
-      {message.abbreviated && id && message.seq && <MessageDetail id={id} seq={message.seq} />}
       <div className="chat-reply-actions"><CopyReplyButton text={copyable} outputs={outputs} />{quoteButton(message, copyable)}</div>
       {!running && <>
       {message.attachments?.map(file => <AttachmentTrigger key={file.id} className="chat-thumbnail" onClick={() => events.current.showImage(file)}><img src={contentUrl(file)} alt="" />{file.name}</AttachmentTrigger>)}
@@ -329,6 +348,21 @@ export function Thread({ followKey, jump, focusComposer, inputIndex: tailInputs,
     return [<div key="virtual-history" style={{ position: 'relative', height: list.getTotalSize() }}>{rows.map(row => <div className="chat-virtual-turn" key={row.key} data-index={row.index} ref={list.measureElement}
       style={{ transform: 'translateY(' + row.start + 'px)' }}>{renderTurn(history[row.index])}</div>)}</div>, renderTurn(history[count])];
   }, [history, virtualized, virtualized ? rows : null, pending, receipts, unreadReplyId, followLink, conversation?.workspace?.path, t]);
+  // Only animate newly appended turns, not initial history or recycled virtual rows.
+  const newest = messages.at(-1);
+  const previous = useRef({ id, older, last: newest?.id, run: active?.runId });
+  useLayoutEffect(() => {
+    const before = previous.current;
+    previous.current = { id, older, last: newest?.id, run: active?.runId };
+    if (older || before.older || before.id !== id || !thread.current || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const sent = newest?.role === 'user' && newest.id !== before.last && (before.last || sending || active);
+    const started = active?.runId && active.runId !== before.run;
+    if (!sent && !started) return;
+    const turns = thread.current.querySelectorAll<HTMLElement>('article[data-slot=message]');
+    const enter = (element?: HTMLElement) => element?.animate?.([{ opacity: .45, translate: '0 5px' }, { opacity: 1, translate: '0 0' }], { duration: 200, easing: 'ease-out' });
+    if (sent) enter(Array.from(turns).findLast(row => row.classList.contains('message-user')));
+    if (started) enter(turns[turns.length - 1]);
+  }, [id, older, newest?.id, active?.runId, sending]);
   const last = active?.transcript?.at(-1);
   const lastOutput = last?.kind === 'tool' ? last.output : last && last.kind !== 'user' ? last.text : undefined;
   const contentKey = !conversation && !messages.length ? undefined : [messages.at(-1)?.id, active?.runId, active?.outputSequence, active?.liveReply?.length,

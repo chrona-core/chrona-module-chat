@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { ChevronDown, PanelTop, Columns2, Pin, Plus, Undo2, X } from 'lucide-react';
-import { Button, Input, Popover } from '@chrona/web-ui';
+import { Button, Input, Popover, useSelectionMotion } from '@chrona/web-ui';
 import { menu } from './workbench-controls';
 import { useTranslation } from '../locale';
 import type { ChatTabs } from '../controller/use-chat-tabs';
@@ -23,6 +23,23 @@ export function ChatTabBar({ tabs, rows, projects, conversation, subscribe, read
     if (!id) return t('新草稿 {0}', index + 1);
     return (conversation?.id === id && conversation.title) || summaries.get(id)?.title || t('正在读取对话…');
   }
+  const stripRef = useRef<HTMLDivElement>(null);
+  useSelectionMotion(stripRef, '.chat-tab[data-current=true]', current.key, true);
+  const positions = useRef(new Map<Element, number>());
+  useLayoutEffect(() => {
+    const strip = stripRef.current;
+    if (!strip || mobile) return;
+    const previous = positions.current;
+    const next = new Map<Element, number>();
+    const animate = previous.size > strip.childElementCount && !matchMedia('(prefers-reduced-motion: reduce)').matches;
+    for (const tab of Array.from(strip.children)) {
+      const left = tab.getBoundingClientRect().left + strip.scrollLeft;
+      next.set(tab, left);
+      const delta = (previous.get(tab) ?? left) - left;
+      if (animate && delta && tab.animate) tab.animate([{ translate: delta + 'px' }, { translate: '0px' }], { duration: 200, easing: 'ease-out' });
+    }
+    positions.current = next;
+  }, [mobile, tabs.open]);
   const drafts = useSyncExternalStore(subscribe, () => tabs.open.map(tab => read(tab.key) ? '1' : '0').join(''));
   useLayoutEffect(() => {
     const tab = active.current;
@@ -53,7 +70,7 @@ export function ChatTabBar({ tabs, rows, projects, conversation, subscribe, read
     .sort((a, b) => a.name.localeCompare(b.name) || (a.project || '').localeCompare(b.project || '')) : entries;
   return <nav className={mobile ? 'chat-mobile-tabs' : 'chat-tabs'} aria-label={t('已打开的对话')}>
     {mobile && <Input aria-label={t('搜索标签或项目')} placeholder={t('搜索标签或项目')} value={query} onChange={event => setQuery(event.target.value)} />}
-    <div className="chat-tab-strip">
+    <div ref={stripRef} className="chat-tab-strip">
       {!visible.length && <span role="status">{t('没有匹配的对话')}</span>}
       {visible.map(({ tab, index, name, project }, position) => {
         const selected = current.key === tab.key;
