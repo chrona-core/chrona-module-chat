@@ -1,14 +1,14 @@
 import type { chrona } from 'chrona';
 import { digest, stable, type ConversationStore } from './engine/store';
 import { bindDirectory, sameWorkspace, sameHost, supports } from './projects';
-import type { Conversation, ProviderList, WorkspaceReview, WorkspaceFiles } from './view-types';
+import type { Conversation, ProjectBinding, ProviderList, WorkspaceReview, WorkspaceFiles } from './view-types';
 
 type Args = { id: string; providerId?: string; path?: string; locality?: string; hostId?: string; action?: string; relative?: string; binding?: string; base?: string; requestKey?: string; confirmed?: boolean };
 const commit = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const segment = (value: string) => !!value && !['.', '..', '.git'].includes(value.toLowerCase()) && !/[/\\\p{Cc}\p{Cf}]/u.test(value);
 
 export async function workspaceTool(store: ConversationStore, tool: 'workspace' | 'worktree', input: Args,
-  call: typeof chrona.call, getProvider: (id: string) => Promise<ProviderList['items'][number]>) {
+  call: typeof chrona.call, getProvider: (id: string, declarationsOnly?: boolean) => Promise<ProviderList['items'][number]>) {
   let request: { key: string; intent: string } | undefined;
   if (tool === 'worktree') {
     if (input.confirmed !== true || !input.base || !commit.test(input.base) || !input.binding || !input.requestKey || !/^[a-zA-Z0-9_-]{1,100}$/.test(input.requestKey))
@@ -26,12 +26,24 @@ export async function workspaceTool(store: ConversationStore, tool: 'workspace' 
   const providerId = source?.settings.providerId ?? input.providerId;
   const path = source?.workspace?.path ?? input.path;
   if (!providerId || !path) throw Error('请选择提供方和工作目录');
-  const provider = await getProvider(providerId);
-  if (!supports(provider, 'workspace') || !provider.available) throw Error('当前节点不支持工作区操作');
-  const current = await bindDirectory(call, provider, path);
+  const list = tool === 'workspace' && input.action === 'list';
+  const declaration = await getProvider(providerId, list);
+  const direct = list && declaration.inspections?.some(item => item.scope === 'provider' && item.query === 'workspace' && item.version === 2);
+  const provider = list && !direct && !declaration.available ? await getProvider(providerId) : declaration;
+  if (!provider.capabilities.conversation || !supports(provider, 'workspace') || (!direct && !provider.available)) throw Error('当前节点不支持工作区操作');
   const workspace = source?.workspace;
-  if (workspace ? !sameWorkspace(workspace, current) : current.path !== path || current.hostId !== input.hostId || current.locality !== input.locality)
-    throw Error('工作目录已变化');
+  let current: ProjectBinding;
+  if (direct) {
+    const locality = workspace?.locality ?? input.locality;
+    const hostId = workspace?.hostId ?? input.hostId;
+    if (locality === 'remote' && hostId) current = { path, locality, hostId, hostName: '' };
+    else if (locality === 'local' && hostId === 'local') current = { path, locality, hostId, hostName: '' };
+    else throw Error('工作目录已变化');
+  } else {
+    current = await bindDirectory(call, provider, path);
+    if (workspace ? !sameWorkspace(workspace, current) : current.path !== path || current.hostId !== input.hostId || current.locality !== input.locality)
+      throw Error('工作目录已变化');
+  }
   const binding = digest(stable([input.id, current, provider.id, provider.moduleId, provider.hash, provider.revision]));
   function checkSource() {
     if (!source) return;
@@ -44,7 +56,7 @@ export async function workspaceTool(store: ConversationStore, tool: 'workspace' 
     if (action !== 'review' && action !== 'list') throw Error('无效的工作区操作');
     if (relative && (action !== 'list' || relative.length > 4096 || !relative.split('/').every(segment))) throw Error('无效的相对目录');
     const args = { path, action, ...(relative && { relative }), ...(action === 'review' && workspace?.worktree && { base: workspace.worktree.base }) };
-    const { data } = await call<{ data: WorkspaceReview & WorkspaceFiles }>('agent.inspect', { providerId, query: 'workspace', version: 1, args });
+    const { data } = await call<{ data: WorkspaceReview & WorkspaceFiles }>('agent.inspect', { providerId, query: 'workspace', version: direct ? 2 : 1, args: direct ? { ...args, locality: current.locality, hostId: current.hostId } : args });
     checkSource();
     if (typeof data?.truncated !== 'boolean') throw Error('工作区响应无效');
     const { head, patch, changes, entries, truncated } = data;

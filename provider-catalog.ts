@@ -152,9 +152,9 @@ export async function chatSettings(action = 'read', values?: Record<string, unkn
   },
  };
 }
-export async function getProvider(id: string | undefined) {
+export async function getProvider(id: string | undefined, declarationsOnly = false) {
  if (!id) throw new ModelError('invalid', '请选择目录所在节点的提供方');
- const result = await chrona.call('agent.providers', { id }) as ProviderList;
+ const result = await chrona.call('agent.providers', { id, ...(declarationsOnly && { declarationsOnly }) }) as ProviderList;
  const provider = result.items.find(item => item.id === id);
  if (!provider) throw new ModelError('not_found', '提供方不存在');
  return provider;

@@ -79,6 +79,16 @@ test('[CHAT-086] [CHAT-087] worktree intent stays bound across concurrent creati
     const run = (tool: 'workspace' | 'worktree', input: any) => workspaceTool(store, tool, { id, ...input }, call as any, async () => provider);
     await expect(run('workspace', { action: 'list', relative: '../outside' })).rejects.toThrow();
     expect(await run('workspace', { action: 'list' })).toEqual({ entries: [{ name: 'build', kind: 'directory', ignored: true }], truncated: false });
+    const queries: string[] = [];
+    await workspaceTool(store, 'workspace', { id, action: 'list' }, (async (_: string, args: any) => {
+      queries.push(args.query);
+      expect(args).toMatchObject({ version: 2, args: { path: '/repo', locality: 'remote', hostId: 'node' } });
+      return { data: { entries: [], truncated: false } };
+    }) as any, async (_, declarationsOnly) => {
+      expect(declarationsOnly).toBe(true);
+      return { ...provider, available: false, inspections: [...provider.inspections, { query: 'workspace', version: 2, scope: 'provider' }] };
+    });
+    expect(queries).toEqual(['workspace']);
     const { binding } = await run('workspace', { action: 'review' }) as any;
     const intent = { binding, base, confirmed: true, requestKey: 'key' };
     await expect(run('worktree', { ...intent, confirmed: false })).rejects.toThrow();

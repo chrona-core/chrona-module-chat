@@ -419,14 +419,22 @@
 .chat-tool-image { display: block; max-inline-size: min(100%, 320px); max-block-size: 220px; object-fit: contain; }
 
 .chat-task-main[hidden] { display: none; }
-.chat-file-tabs, .chat-file-tabs > div { display:flex; align-items:center; gap:2px; flex:none; }
-.chat-file-tabs { overflow-x:auto; min-width:0; border-block-end:1px solid var(--line); padding:4px; }
-.chat-file-tabs button[aria-pressed=true] { background:var(--accent-soft); color:var(--accent); }
-.chat-file-tabs > div button[aria-pressed] { display:block; max-width:min(16rem,45vw); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.chat-file-tabs > button:first-child { position:sticky; inset-inline-start:0; background:var(--surface); z-index:1; }
+.chat-file-pane { position:relative; display:flex; flex:1 1 0; flex-direction:column; min-width:0; border-inline-start:1px solid var(--line); background:var(--surface); }
+.chat-file-pane > .chrona-app-surface { display:flex; flex-direction:column; min-height:0; flex:1; overflow:auto; }
+.chat-file-divider { position:absolute; inset-block:0; inset-inline-start:-4px; width:8px; cursor:col-resize; touch-action:none; z-index:2; }
+.chat-file-divider:is(:hover,:focus-visible,:active) { background:linear-gradient(to right,transparent 3px,var(--accent) 3px 5px,transparent 5px); }
+.chat-file-tabs, .chat-file-strip, .chat-file-strip > div { display:flex; align-items:center; gap:2px; flex:none; min-width:0; }
+.chat-file-tabs { border-block-end:1px solid var(--line); padding:4px 6px; background:var(--surface-tint); }
+.chat-file-strip { flex:1; overflow-x:auto; scrollbar-width:thin; }
+.chat-file-strip > div { flex-shrink:0; border-radius:8px; transition:background var(--motion-hover); }
+.chat-file-strip > div:has([aria-pressed=true]) { background:var(--accent-soft); color:var(--accent); }
+.chat-file-strip button[aria-pressed] { max-width:min(16rem,42vw); overflow:hidden; white-space:nowrap; color:inherit; }
+.chat-file-strip button[aria-pressed] > :last-child:not(.ui-file-type) { overflow:hidden; text-overflow:ellipsis; }
 .chat-file-tabs svg { width:16px; height:16px; }
-.chat-file-pane { display:flex; flex:1; flex-direction:column; min-width:0; overflow:auto; padding:8px; border-inline-start:1px solid var(--line); }
-.chat-file-pane > .chrona-app-surface { display:flex; flex-direction:column; min-height:0; flex:1; }
+@media (prefers-reduced-motion:no-preference) {
+  .chat-file-pane { animation:chat-file-enter var(--motion-panel) var(--motion-ease); }
+  @keyframes chat-file-enter { from { opacity:.5; transform:translateX(6px); } }
+}
 .chat-task-workspace { display: flex; flex: 1; min-block-size: 0; min-inline-size: 0; }
 .chat-task-main { display: flex; flex: 1; flex-direction: column; min-inline-size: 0; min-block-size: 0; }
 .chat-task-inspector { flex: 0 0 clamp(300px, 30vw, 430px); min-inline-size: 0; overflow: auto; overscroll-behavior: contain; border-inline-start: 1px solid var(--line); background: var(--bg-surface); padding: 0 14px 14px; }

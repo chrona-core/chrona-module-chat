@@ -113,7 +113,9 @@ function Workbench({ drafts, side }: { drafts: ReturnType<typeof useDraftStorage
   useEffect(() => { if (!secondary && right) setRight(undefined); }, [secondary, right]);
   useEffect(() => { setHandoff(undefined); }, [id]);
   const jump = useRef<((messageId: string) => void) | null>(null);
-  const files = useFileTabs(JSON.stringify([tabs.storageKey,draftId,providerId,workspace?.locality,workspace?.hostId,workspace?.path]), desktop && !side && !secondary);
+  const workspaceProvider = eligible.find(item => item.id === providerId);
+  const fileScope = JSON.stringify([tabs.storageKey,draftId,providerId,workspace?.locality,workspace?.hostId,workspace?.path,workspaceProvider?.moduleId,workspaceProvider?.hash,workspaceProvider?.revision]);
+  const files = useFileTabs(fileScope, desktop && !side && !secondary);
   function openFileLink(href: string, provider?: string, run?: string) {
     const file = resolveFileLink(href, provider, run);
     if (!file) return false;
@@ -304,7 +306,6 @@ function Workbench({ drafts, side }: { drafts: ReturnType<typeof useDraftStorage
     }
     return [...files];
   }, [handoff?.run, latest, workspace, providerConfig]);
-  const workspaceProvider = eligible.find(item => item.id === providerId);
   const canInspect = workspace && workspaceProvider && !conversation?.origin && !conversation?.delegation && supports(workspaceProvider, 'workspace');
   const inspectSource = canInspect && workspace ? { id: draftId, providerId, workspace: conversation?.workspace ?? { ...workspace, projectId: null } } : undefined;
   const inspectionActions: [string, () => void][] = inspectSource ? [
@@ -383,7 +384,7 @@ function Workbench({ drafts, side }: { drafts: ReturnType<typeof useDraftStorage
     : catalog.isError ? <Alert>{catalog.error.message}</Alert>
     : !inspectSource || !workspaceProvider?.available || remoteOffline ? <Alert>{t('此对话或节点不支持浏览工作区。')}</Alert>
     : <InlineRenderer input={{ slot: 'files.workspace', view: 'tree', root: workspace.path,
-        scope: JSON.stringify([draftId, providerId, workspace.locality, workspace.hostId, workspace.path]),
+        scope: fileScope, activePath: files.activePath,
         label: workspaceLabel(t, workspace), insert: insertWorkspacePath,
         review: () => { if (drawer) closeExtensions(); setPanel({kind:'review'}); },
         list: relative => host.call('workspace', { id: inspectSource.id, providerId: inspectSource.providerId,
@@ -511,13 +512,13 @@ function Workbench({ drafts, side }: { drafts: ReturnType<typeof useDraftStorage
             {conversation.workspace.locality === 'local' ? <Laptop size={14} /> : <Server size={14} />}
             <WorkspacePath label={workspaceLabel(t, conversation.workspace)} onBrowse={inspectSource ? () => setPanel({ kind: 'files' }) : undefined} />
           </div>}
+          {files.restoreButton}
           {renderSidebar && !inspector && <Button className="chat-extension-toggle" ref={extensionToggle} size="icon-sm" variant="ghost" aria-expanded={extensions}
             aria-label={t('扩展面板')} title={t('扩展面板')} onClick={() => setExtensions(!extensions)}><PanelRight size={16} /></Button>}
         </div>
         {desktop && !side && <ChatTabBar {...tabProps} split={setRight} />}
         {conversation?.workspace?.worktree && <div className="chat-actions chat-column"><Button size="xs" variant="outline" disabled={!canInspect} onClick={() => setPanel({ kind: 'review' })}>{t('独立工作树')} · {conversation.workspace.worktree.base.slice(0, 10)}</Button></div>}
         {tabs.current.options?.emptyTools && !id && <div className="chat-receipt" role="status">{t('初始关闭 Chrona 应用工具，提供方自有工具不受此设置限制。')}</div>}
-        {files.bar}
         <div className="chat-task-workspace">
           <div className="chat-task-main" hidden={files.full}>
             {parentId && <div className="chat-parent-banner">
