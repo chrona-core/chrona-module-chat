@@ -133,7 +133,7 @@ export type Conversation = {
 };
 export type ConversationRunState = 'running' | 'waiting' | 'error';
 export type ConversationSummary = Pick<Conversation, 'id' | 'title' | 'pinned' | 'archived' | 'origin' | 'workspace' | 'updatedAt' | 'notifyCompletion'> & {
-  messageCount?: number; runState?: ConversationRunState; unread?: boolean; queuePaused?: boolean; needsCheck?: boolean;
+  providerId?: string; messageCount?: number; runState?: ConversationRunState; unread?: boolean; queuePaused?: boolean; needsCheck?: boolean;
 };
 export function needsAttention(row: ConversationSummary) {
   return row.runState === 'waiting' || !!row.needsCheck || !!row.queuePaused;

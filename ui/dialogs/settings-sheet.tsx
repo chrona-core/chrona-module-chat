@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Alert, Badge, Button, Card, Checkbox, Collapsible, EmptyState, Input, Select } from '@chrona/web-ui';
+import { FieldGroup, Alert, Badge, Button, Card, Checkbox, Collapsible, EmptyState, Input, Select } from '@chrona/web-ui';
 import { ChevronDown } from 'lucide-react';
 import { useTranslation } from '../../locale';
 import { defaultConfirmationTimeoutSeconds, targetKey } from '../../tool-selection';
@@ -58,8 +58,8 @@ export function ConversationSettingsForm({ conversation, catalog, effortOptions,
           return <Collapsible.Root key={`${app}:${!!query.trim()}`} defaultOpen={!!query.trim()}>
             <Collapsible.Trigger render={<Button type="button" variant="ghost" className="chat-tool-group-trigger" />}><span >{app}</span><span className="chat-muted">{count}/{entries.length}</span><ChevronDown data-icon="inline-end" /></Collapsible.Trigger>
             <Collapsible.Panel className="chat-tool-group-panel">
-              <fieldset className="chat-stack">
-                <legend className="sr-only">{t('{0} 的工具', app)}</legend>
+              <FieldGroup.Root className="chat-stack">
+                <FieldGroup.Legend className="sr-only">{t('{0} 的工具', app)}</FieldGroup.Legend>
                 <div className="chat-actions">
                   <Button type="button" size="sm" variant="outline" disabled={!additions.length} onClick={() => setValue([...value, ...additions.map(t => t.target)])}>{t("启用本组")}</Button>
                   <Button type="button" size="sm" variant="outline" disabled={!count} onClick={() => setValue(value.filter(t => !keys.has(targetKey(t))))}>{t("关闭本组")}</Button>
@@ -91,7 +91,7 @@ export function ConversationSettingsForm({ conversation, catalog, effortOptions,
                     </div>;
                   })}
                 </div>
-              </fieldset>
+              </FieldGroup.Root>
             </Collapsible.Panel>
           </Collapsible.Root>;
         })}

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { readImagePath } from './file-links';
 import { useTranslation } from './locale';
 import { ToolImage, type FileLinkClick } from './ui/thread/tool-trace';
-import { Alert, Badge, Button, Card, Checkbox, Collapsible, EmptyState } from '@chrona/web-ui';
+import { FieldGroup, Alert, Badge, Button, Card, Checkbox, Collapsible, EmptyState } from '@chrona/web-ui';
 import type { Conversation, ObservationScope, TranscriptItem } from './view-types';
 
 export type Api = <T = Conversation>(tool: string, args?: Record<string, unknown>) => Promise<T>;
@@ -10,7 +10,7 @@ type Action = (fn: () => Promise<void>) => Promise<void>;
 const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
 
 type HistoryItem = Exclude<TranscriptItem, { kind: 'user' }>;
-type HistoryPage = { status: 'available'; items: TranscriptItem[]; nextCursor: string | null; gaps: string[] }
+export type HistoryPage = { status: 'available'; items: TranscriptItem[]; nextCursor: string | null; gaps: string[] }
   | { status: 'expired' | 'unsupported' };
 
 export function TranscriptHistory({ api, id, runId, providerId, baseDir, onFileLink }: {
@@ -96,15 +96,15 @@ export function Scope({api, id, run, busy}: {api: Api; id: string; run: Action; 
     e.preventDefault(); const data = new FormData(e.currentTarget);
     void run(async () => setValue(await api<ObservationScope>('observation-scope', {conversationId:id, expectedRevision:value.revision, enabled:data.has('enabled'), excluded:data.has('excluded'), private:data.has('private')})));
   }} key={value.revision}>
-    <fieldset>
-      <legend className="sr-only">{t("学习权限")}</legend>
+    <FieldGroup.Root>
+      <FieldGroup.Legend className="sr-only">{t("学习权限")}</FieldGroup.Legend>
       <div className="chat-stack">
         <div className="chat-check"><Checkbox.Root id="chat-scope-enabled" name="enabled" defaultChecked={value.enabled}><Checkbox.Indicator>✓</Checkbox.Indicator></Checkbox.Root><label htmlFor="chat-scope-enabled">{t("允许 Mind 观察对话")}</label></div>
         <div className="chat-check"><Checkbox.Root id="chat-scope-excluded" name="excluded" defaultChecked={value.conversation?.excluded}><Checkbox.Indicator>✓</Checkbox.Indicator></Checkbox.Root><label htmlFor="chat-scope-excluded">{t("从学习范围排除此对话")}</label></div>
         <div className="chat-check"><Checkbox.Root id="chat-scope-private" name="private" defaultChecked={value.conversation?.private}><Checkbox.Indicator>✓</Checkbox.Indicator></Checkbox.Root><label htmlFor="chat-scope-private">{t("将此对话设为私密")}</label></div>
       </div>
       <div className="chat-end"><Button type="submit" disabled={busy}>{t("保存范围")}</Button></div>
-    </fieldset>
+    </FieldGroup.Root>
   </form>;
 }
 

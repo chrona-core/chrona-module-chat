@@ -13,8 +13,13 @@ export function useConversationRail(surface: RefObject<HTMLDivElement | null>, s
   rows: ConversationSummary[], id: string, openMobile: () => void) {
   const t = useTranslation();
   const [mode, setMode] = useState(() => localStorage.getItem(pref));
-  const [width, setWidth] = useState(() => clamp(Number(localStorage.getItem(widthKey)) || 248));
+  const [manual, setWidth] = useState(() => Number(localStorage.getItem(widthKey)) || undefined);
   const [space, setSpace] = useState(0);
+  const width = manual ? clamp(manual) : Math.max(224, Math.min(280, Math.round(space * .18)));
+  function resetWidth() {
+    setWidth(undefined);
+    try { localStorage.removeItem(widthKey); } catch {}
+  }
   const [peek, setPeek] = useState<'hover' | 'click'>();
   const timer = useRef<number | undefined>(undefined);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -56,7 +61,7 @@ export function useConversationRail(surface: RefObject<HTMLDivElement | null>, s
       if (floating && !list.contains(target) && !trigger.current?.contains(target) && !target.closest('[role=menu], [role=listbox], [role=dialog], [data-base-ui-portal]')) close();
     }
     function key(event: KeyboardEvent) {
-      if (event.defaultPrevented || event.isComposing || document.querySelector('[role=dialog], [role=menu], [role=listbox]')) return;
+      if (event.defaultPrevented || event.isComposing || Array.from(document.querySelectorAll('[role=dialog], [role=menu], [role=listbox]')).some(el => el.getClientRects().length && !el.closest('[hidden], [inert], [data-ending-style]'))) return;
       if (floating && event.key === 'Escape') {
         if (list.contains(document.activeElement)) trigger.current?.focus({ preventScroll: true });
         close();
@@ -115,9 +120,9 @@ export function useConversationRail(surface: RefObject<HTMLDivElement | null>, s
     {floating && <Button size="icon-sm" variant="ghost" title={label} aria-label={label} onClick={close}><PanelLeftClose size={16} /></Button>}
   </div>;
   const handle = docked && <div className="chat-rail-resize" role="separator" aria-label={t('会话列表宽度')} aria-orientation="vertical" tabIndex={0}
-    aria-valuemin={200} aria-valuemax={400} aria-valuenow={width} onDoubleClick={() => resize(248)}
+    aria-valuemin={200} aria-valuemax={400} aria-valuenow={width} onDoubleClick={() => resetWidth()}
     onKeyDown={event => {
-      if (event.key === 'Home') resize(248);
+      if (event.key === 'Home') resetWidth();
       else if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') resize(width + (event.key === 'ArrowLeft' ? -8 : 8));
       else return;
       event.preventDefault();
@@ -130,7 +135,7 @@ export function useConversationRail(surface: RefObject<HTMLDivElement | null>, s
       if (drag.current === undefined) return;
       const next = event.clientX - drag.current;
       drag.current = undefined;
-      if (next < 160) { setWidth(clamp(Number(localStorage.getItem(widthKey)) || 248)); choose('true'); }
+      if (next < 160) { setWidth(Number(localStorage.getItem(widthKey)) || undefined); choose('true'); }
       else resize(next);
     }} onLostPointerCapture={() => { drag.current = undefined; }} />;
   return { button, badge, summary, controls, handle, close, floating, docked, width,

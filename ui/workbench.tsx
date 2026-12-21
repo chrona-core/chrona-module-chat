@@ -1,7 +1,7 @@
 import { Activity, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { FolderPlus, Laptop, List, PanelRight, Server, Settings, X } from 'lucide-react';
 import {
-  Alert, AlertDialog, Badge, Button, Dialog, FilterablePicker, InlineRenderer, Input,
+  Alert, AlertDialog, Badge, CheckControl, Disclosure, Button, Dialog, FilterablePicker, InlineRenderer, Input,
   Sheet, SplitWorkspace, WorkspaceHeader, defineChronaPage,
   useLocale, useLocation, useModuleQuery, useModuleHost, Textarea, type ChatAction,
 } from '@chrona/web-ui';
@@ -441,9 +441,9 @@ function Workbench({ drafts, side }: { drafts: ReturnType<typeof useDraftStorage
       {run.providerId} · {run.stopConfirmed ? t('已停止') : run.executionError || run.error ? t('执行未完成') : run.observedStatus === 'finished' ? t('已完成') : run.observedStatus ?? t('查看执行记录')}
       {' · '}{t('{0} 次工具调用', run.transcript?.filter(item => item.kind === 'tool').length ?? 0)}
     </Button>)}
-    {!!conversation.operations.length && <details><summary>{t('执行详情')}</summary>
+    {!!conversation.operations.length && <Disclosure title={t('执行详情')}>
       {[...conversation.operations].reverse().map(op => <p key={op.key}>{op.kind} · {op.status}{(op.error ?? op.recoveryNotice) && <> · {op.error ?? op.recoveryNotice}</>}</p>)}
-    </details>}
+    </Disclosure>}
   </div>;
   const directoryStatus = catalog.isError
     ? <Alert>{catalog.error.message} <Button onClick={() => void catalog.refetch()}>{t('重试')}</Button></Alert>
@@ -475,7 +475,7 @@ function Workbench({ drafts, side }: { drafts: ReturnType<typeof useDraftStorage
     const archiveConversations = new FormData(event.currentTarget).has('archive');
     void action('project', async () => { await changeProject({ action: 'remove', id: targetProject.id, confirmed: true, archiveConversations }); setPanel(undefined); });
   }}><p>{t('删除项目分组会保留对话和目录。')}</p>
-    <label><input type="checkbox" name="archive" /> {t('同时归档该项目下的对话')}</label>
+    <CheckControl className="chat-check" name="archive">{t('同时归档该项目下的对话')}</CheckControl>
     <div className="chat-actions"><Button type="button" variant="outline" onClick={() => setPanel(undefined)}>{t('取消')}</Button><Button type="submit" variant="danger" loading={pending.project}>{t('删除项目')}</Button></div>
   </form>;
   const confirm = panel?.kind === 'delete' || panel?.kind === 'context';
@@ -483,7 +483,7 @@ function Workbench({ drafts, side }: { drafts: ReturnType<typeof useDraftStorage
   const other = workspace && rows.find(row => row.id !== id && (row.runState === 'running' || row.runState === 'waiting') &&
     sameWorkspace(workspace, row.workspace ?? undefined));
   const recipient = catalog.data?.providers.find(provider => provider.id === handoff?.target?.providerId);
-  const tabProps = { tabs, preload, rows, conversation, subscribe: subscribeDraft, read: readDraft };
+  const tabProps = { tabs, preload, rows, projects, conversation, subscribe: subscribeDraft, read: readDraft };
   return <div className={secondary ? 'chat-panes' : 'chat-single'}><div ref={surface} {...files.dropTarget} className="chat-layout" data-side={!!side} data-peek={rail.floating}
     style={{ '--chat-rail-width': rail.width + 'px' } as React.CSSProperties} {...rail.gesture}>
     {rail.handle}

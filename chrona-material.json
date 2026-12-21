@@ -87,7 +87,6 @@
     "ui/thread/tool-batch.bun.test.ts",
     "ui/thread/tool-batch.ts",
     "ui/thread/tool-trace.tsx",
-    "ui/thread/trace.tsx",
     "ui/workbench-controls.tsx",
     "ui/workbench.tsx",
     "ui/file-tabs.tsx",
@@ -98,11 +97,11 @@
   "artifacts": [
     {
       "path": "dist/ui.js",
-      "sha256": "ae6d377a0c3b9ef425e7fe06dce6712c3f187a3bae8b201cd03d60074405b416"
+      "sha256": "421c6fdf8d174c5d14f38134e6891585df291409cc5a4ab18aefe293472c45c6"
     },
     {
       "path": "dist/ui.css",
-      "sha256": "296aad9e5534fe23907370b30c176a67c8286f72516cef06b052a9d767908637"
+      "sha256": "3a63c767c4264c917a0db239e5fce3d063294922b64fa04c0fa1031c11c6eb22"
     }
   ],
   "build": {

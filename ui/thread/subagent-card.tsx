@@ -5,7 +5,7 @@ import { useTranslation } from '../../locale';
 import type { SubagentProjection } from '../../view-types';
 import { subagentGroupStatus } from './run-transcript';
 import { canStopTask, isActiveTask, latestTaskProgress, orderTasks, statusLabels, subscribeTaskClock } from './subagent-tasks';
-import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceLine } from './trace';
+import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceLine } from '@chrona/web-ui';
 
 export type TaskActions = {
   inspect(item: SubagentProjection): void;

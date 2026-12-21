@@ -2,8 +2,10 @@ import { useVirtualizer, observeElementOffset } from '@tanstack/react-virtual';
 import { useCallback, useImperativeHandle, useLayoutEffect, useMemo, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from '../../locale';
 import { Quote } from 'lucide-react';
-import { useModuleHost, Button, ConversationKit, DecisionCard, InlineRenderer, Input, Textarea } from '@chrona/web-ui';
-import type { Attachment, ChatMessage, Conversation, Run } from '../../view-types';
+import { useModuleHost, Button, AttachmentTrigger, Questionnaire, ConversationKit, DecisionCard, InlineRenderer, Input, Textarea } from '@chrona/web-ui';
+import { useQuery } from '@tanstack/react-query';
+import type { HistoryPage } from '../../panels';
+import type { Attachment, ChatMessage, Conversation, Run, TranscriptItem } from '../../view-types';
 
 import { latestUsage } from '../../controller/provider-telemetry';
 import { CopyReplyButton, MessageFooter } from './message-footer';
@@ -31,15 +33,19 @@ function Question({ item, disabled, answer }: { item: NonNullable<Run['interacti
   </> : <span role="status">{item.status === 'answered' ? t(submission ? '已确认提交' : '已允许调用') : item.status === 'expired' ? t('确认已超时') : item.status === 'cancelled' ? t(submission ? '已取消提交' : '已拒绝调用') : t('确认已结束')}</span>} />;
   const options = question.method === 'confirm' ? [t('确认'), t('否')] : question.method === 'select' ? question.options : null;
   return <DecisionCard title={question.title} description={question.message}>
-    <form className="chat-stack" onSubmit={event => {
+    <Questionnaire.Root className="chat-stack" onSubmit={event => {
       event.preventDefault();
       const value = String(new FormData(event.currentTarget).get('answer') ?? '');
       answer({ decision: 'submit', value: question.method === 'confirm' ? value === '0' : options ? Number(value) : value });
     }}>
-      {options ? <fieldset>{options.map((option, index) => <label className="chat-check" key={index}><input type="radio" name="answer" value={index} required disabled={disabled} />{option}</label>)}</fieldset> :
+      {options ? <Questionnaire.Item name="answer" required disabled={disabled} aria-label={question.title || t('回答')}>
+        <Questionnaire.Choices>{options.map((option, index) => <Questionnaire.Choice className="chat-check" key={index} value={String(index)}>
+          <Questionnaire.ChoiceInput className="ui-radio" /><Questionnaire.ChoiceLabel>{option}</Questionnaire.ChoiceLabel>
+        </Questionnaire.Choice>)}</Questionnaire.Choices>
+      </Questionnaire.Item> :
         question.method === 'editor' ? <Textarea aria-label={t('回答')} name="answer" defaultValue={question.prefill} disabled={disabled} /> : <Input aria-label={t('回答')} name="answer" defaultValue={question.prefill} disabled={disabled} />}
       <div className="chat-actions"><Button type="submit" size="sm" disabled={disabled}>{t('提交回答')}</Button><Button type="button" variant="outline" size="sm" disabled={disabled} onClick={() => answer({decision:'cancel'})}>{t('取消提问')}</Button></div>
-    </form>
+    </Questionnaire.Root>
   </DecisionCard>;
 }
 
@@ -60,6 +66,40 @@ function needsWindow(history: ChatMessage[]) {
 }
 
 export const followThreshold = 24;
+
+function ArchivedTurn({ id, message, version, render }: {
+  id: string; message: ChatMessage; version?: string; render(message: ChatMessage, notice?: ReactNode): ReactNode;
+}) {
+  const host = useModuleHost(), t = useTranslation();
+  const runId = message.run!.runId!;
+  const archive = useQuery({
+    queryKey: ['chrona-module', host.moduleId, host.hash, 'archive', id, runId, version],
+    staleTime: Infinity, gcTime: 60_000, retry: false,
+    queryFn: async ({ signal }) => {
+      const transcript: TranscriptItem[] = [];
+      let cursor: string | undefined, gaps = 0;
+      do {
+        signal.throwIfAborted();
+        const page: HistoryPage = await host.call<HistoryPage>('transcript-page', { id, runId, archive: true, cursor });
+        if (page.status !== 'available' || page.nextCursor && page.nextCursor === cursor) throw Error('Archive unavailable');
+        transcript.push(...page.items);
+        gaps += page.gaps.length;
+        cursor = page.nextCursor ?? undefined;
+      } while (cursor);
+      return { transcript, gaps };
+    },
+  });
+  if (!archive.data) return render(message, archive.isError ? <div role="alert">
+    {t('无法读取这页执行记录。')} <Button size="sm" variant="outline" onClick={() => void archive.refetch()}>{t('重试读取')}</Button>
+  </div> : <div role="status" className="chat-muted">{t('正在读取执行记录…')}</div>);
+  const { transcript, gaps } = archive.data;
+  // An oversized final text can be absent even when earlier progress was restored.
+  const last = transcript.findLast(item => item.kind === 'text' && !item.thinking);
+  const keepPreview = gaps && message.text && last?.kind === 'text' && !last.text.startsWith(message.text);
+  const items = keepPreview ? [...transcript, { kind: 'text' as const, text: message.text, messageId: message.id }] : transcript;
+  return render({ ...message, run: { ...message.run, transcript: items } },
+    gaps ? <div role="status" className="chat-muted">{t('有 {0} 处记录无法读取。', gaps)}</div> : null);
+}
 
 function MessageDetail({ id, seq }: { id: string; seq: number }) {
   const t = useTranslation(), host = useModuleHost();
@@ -236,12 +276,19 @@ export function Thread({ followKey, jump, focusComposer, inputIndex: tailInputs,
   const renderUser = (message: ChatMessage, at = message.at) => <UserBubble key={message.id} author={t('你')} time={at} actions={quoteButton(message, message.text)}>
     {message.text && <p className="chat-user-text">{message.text}</p>}
     {message.abbreviated && id && message.seq && <MessageDetail id={id} seq={message.seq} />}
-    {message.attachments?.map(file => <Button key={file.id} variant="outline" size="sm" className="chat-thumbnail" onClick={() => events.current.showImage(file)}><img src={contentUrl(file)} alt="" />{file.name}</Button>)}
+    {message.attachments?.map(file => <AttachmentTrigger key={file.id} className="chat-thumbnail" onClick={() => events.current.showImage(file)}><img src={contentUrl(file)} alt="" />{file.name}</AttachmentTrigger>)}
     {receipt(message.id)}
   </UserBubble>;
   function renderTurn(message: ChatMessage) {
-    const running = active && message.run === active;
     if (message.role === 'user') return renderUser(message);
+    if (message.abbreviated && id && message.seq && message.run?.runId) {
+      const version = (older ?? conversation)?.window?.versions[message.seq - first];
+      return <ArchivedTurn key={message.id} id={id} message={message} version={version} render={renderAssistant} />;
+    }
+    return renderAssistant(message);
+  }
+  function renderAssistant(message: ChatMessage, notice?: ReactNode) {
+    const running = active && message.run === active;
     const inputs = message.run && runUserMessages(message.run, inputIndex);
     const blocks = running ? activeBlocks : message.run?.transcript ? runTranscriptBlocks(message.run.transcript) : [];
     const copyable = runPlainText(message.run, message.text, blocks);
@@ -259,6 +306,7 @@ export function Thread({ followKey, jump, focusComposer, inputIndex: tailInputs,
           const input = inputs?.confirmed.get(item);
           return input && <div className="chat-run-user">{renderUser(input, item.at || input.at)}</div>;
         }} /> : plain}
+      {notice}
       {running && progress && <ReplyStatus label={progress} />}
       {message.run?.interactions?.filter(item => item.status === 'pending' ? running : item.source === 'tool-confirmation').map(item => <div key={item.id} id={running && item.status === 'pending' ? 'chat-question-' + item.id : undefined} tabIndex={-1}>
         <Question item={item} disabled={!running || answering(item.id)} answer={answer.bind(null, item.id)} />
@@ -266,7 +314,7 @@ export function Thread({ followKey, jump, focusComposer, inputIndex: tailInputs,
       {message.abbreviated && id && message.seq && <MessageDetail id={id} seq={message.seq} />}
       <div className="chat-reply-actions"><CopyReplyButton text={copyable} outputs={outputs} />{quoteButton(message, copyable)}</div>
       {!running && <>
-      {message.attachments?.map(file => <Button key={file.id} variant="outline" size="sm" className="chat-thumbnail" onClick={() => events.current.showImage(file)}><img src={contentUrl(file)} alt="" />{file.name}</Button>)}
+      {message.attachments?.map(file => <AttachmentTrigger key={file.id} className="chat-thumbnail" onClick={() => events.current.showImage(file)}><img src={contentUrl(file)} alt="" />{file.name}</AttachmentTrigger>)}
       {inputs?.unconfirmed.map(input => <div key={input.id} className="chat-receipt"><strong>{t('未确认插入')}</strong> <span className="chat-user-text">{input.text}</span>{receipt(input.id)}</div>)}
       <MessageFooter usage={latestUsage(message.run)} />
       {receipt(message.id)}

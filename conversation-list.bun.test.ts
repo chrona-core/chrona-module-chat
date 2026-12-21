@@ -147,6 +147,7 @@ test('[CHAT-057] list combines keyword, status, unread, archive, project, provid
   const page = await list(chat, args);
   expect(page.items.map(row => row.id)).toEqual(['match', 'title', 'user', 'error'].map(name => ids.get(name)!).sort());
   expect(page.items.every(row => row.unread && row.lastCompletedReplyAt === t2)).toBe(true);
+  expect(page.items.every(row => row.providerId === 'pi')).toBe(true);
   expect(page.nextCursor).toBeNull();
   const { items: running } = await list(chat, { query: 'RELEASE', statuses: ['waiting', 'running'] });
   expect(running.map(row => row.id)).toEqual(['running', 'waiting'].map(name => ids.get(name)!).sort());

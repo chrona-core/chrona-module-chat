@@ -1,15 +1,15 @@
-import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from 'react';
-import { Columns2, Pin, Plus, Undo2, X } from 'lucide-react';
-import { Button } from '@chrona/web-ui';
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { ChevronDown, PanelTop, Columns2, Pin, Plus, Undo2, X } from 'lucide-react';
+import { Button, Input, Popover } from '@chrona/web-ui';
 import { menu } from './workbench-controls';
 import { useTranslation } from '../locale';
 import type { ChatTabs } from '../controller/use-chat-tabs';
-import type { ConversationSummary } from '../view-types';
+import type { ConversationSummary, Project } from '../view-types';
 
-export function ChatTabBar({ tabs, rows, conversation, subscribe, read, mobile, split, dismiss, preload }: {
+export function ChatTabBar({ tabs, rows, projects, conversation, subscribe, read, mobile, split, dismiss, preload }: {
   conversation?: { id: string; title: string } | null;
   preload(id: string): void; mobile?: boolean; split?(id: string): void; dismiss?(): void;
-  tabs: ChatTabs; rows: ConversationSummary[]; subscribe(fn: () => void): () => void; read(key: string): string;
+  tabs: ChatTabs; projects: Project[]; rows: ConversationSummary[]; subscribe(fn: () => void): () => void; read(key: string): string;
 }) {
   const t = useTranslation();
   const active = useRef<HTMLDivElement>(null);
@@ -26,7 +26,7 @@ export function ChatTabBar({ tabs, rows, conversation, subscribe, read, mobile, 
   const drafts = useSyncExternalStore(subscribe, () => tabs.open.map(tab => read(tab.key) ? '1' : '0').join(''));
   useLayoutEffect(() => {
     const tab = active.current;
-    if (!tab) return;
+    if (!tab || mobile) return;
     const reveal = () => tab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     reveal();
     if (mobile) return;
@@ -40,15 +40,28 @@ export function ChatTabBar({ tabs, rows, conversation, subscribe, read, mobile, 
     }
     return () => observer.disconnect();
   }, [current.key, mobile, tabs.open.length]);
+  const [query, setQuery] = useState('');
+  const [showAll, setShowAll] = useState(false);
+  const projectNames = new Map(projects.map(project => [project.id, project.name]));
+  const entries = tabs.open.map((tab, index) => {
+    const project = tab.id && summaries.get(tab.id)?.workspace?.projectId;
+    const name = project ? projectNames.get(project) || t('项目不可用') : t('未归项目');
+    return { tab, index, name, project };
+  });
+  const visible = mobile ? entries.filter(({ tab, index, name }) =>
+    (tabTitle(tab.id, index) + ' ' + name).toLowerCase().includes(query.trim().toLowerCase()))
+    .sort((a, b) => a.name.localeCompare(b.name) || (a.project || '').localeCompare(b.project || '')) : entries;
   return <nav className={mobile ? 'chat-mobile-tabs' : 'chat-tabs'} aria-label={t('已打开的对话')}>
+    {mobile && <Input aria-label={t('搜索标签或项目')} placeholder={t('搜索标签或项目')} value={query} onChange={event => setQuery(event.target.value)} />}
     <div className="chat-tab-strip">
-      {tabs.open.map((tab, index) => {
+      {!visible.length && <span role="status">{t('没有匹配的对话')}</span>}
+      {visible.map(({ tab, index, name, project }, position) => {
         const selected = current.key === tab.key;
         const row = tab.id ? summaries.get(tab.id) : undefined;
         const title = tabTitle(tab.id, index);
         const state = row?.needsCheck || row?.queuePaused ? 'waiting' : row?.runState;
         const status = row?.needsCheck ? t('执行待核对') : row?.queuePaused ? t('队列已暂停') : state === 'running' ? t('执行中') : state === 'waiting' ? t('需要你回复') : state === 'error' ? t('执行未完成') : '';
-        return <div className="chat-tab" ref={selected ? active : undefined} data-current={selected} key={tab.key} draggable={!mobile}
+        return [mobile && (!position || project !== visible[position - 1]?.project) && <h3 key={'heading:' + project}>{name}</h3>, <div className="chat-tab" ref={selected ? active : undefined} data-current={selected} key={tab.key} draggable={!mobile}
           onDragStart={event => {
             moving.current = tab.key;
             event.dataTransfer.effectAllowed = 'move';
@@ -79,15 +92,21 @@ export function ChatTabBar({ tabs, rows, conversation, subscribe, read, mobile, 
           {split && tab.id && !selected && <Button type="button" size="icon-sm" variant="ghost" aria-label={t('在右侧打开 {0}', title)} title={t('在右侧打开 {0}', title)} onClick={() => { tabs.retain(tab.key); split(tab.id!); }}><Columns2 /></Button>}
           {(mobile || tab.pinned) && <Button type="button" size="icon-sm" variant="ghost" aria-label={t('固定标签')} aria-pressed={!!tab.pinned} onClick={() => tabs.togglePin(tab)}><Pin /></Button>}
           {!tab.pinned && <Button type="button" size="icon-sm" variant="ghost" aria-label={t('关闭标签 {0}', title)} title={t('关闭标签 {0}', title)} onClick={() => tabs.close(tab.key)}><X /></Button>}
-        </div>;
+        </div>];
       })}
     </div>
     <Button type="button" size="xs" variant="ghost" aria-label={t('新建标签')} title={t('新建标签')} onClick={() => { tabs.create(); dismiss?.(); }}><Plus /></Button>
+    {!mobile && <Popover.Root open={showAll} onOpenChange={setShowAll}>
+      <Popover.Trigger render={<Button className="chat-tabs-count" size="xs" variant="ghost" />} aria-label={t('全部标签')} title={t('全部标签')}><PanelTop aria-hidden />{tabs.open.length}<ChevronDown aria-hidden /></Popover.Trigger>
+      <Popover.Portal><Popover.Positioner className="ui-menu-position" align="end" sideOffset={6}>
+        <Popover.Popup className="ui-select-popup chat-all-tabs">
+          <ChatTabBar {...{ tabs, rows, projects, conversation, subscribe, read, preload }} mobile dismiss={() => setShowAll(false)} />
+        </Popover.Popup>
+      </Popover.Positioner></Popover.Portal>
+    </Popover.Root>}
     {!mobile && menu(t('标签操作'), [
       [t(current.pinned ? '取消固定标签' : '固定标签'), () => tabs.togglePin(current)],
       [t('关闭其他标签'), tabs.closeOthers, !tabs.open.some(tab => tab.key !== current.key && !tab.pinned)],
-      ...tabs.open.map((tab, index) => [String(index + 1) + ' · ' + tabTitle(tab.id, index),
-        () => tabs.activate(tab)] as [string, () => void]),
     ])}
     {lastClosed && <Button type="button" size="xs" variant="ghost" aria-label={t('恢复关闭的标签')} title={t('恢复关闭的标签')} onClick={() => { tabs.activate(lastClosed); dismiss?.(); }}><Undo2 /></Button>}
   </nav>;

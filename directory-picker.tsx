@@ -1,6 +1,6 @@
 import { useEffect, useId, useState } from 'react';
 import { ArrowUp, Check, ChevronRight, Folder, Laptop, Pencil, Server } from 'lucide-react';
-import { Badge, Button, Checkbox, FilterablePicker, Input, Select } from '@chrona/web-ui';
+import { Badge, Button, CheckControl, Checkbox, FilterablePicker, Input, Select } from '@chrona/web-ui';
 import { useTranslation } from './locale';
 import { sameHost, supports } from './projects';
 import type { Api } from './panels';
@@ -167,10 +167,7 @@ export function ProjectSettings({ project, catalog, busy, save }: {
         })}
       </div>
     </div>}
-    <label className="chat-check">
-      <input name="allowDelegation" type="checkbox" defaultChecked={project.allowDelegation === true} />
-      {t('允许子代理在此项目目录内运行')}
-    </label>
+    <CheckControl className="chat-check" name="allowDelegation" defaultChecked={project.allowDelegation === true}>{t('允许子代理在此项目目录内运行')}</CheckControl>
     <Button type="submit" variant="primary" loading={busy}>{t('保存')}</Button>
   </form>;
 }

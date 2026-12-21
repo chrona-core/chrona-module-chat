@@ -1,4 +1,4 @@
-import { useLocale } from '@chrona/web-ui';
+import { Button, Popover, ContextMeter, useLocale } from '@chrona/web-ui';
 import { useTranslation } from '../../locale';
 
 export function ProviderHud({ context, cost, complete }: {
@@ -10,10 +10,17 @@ export function ProviderHud({ context, cost, complete }: {
   const number = new Intl.NumberFormat(locale, { notation: 'compact', maximumFractionDigits: 1 });
   const usd = new Intl.NumberFormat(locale, { style: 'currency', currency: 'USD', maximumFractionDigits: 4 });
   return <div className="chat-provider-hud chat-muted">
-    {context && <span>
-      <meter max={context.window} value={context.used} aria-label={t('上下文占用')} />{' '}
-      {t('上下文占用')} {number.format(context.used)} / {number.format(context.window)} ({Math.round(100 * context.used / context.window)}%)
-    </span>}
-    {cost !== undefined && <span>{t(complete ? '会话估算' : '已知费用')} {usd.format(cost)}</span>}
+    {context && context.window > 0 && <Popover.Root>
+      <Popover.Trigger render={<Button variant="ghost" size="xs" />} aria-label={t('上下文占用')}>
+        <span className="chat-context-label">{t('上下文')}</span><ContextMeter max={context.window} value={context.used} aria-label={t('上下文占用')} />
+      </Popover.Trigger>
+      <Popover.Portal><Popover.Positioner side="top" sideOffset={6} className="ui-menu-position">
+        <Popover.Popup className="ui-select-popup chat-context-details">
+          {t('上下文占用')} {number.format(context.used)} / {number.format(context.window)} ({Math.round(100 * context.used / context.window)}%)
+          {cost !== undefined && <div>{t(complete ? '会话估算' : '已知费用')} {usd.format(cost)}</div>}
+        </Popover.Popup>
+      </Popover.Positioner></Popover.Portal>
+    </Popover.Root>}
+    {!context && cost !== undefined && <span>{t(complete ? '会话估算' : '已知费用')} {usd.format(cost)}</span>}
   </div>;
 }

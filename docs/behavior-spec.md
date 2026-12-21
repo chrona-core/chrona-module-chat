@@ -104,7 +104,7 @@
 | CHAT-081 | 普通 Web 对话正在运行 | 排队、编辑、上移、移除、立即补充、暂停或继续纯文本 | 服务端持久保存，正常完成后按版本领取，立即补充绑定当前 Run，拒绝时恢复原项并暂停，原键核对，保留新草稿 | 旧版本拒绝，停止、失败、断线、设置变化或结果不明时暂停后续项 | Unit reconcile.bun.test.ts，Browser integration/chat-recovery.browser-test.ts | tested |
 | CHAT-092 | V1 升级 | 内核离线运行发行材料中的 migrate.ts | 副本转换后重开 V2，配置与附件引用保留 | 非法库和版本拒绝，原始备份不变 | internal/migrate-chat.test.ts | tested |
 | CHAT-091 | 新版私有数据库 | 追加、修改草稿、恢复、查历史及大正文 | SQL 按序号定位，跨重启版本稳定；仅写变更记录 | 事务失败不留半条消息，不自动转换旧库 | storage.bun.test.ts | tested |
-| CHAT-090 | 长会话和超大工具结果 | 翻页、回到最新、断线补读 | 按窗口版本补齐变更，无重复或静默丢失，超大正文分段查看 | 不传恢复基线，单次超限不关闭实例 | message-window.bun.test.ts、Web/chat-viewport.browser-test.ts | tested |
+| CHAT-090 | 长会话和超大工具结果 | 翻页、回到最新、断线补读 | 按窗口版本补齐变更，精简助手消息自动按序加载本地归档的正文与工具轨迹，保留预览与分段原文，失败可重试，缺口可见 | 不传恢复基线，单次超限不关闭实例 | message-window.bun.test.ts、Web/chat-viewport.browser-test.ts | tested |
 | CHAT-083 | 手机视口已有多个标签 | 点顶部数量切换、关闭和恢复 | 保留各标签的草稿和任务 | 仅切换不产生执行 | Browser integration/chat-interactions.browser-test.ts | tested |
 | CHAT-084 | 桌面已打开多个会话 | 在右侧打开已有会话，左侧发送或停止 | 右侧仍可回答原问题，停止核对绑定左侧原请求 | 缩窄时退出分屏，不停止任务 | Browser integration/chat-interactions.browser-test.ts | tested |
 | CHAT-085 | 同节点目录并行或已有归档回复 | 检查目录风险、审查最近一轮并选择转交目标 | 创建可编辑的独立草稿，明确发送后才启动，初始关闭应用工具 | 不传递权限和附件，文件引用不证明变更归属 | Browser integration/chat-interactions.browser-test.ts | tested |

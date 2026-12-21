@@ -159,7 +159,7 @@ export class ConversationStore {
       const latestCompletedReply = stats.latest;
       const unread = !!latestCompletedReply && latestCompletedReply.id !== _readReplyId;
       const needsCheck = operations?.some(op => ['unknown', 'unconfirmed', 'version-blocked'].includes(op.status));
-      const summary = { ...c, ...(queuePaused && { queuePaused }), ...(needsCheck && { needsCheck }), messageCount: row.total,
+      const summary = { ...c, ...(_settings?.providerId && { providerId: _settings.providerId }), ...(queuePaused && { queuePaused }), ...(needsCheck && { needsCheck }), messageCount: row.total,
         ...(runState ? { runState } : {}), ...(unread ? { unread } : {}) };
       yield { summary, conversation, contains: (query: string) => this.history.contains(c.id, query), completedAt: latestCompletedReply?.at ?? null };
     }

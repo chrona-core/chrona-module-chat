@@ -5,7 +5,7 @@ import { toolArgsSummary } from '../../tool-arguments';
 import type { SubagentProjection } from '../../view-types';
 import { TaskElapsed, type TaskActions } from './subagent-card';
 import { canStopTask, isActiveTask, latestTaskProgress, statusLabels, taskTrace } from './subagent-tasks';
-import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceLine } from './trace';
+import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceLine } from '@chrona/web-ui';
 
 const statusMarks = { queued: '◷', running: '●', waiting: '▲', completed: '✓', failed: '!', cancelled: '–' } as const;
 

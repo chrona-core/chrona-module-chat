@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react';
-import { Check, ChevronDown, Paperclip, Send, Square, X } from 'lucide-react';
-import { Alert, Button, CodeBlock, Dialog, ConversationKit, type ChatAction, DropdownMenu, InlineRenderer, Textarea, useModuleQuery } from '@chrona/web-ui';
+import { Check, ChevronDown, Paperclip, ArrowUp, Square, X } from 'lucide-react';
+import { Attachment as AttachmentView, AttachmentGroup, AttachmentAction, AttachmentTrigger, InputGroupTextarea, InputGroupButton, Alert, Button, CodeBlock, Dialog, ConversationKit, type ChatAction, DropdownMenu, InlineRenderer, Textarea, useModuleQuery } from '@chrona/web-ui';
 import { useTranslation } from '../../locale';
 import { sessionSuggestions } from '../../controller/session-suggestions';
 import type { Attachment, CommandTarget, Conversation, ProjectBinding, ProviderConfig, ProviderList } from '../../view-types';
@@ -157,10 +157,6 @@ export function ChatComposer({ hud, pendingInputs, id, conversation, workspace, 
       <Button type="button" variant="outline" size="xs" disabled={sendBlocked || !!attachments?.length} onClick={() => changeQueue('add')}>{t('排到下一轮')}</Button>
     </div>}
     <div className="chat-pending-inputs">{pendingInputs}</div>
-    {!!attachments?.length && <div className="chat-actions chat-draft-files">{attachments.map(file => <span key={file.id} className="chat-actions">
-      <Button className="chat-thumbnail" size="sm" variant="outline" onClick={() => showImage(file)}><img src={contentUrl(file)} alt="" />{file.name}</Button>
-      <Button variant="ghost" size="xs" aria-label={`${t('移除附件')} · ${file.name}`} disabled={!!active || pending[`detach:${file.id}`]} onClick={() => detach(file)}><X /></Button>
-    </span>)}</div>}
     {remoteOffline && workspace && <Alert>{t('远端节点 {0} 当前离线，无法发送新消息。', workspace.hostName)} {offlineReason}
       <Button variant="ghost" size="sm" loading={probing} onClick={retry}>{t('重试探测')}</Button></Alert>}
     {supplement && !stopping && questions.length > 0 && <Button size="sm" variant="outline" type="button" onClick={() => {
@@ -214,13 +210,17 @@ export function ChatComposer({ hud, pendingInputs, id, conversation, workspace, 
       </div>)}
     </div>}
     {stopping && <div role="status" className="chat-receipt">{t(stopUnknown && !pending[`stop:${id}`] ? '暂时无法确认执行是否停止。' : '正在停止')}</div>}
-    <ComposerBox hint={selected ? t('↑↓ 选择 · Tab 补全 · Esc 关闭') : stopping ? t('正在停止') : t(supplement ? 'Enter 补充 · Shift+Enter 换行' : 'Enter 发送 · Shift+Enter 换行')} disabled={sendDisabled} onSubmit={submit} actions={<>
+    <ComposerBox attachments={!!attachments?.length && <AttachmentGroup className="chat-actions chat-draft-files">{attachments.map(file => <AttachmentView key={file.id} className="chat-actions">
+      <AttachmentTrigger className="chat-thumbnail" onClick={() => showImage(file)}><img src={contentUrl(file)} alt="" />{file.name}</AttachmentTrigger>
+      <AttachmentAction aria-label={`${t('移除附件')} · ${file.name}`} disabled={!!active || pending[`detach:${file.id}`]} onClick={() => detach(file)}><X /></AttachmentAction>
+    </AttachmentView>)}</AttachmentGroup>}
+      disabled={sendDisabled} onSubmit={submit} actions={<>
       <div className="chat-composer-footer chat-actions">
         <InlineRenderer input={{ slot: 'chat.composer-footer', conversationId: id || undefined }} />
       </div>
       <input type="file" ref={uploadInput} accept="image/png,image/jpeg,image/gif,image/webp" hidden multiple onChange={event => { upload(Array.from(event.target.files ?? [])); event.target.value = ''; }} />
-      <Button size="sm" variant="ghost" aria-label={t('附件')} disabled={!!active || uploading} onClick={() => uploadInput.current?.click()}><Paperclip /></Button>
-      <Button size="sm" variant="ghost" className="chat-model-button" onClick={chooseModel}><span title={modelLabel ?? model}>{modelLabel ?? (model || t('选择模型'))}</span></Button>
+      <InputGroupButton aria-label={t('附件')} disabled={!!active || uploading} onClick={() => uploadInput.current?.click()}><Paperclip /><span className="chat-attachment-label">{t('附件')}</span></InputGroupButton>
+      <Button size="sm" variant="ghost" className="chat-model-button" onClick={chooseModel}><span title={modelLabel ?? model}>{modelLabel ?? (model || t('选择模型'))}</span><ChevronDown aria-hidden /></Button>
       <DropdownMenu.Root>
         <DropdownMenu.Trigger render={<Button size="sm" variant="ghost" className="chat-thinking-button" />}
           aria-label={effortLabel} title={effortLabel} ref={thinkingButton} disabled={!canThink}>
@@ -228,16 +228,20 @@ export function ChatComposer({ hud, pendingInputs, id, conversation, workspace, 
         </DropdownMenu.Trigger>
         <DropdownMenu.Portal><DropdownMenu.Positioner className="ui-menu-position" side="top" sideOffset={6}>
           <DropdownMenu.Popup className="shell-menu">
-            {['', ...(effort?.options ?? [])].map(option => <DropdownMenu.Item key={option} onClick={() => chooseThinking(option)}>
-              {option || t('提供方默认')}{option === thinking && <Check size={14} />}
-            </DropdownMenu.Item>)}
+            <DropdownMenu.RadioGroup value={thinking || ''} onValueChange={chooseThinking}>
+              {['', ...(effort?.options ?? [])].map(option => <DropdownMenu.RadioItem key={option} value={option}>
+                {option || t('提供方默认')}<DropdownMenu.RadioItemIndicator><Check size={14} /></DropdownMenu.RadioItemIndicator>
+              </DropdownMenu.RadioItem>)}
+            </DropdownMenu.RadioGroup>
           </DropdownMenu.Popup>
         </DropdownMenu.Positioner></DropdownMenu.Portal>
       </DropdownMenu.Root>
       {conversationActions}
-      {active?.runId && !active.ended && <Button size="sm" variant="danger" aria-label={t('停止运行')} loading={pending[`stop:${id}`]} disabled={stopping} onClick={stop}><Square /></Button>}
-      <Button size="sm" variant="primary" aria-label={selected ? prefix + selected.name : t(supplement ? '补充指令' : '发送')} disabled={sendDisabled} loading={startingSend} onClick={submit}><Send /></Button>
-    </>}><Textarea ref={composerInput} rows={1} aria-label={t('写下问题或拖入图片')} placeholder={t(supplement ? '给正在运行的 Agent 补充指令…' : '写下问题，输入 / 使用命令…')} value={draft}
+      {hud}
+      <span className="composer-hint">{selected ? t('↑↓ 选择 · Tab 补全 · Esc 关闭') : stopping ? t('正在停止') : t(supplement ? 'Enter 补充 · Shift+Enter 换行' : 'Enter 发送 · Shift+Enter 换行')}</span>
+      {active?.runId && !active.ended && <Button size="sm" variant="danger" aria-label={t('停止运行')} loading={pending[`stop:${id}`]} disabled={stopping} onClick={stop}><Square /><span className="chat-submit-text">{t('停止')}</span></Button>}
+      <Button size="sm" variant="primary" aria-label={selected ? prefix + selected.name : t(supplement ? '补充指令' : '发送')} disabled={sendDisabled} loading={startingSend} onClick={submit}><span className="chat-submit-text">{t(supplement ? '补充指令' : '发送')}</span><ArrowUp aria-hidden /></Button>
+    </>}><InputGroupTextarea ref={composerInput} rows={1} aria-label={t('写下问题或拖入图片')} placeholder={t(supplement ? '给正在运行的 Agent 补充指令…' : '写下问题，输入 / 使用命令…')} value={draft}
       onKeyDown={event => {
         if (event.nativeEvent.isComposing || event.shiftKey) return;
         if (event.key === 'Enter' && (waitForIdle || ambiguous || selected?.disabled || stopping && !selected)) event.preventDefault();
@@ -260,6 +264,5 @@ export function ChatComposer({ hud, pendingInputs, id, conversation, workspace, 
           upload(files);
         }
     }} /></ComposerBox>
-    {hud}
   </div>;
 }

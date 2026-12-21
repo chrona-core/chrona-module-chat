@@ -1,6 +1,6 @@
 import { Fragment, memo, useEffect, useState, type ReactNode } from 'react';
 import { Button, CodeBlock, InlineRenderer, Markdown, type MarkdownTableInput } from '@chrona/web-ui';
-import { Terminal } from 'lucide-react';
+import { Check, CircleAlert, FileText, LoaderCircle, Search, Terminal } from 'lucide-react';
 import { readImagePath } from '../../file-links';
 import { useTranslation } from '../../locale';
 import { parseToolArgs, summarizeToolArgs } from '../../tool-arguments';
@@ -10,7 +10,7 @@ import { liveTextTail, runTranscriptBlocks } from './run-transcript';
 import { readToolBatch } from './tool-batch';
 
 import { SubagentCard, type TaskActions } from './subagent-card';
-import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceLine } from './trace';
+import { Trace, TraceTitle, TraceIcon, TraceDescription, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceLine } from '@chrona/web-ui';
 
 function editChanges(args: unknown) {
   if (!args || typeof args !== 'object') return undefined;
@@ -122,12 +122,17 @@ function ToolGroup({ steps, run, live, children, groupId, followedByReply }: {
     if (category) counts.set(category, (counts.get(category) ?? 0) + 1);
   }
   if (steps.length === 1) return <Trace>{children}</Trace>;
-  return <details className="chat-tool-group" open={open}>
-    <summary onClick={event => { event.preventDefault(); toggle(); }}>
-      <strong>{t('{0} 次工具调用', steps.length)}</strong>
-      {complete > 0 && <span>{t('{0} 项完成', complete)}</span>}
+  const uncertain = interrupted || missing;
+  const StatusIcon = failed.length || uncertain ? CircleAlert : pending.length ? LoaderCircle : Check;
+  return <TraceCollapsible className="chat-tool-group" open={open} onOpenChange={toggle}>
+    <TraceCollapsibleTrigger className="chat-tool-summary">
+      <span className="chat-tool-heading">
+        <StatusIcon size={16} aria-hidden className={failed.length ? 'chat-run-error' : uncertain ? 'chat-muted' : pending.length ? 'chat-running' : 'chat-success'} />
+        <strong>{t('{0} 次工具调用', steps.length)}</strong>
+      </span>
+      {complete > 0 && <span className="chat-success">{t('{0} 项完成', complete)}</span>}
       {pending.length > 0 && <span>{live ? toolCount(pending, t) : t('等待工具结果')}</span>}
-      {failed.length > 0 && <span className={ended ? undefined : 'chat-run-error'}>{t(ended ? '过程中有 {0} 项失败' : '{0} 项失败', failed.length)}</span>}
+      {failed.length > 0 && <span className="chat-run-error chat-failed-count">{t(ended ? '过程中有 {0} 项失败' : '{0} 项失败', failed.length)}</span>}
       {interrupted > 0 && <span>{t('{0} 项中断', interrupted)}</span>}
       {missing > 0 && <span>{t('{0} 项未收到结果', missing)}</span>}
       {!pending.length && counts.size > 0 && <span className="chat-tool-kinds">{[...counts].map(([key, n]) => t(key, n)).join(' · ')}</span>}
@@ -137,10 +142,10 @@ function ToolGroup({ steps, run, live, children, groupId, followedByReply }: {
       </span>)}
       {pending.length > 2 && <span className="chat-more-narrow">{t('另有 {0} 项', pending.length - 2)}</span>}
       {pending.length > 3 && <span className="chat-more-wide">{t('另有 {0} 项', pending.length - 3)}</span>}
-      {!ended && failed.map((step, i) => <span className="chat-tool-failure chat-run-error" key={i}>× {toolLabel(step, t, false)}</span>)}
-    </summary>
-    <Trace>{children}</Trace>
-  </details>;
+      {failed.map((step, i) => <span className="chat-tool-failure chat-run-error" key={i}>× {toolLabel(step, t, false)}</span>)}
+    </TraceCollapsibleTrigger>
+    <TraceCollapsibleContent keepMounted><Trace>{children}</Trace></TraceCollapsibleContent>
+  </TraceCollapsible>;
 }
 
 function ToolBatchOutput({ result, raw }: { result: Extract<TranscriptItem, { kind: 'result' }>; raw: string }) {
@@ -248,9 +253,10 @@ export function RunContent({ blocks, live = false, run, conversationId, fallback
           const hasError = result?.error;
           const imagePath = run.providerId && (result || run.ended) && !result?.error ? readImagePath(call?.tool, call?.args) : undefined;
           const output = result ? result.text || (imagePath ? undefined : t('无输出')) : call?.output || (missing || stopped ? status : undefined);
+          const Icon = toolName === 'read' ? FileText : ['grep', 'find'].includes(toolName) ? Search : Terminal;
           const line = <TraceLine status={hasError ? 'error' : !result && !stopped && live ? 'running' : undefined}>
-            <Terminal aria-hidden="true" /><strong>{toolName}</strong>{summary && <code title={args}>{summary}</code>}
-            <span className={hasError ? 'chat-run-error' : 'chat-tool-status'}>{status ?? t(hasError ? run.ended ? '工具调用失败' : '失败' : result ? '已完成' : live ? '执行中' : '等待工具结果')}{!result && live && call?.at && <Elapsed at={call.at} />}</span>
+            <TraceIcon><Icon aria-hidden="true" /></TraceIcon><TraceTitle>{toolName}</TraceTitle>{summary && <code title={args}>{summary}</code>}
+            <TraceDescription className={hasError ? 'chat-run-error' : result ? 'chat-tool-status chat-success' : 'chat-tool-status'}>{result && !hasError && <Check aria-hidden />}{status ?? t(hasError ? run.ended ? '工具调用失败' : '失败' : result ? '已完成' : live ? '执行中' : '等待工具结果')}{!result && live && call?.at && <Elapsed at={call.at} />}</TraceDescription>
           </TraceLine>;
           let details: ReactNode;
           if (output !== undefined) {
