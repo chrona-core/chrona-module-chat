@@ -90,6 +90,7 @@
     "ui/thread/trace.tsx",
     "ui/workbench-controls.tsx",
     "ui/workbench.tsx",
+    "ui/file-tabs.tsx",
     "workspace.ts",
     "view-types.ts",
     "web-registration.bun.test.ts"
@@ -97,11 +98,11 @@
   "artifacts": [
     {
       "path": "dist/ui.js",
-      "sha256": "90ea95c6348d44b650f120461c49b134ab658fb892a808beb2de87ec2fda1912"
+      "sha256": "ae6d377a0c3b9ef425e7fe06dce6712c3f187a3bae8b201cd03d60074405b416"
     },
     {
       "path": "dist/ui.css",
-      "sha256": "cf3e7a66245149affceea154a8e024f99b64dbeef49566393ace30b5d3c65c24"
+      "sha256": "296aad9e5534fe23907370b30c176a67c8286f72516cef06b052a9d767908637"
     }
   ],
   "build": {

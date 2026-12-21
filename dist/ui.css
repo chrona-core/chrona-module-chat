@@ -180,19 +180,7 @@
 .chat-workspace > .chat-workspace-path { display: block; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-header .chat-workspace { flex-wrap: nowrap; }
 .chat-workspace > svg { flex: none; }
-.chat-explorer { display: flex; flex-direction: column; block-size: 100%; min-block-size: 150px; }
-.chat-tree-scroll { flex: 1; min-block-size: 0; overflow: auto; overflow-anchor: none; }
-.chat-explorer-root, .chat-tree-row { display: flex; align-items: center; gap: 4px; }
-.chat-explorer-root button[aria-pressed="true"] { color: var(--accent); background: var(--accent-soft); }
-.chat-explorer-root { padding-block-end: 6px; margin-block-end: 6px; border-block-end: 1px solid var(--line); color: var(--muted); font-size: .8125rem; }
-.chat-tree-row { position: absolute; inset-block-start: 0; inset-inline: 0; }
-.chat-explorer-root .chat-workspace-path, .chat-tree-row > button:first-child { flex: 1; min-inline-size: 0; }
-.chat-tree-row > button:first-child { justify-content: flex-start; gap: 6px; padding-inline: 5px; }
-.chat-explorer :is(button span, .chat-workspace-path) { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.chat-explorer svg { flex: none; width: 16px; height: 16px; }
-.chat-explorer [aria-expanded=true] .chat-tree-arrow { transform: rotate(90deg); }
-.chat-explorer button[aria-expanded] svg:nth-child(2) { color: var(--accent); }
-@media (pointer: coarse) { .chat-explorer button { min-block-size: 44px; } }
+
 .chat-workspace-path:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .chat-workspace-tooltip { max-inline-size: min(32rem, 88vw); overflow-wrap: anywhere; }
 .chat-workspace[data-remote="true"] { color: var(--accent); }
@@ -343,6 +331,15 @@
 .chat-tool-image-button { block-size: auto; max-inline-size: 100%; padding: 0; }
 .chat-tool-image { display: block; max-inline-size: min(100%, 320px); max-block-size: 220px; object-fit: contain; }
 
+.chat-task-main[hidden] { display: none; }
+.chat-file-tabs, .chat-file-tabs > div { display:flex; align-items:center; gap:2px; flex:none; }
+.chat-file-tabs { overflow-x:auto; min-width:0; border-block-end:1px solid var(--line); padding:4px; }
+.chat-file-tabs button[aria-pressed=true] { background:var(--accent-soft); color:var(--accent); }
+.chat-file-tabs > div button[aria-pressed] { display:block; max-width:min(16rem,45vw); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.chat-file-tabs > button:first-child { position:sticky; inset-inline-start:0; background:var(--surface); z-index:1; }
+.chat-file-tabs svg { width:16px; height:16px; }
+.chat-file-pane { display:flex; flex:1; flex-direction:column; min-width:0; overflow:auto; padding:8px; border-inline-start:1px solid var(--line); }
+.chat-file-pane > .chrona-app-surface { display:flex; flex-direction:column; min-height:0; flex:1; }
 .chat-task-workspace { display: flex; flex: 1; min-block-size: 0; min-inline-size: 0; }
 .chat-task-main { display: flex; flex: 1; flex-direction: column; min-inline-size: 0; min-block-size: 0; }
 .chat-task-inspector { flex: 0 0 clamp(300px, 30vw, 430px); min-inline-size: 0; overflow: auto; overscroll-behavior: contain; border-inline-start: 1px solid var(--line); background: var(--bg-surface); padding: 0 14px 14px; }

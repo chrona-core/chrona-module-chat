@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { replaceEqualDeep, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useIdempotentMutation, useModuleEvent, useModuleHost, useModuleModal, useModuleQuery } from '@chrona/web-ui';
+import { useIdempotentMutation, useModuleEvent, useModuleHost, useModuleQuery } from '@chrona/web-ui';
 import { useTranslation } from '../locale';
 import { parseChatFileLink } from '../file-links';
 import { sameHost } from '../projects';
@@ -49,7 +49,6 @@ export function useChatSession({ onSelect, onSendStart, closePanel, chooseModel,
 }) {
   const t = useTranslation();
   const host = useModuleHost();
-  const { openModalSlot } = useModuleModal();
   const query = useQueryClient();
   const base = ['chrona-module', host.moduleId, host.hash];
   const list = useModuleQuery<{ items: ConversationSummary[] }>('list', emptyArgs, { refetchOnWindowFocus: false, refetchOnReconnect: false });
@@ -180,15 +179,13 @@ export function useChatSession({ onSelect, onSendStart, closePanel, chooseModel,
   const providerConfig = catalog.data?.configs[providerId];
   const thinking = conversation?.settings.thinking ?? newModel?.thinking ?? '';
   const fallbackProvider = workspace && eligible.length === 1 ? eligible[0]?.id : undefined;
-  const openFileLink = useCallback((href: string, runProviderId?: string, runId?: string) => {
+  const resolveFileLink = useCallback((href: string, runProviderId?: string, runId?: string) => {
     const boundProvider = runProviderId || fallbackProvider;
     const baseDir = workspace?.path ?? (boundProvider ? catalog.data?.configs[boundProvider]?.environment?.defaultCwd : undefined);
     const file = parseChatFileLink(href, baseDir);
-    if (!file || !openModalSlot) return false;
-    openModalSlot({ slot: 'chat.file-preview', size: 'xl', title: file.name, fallbackCopyText: file.path,
-      props: { ...file, providerId: boundProvider, baseDir, ...(id && runId && { run: { id, runId } }) } });
-    return true;
-  }, [id, workspace?.path, fallbackProvider, catalog.data?.configs, openModalSlot]);
+    if (!file) return;
+    return { ...file, providerId: boundProvider, baseDir, ...(id && runId && { run: { id, runId } }) };
+  }, [id, workspace?.path, fallbackProvider, catalog.data?.configs]);
   const remoteOffline = workspace?.locality === 'remote' && (catalog.isError || !!catalog.data && (providerId ? !available.some(provider => provider.id === providerId) : !available.length));
   const modelOption = providerConfig?.models.find(item => item.value === (model || providerConfig.defaultModel));
   const api = useCallback<Api>(async <T,>(tool: string, args?: Record<string, unknown>) => host.call<T>(tool, args), [host]);
@@ -552,5 +549,5 @@ export function useChatSession({ onSelect, onSendStart, closePanel, chooseModel,
     telemetry: conversation?.usageSummary ?? providerTelemetry(conversation), api, action, pending, error: error || (unsaved.has(draftId) ? t('草稿未能保存，刷新页面会丢失本次编辑。') : ''), setError,
     unresolvedCreation, changeQueue, unknown, stopUnknown, stopping, startingSend, sendBlocked, requiresText, send, select, edit, editDraft, deleteConversation, resetContext,
     saveSettings, chosenModel, control, checkReceipt, checkCreation, upload, detach, changeProject, selectProject,
-    setNewWorkspace, setNewModel, contentUrl, openFileLink, editProjectArchive, rows, localPreviews, markRead };
+    setNewWorkspace, setNewModel, contentUrl, resolveFileLink, editProjectArchive, rows, localPreviews, markRead };
 }

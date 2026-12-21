@@ -1,0 +1,111 @@
+import { useEffect, useRef, useState } from 'react';
+import { Alert, Button, InlineRenderer, useLocale, type WorkspaceInput } from '@chrona/web-ui';
+import { Columns2, Maximize2, Pin, X } from 'lucide-react';
+
+type Resource = Extract<WorkspaceInput, { view: 'file' }>['file'];
+type Tab = { key: string; file: Resource; pinned: boolean };
+type Group = { tabs: Tab[]; active?: string; split: boolean };
+// Keep the Run-bound resource in this document; a drop from another window cannot supply a path.
+let dragging: { tab: Tab; scope: string; remove(): void } | undefined;
+const empty: Group = { tabs: [], split: true };
+
+export function openResource(group: Group, file: Resource, mode?: 'keep' | 'side'): Group {
+  const key = JSON.stringify([file.providerId, file.baseDir, file.run?.id, file.run?.runId, file.path]);
+  const existing = group.tabs.find(tab => tab.key === key);
+  const tab = { key, file, pinned: !!mode || !!existing?.pinned };
+  const index = existing ? group.tabs.indexOf(existing) : mode ? -1 : group.tabs.findIndex(item => !item.pinned);
+  const tabs = group.tabs.slice();
+  tabs[index < 0 ? tabs.length : index] = tab;
+  return { tabs, active: key, split: mode === 'side' || group.split };
+}
+
+function restore(scope:string):Group {
+  try {
+    const saved=JSON.parse(sessionStorage.getItem('chat.files.'+scope)??'null');
+    if(!Array.isArray(saved?.files))return empty;
+    let group={...empty,split:saved.split!==false};
+    for(const file of saved.files) {
+      if(typeof file?.path!=='string'||typeof file.providerId!=='string'||typeof file.name!=='string')continue;
+      group=openResource(group,file,'keep');
+    }
+    return {...group,active:group.tabs.find(tab=>tab.key===saved.active)?.key};
+  } catch {return empty;}
+}
+
+export function useFileTabs(scope: string, desktop: boolean) {
+  const zh = useLocale() === 'zh-CN';
+  const [groups, setGroups] = useState<Record<string, Group>>({});
+  const group = groups[scope] ?? restore(scope);
+  const update = (change: (current: Group) => Group) => setGroups(old => ({ ...old, [scope]: change(old[scope] ?? group) }));
+  const selected=useRef<HTMLDivElement>(null);
+  useEffect(()=>{
+    selected.current?.scrollIntoView({block:'nearest',inline:'nearest'});
+    if(!groups[scope])return;
+    const files=group.tabs.filter(tab=>tab.pinned).map(tab=>tab.file);
+    try {
+      if(files.length)sessionStorage.setItem('chat.files.'+scope,JSON.stringify({files,split:group.split,active:group.active}));
+      else sessionStorage.removeItem('chat.files.'+scope);
+    } catch { /* Storage may be disabled. */ }
+  },[scope,groups[scope]]);
+  const open = (file: Resource, mode?: 'keep' | 'side') => update(current => openResource(current, file, mode));
+  const active = group.tabs.find(item => item.key === group.active);
+  const full = !!active && (!desktop || !group.split);
+  const select = (active?: string) => update(current => ({ ...current, active }));
+  const close = (key: string) => update(current => {
+    const tabs = current.tabs.filter(item => item.key !== key);
+    const next = tabs[Math.min(current.tabs.findIndex(item => item.key === key), tabs.length - 1)];
+    return { ...current, tabs, active: current.active === key ? next?.key : current.active };
+  });
+  const dropTarget = {
+    onDragOver(event: React.DragEvent) { if (dragging && dragging.scope !== scope) event.preventDefault(); },
+    onDrop(event: React.DragEvent) {
+      if (!dragging || dragging.scope === scope) return;
+      event.preventDefault();
+      open(dragging.tab.file,'keep');
+      dragging.remove();
+      dragging = undefined;
+    },
+  };
+  const bar = group.tabs.length > 0 && <div className="chat-file-tabs" role="group" aria-label={zh?'文件标签':'File tabs'}>
+    <Button size="sm" variant="ghost" aria-pressed={!active} onClick={() => select()}>{zh?'返回对话':'Back to chat'}</Button>
+    {group.tabs.map(tab => <div key={tab.key} ref={tab===active?selected:null} draggable onDragStart={event => {
+      dragging = { tab, scope, remove: () => close(tab.key) };
+      event.dataTransfer.setData('application/x-chrona-tab', 'move');
+    }} onDragEnd={() => { dragging = undefined; }}
+      onDragOver={event => event.preventDefault()} onDrop={event => {
+        event.preventDefault();
+        if (dragging?.scope !== scope) return;
+        event.stopPropagation();
+        const key = dragging.tab.key;
+        update(current => {
+          const tabs = current.tabs.slice();
+          const from = tabs.findIndex(item => item.key === key);
+          if (from < 0) return current;
+          tabs.splice(tabs.indexOf(tab), 0, ...tabs.splice(from, 1));
+          return { ...current, tabs };
+        });
+      }}>
+      <Button variant="ghost" size="sm" aria-pressed={tab === active} title={tab.file.path} onClick={() => select(tab.key)}
+        onKeyDown={event=>{
+          if(event.key==='Delete'){event.preventDefault();close(tab.key);return;}
+          if(event.key!=='ArrowLeft' && event.key!=='ArrowRight')return;
+          event.preventDefault();
+          const delta=event.key==='ArrowLeft'?-1:1;
+          select(group.tabs[(group.tabs.indexOf(tab)+delta+group.tabs.length)%group.tabs.length].key);
+          requestAnimationFrame(()=>selected.current?.querySelector('button')?.focus());
+        }}
+        onDoubleClick={() => open(tab.file, 'keep')} onAuxClick={event => { if (event.button === 1) close(tab.key); }}>
+        {tab.pinned ? tab.file.name : <em>{tab.file.name}</em>}
+      </Button>
+      {!tab.pinned && <Button variant="ghost" size="icon-sm" aria-label={zh?'保留标签':'Keep open'} onClick={() => open(tab.file,'keep')}><Pin/></Button>}
+      <Button variant="ghost" size="icon-sm" aria-label={(zh?'关闭 ':'Close ') + tab.file.name} onClick={() => close(tab.key)}><X/></Button>
+    </div>)}
+    {desktop && active && <Button size="icon-sm" variant="ghost" aria-label={full ? (zh?'分屏':'Split') : (zh?'全宽':'Full width')}
+      onClick={() => update(current => ({ ...current, split: !current.split }))}>{full ? <Columns2/> : <Maximize2/>}</Button>}
+  </div>;
+  const pane = active && <section className="chat-file-pane" aria-label={active.file.name} key={JSON.stringify(active.file)}>
+    <InlineRenderer input={{ slot: 'files.workspace', view: 'file', file: active.file }}
+      fallback={<Alert>{zh?'文件工作区不可用，请检查 Files 和 Web 版本。':'File workspace unavailable. Check Files and Web.'} {active.file.path}</Alert>} />
+  </section>;
+  return { open, full, bar, pane, dropTarget };
+}

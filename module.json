@@ -7,7 +7,7 @@
   },
   "requires": {
     "kernel.lifecycle": "^1.1.0",
-    "web.pages": "^1.0.0"
+    "web.pages": "^1.1.0"
   },
   "optional": {
     "mind.memory": "^1.0.0",

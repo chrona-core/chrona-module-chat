@@ -7,7 +7,8 @@ import {
 } from '@chrona/web-ui';
 import { ChatLocale, useTranslation } from '../locale';
 import { Delivery, Scope, TranscriptHistory } from '../panels';
-import { WorkspaceBrowser, WorkspaceExplorer, WorkspaceReviewPanel } from './dialogs/workspace';
+import { useFileTabs } from './file-tabs';
+import { WorkspaceBrowser, WorkspaceReviewPanel } from './dialogs/workspace';
 import { ModelPicker } from './dialogs/model-picker';
 import { ChatImagePreview } from './dialogs/image-preview';
 import { ConversationSettingsForm } from './dialogs/settings-sheet';
@@ -98,7 +99,7 @@ function Workbench({ drafts, side }: { drafts: ReturnType<typeof useDraftStorage
     providerConfig, remoteOffline, modelLabel, effort, thinking, chooseThinking, telemetry, api, action, pending, error, setError,
     unresolvedCreation, changeQueue, unknown, stopUnknown, stopping, startingSend, sendBlocked, requiresText, send, select: selectHere, edit, editDraft, deleteConversation, resetContext,
     saveSettings, chosenModel, control, checkReceipt, checkCreation, upload, detach, changeProject, selectProject,
-    setNewWorkspace, setNewModel, contentUrl, openFileLink, editProjectArchive, rows, localPreviews, markRead } = useChatSession({ drafts, fixedId: side?.id,
+    setNewWorkspace, setNewModel, contentUrl, resolveFileLink, editProjectArchive, rows, localPreviews, markRead } = useChatSession({ drafts, fixedId: side?.id,
     onSelect(target) { if (!target) setArchived(false); setSidebar(false); setPanel(undefined); setSubagentSelection(undefined); },
     onSendStart(key) {
       setFollowRequest({ id: draftId, key });
@@ -112,6 +113,14 @@ function Workbench({ drafts, side }: { drafts: ReturnType<typeof useDraftStorage
   useEffect(() => { if (!secondary && right) setRight(undefined); }, [secondary, right]);
   useEffect(() => { setHandoff(undefined); }, [id]);
   const jump = useRef<((messageId: string) => void) | null>(null);
+  const files = useFileTabs(JSON.stringify([tabs.storageKey,draftId,providerId,workspace?.locality,workspace?.hostId,workspace?.path]), desktop && !side && !secondary);
+  function openFileLink(href: string, provider?: string, run?: string) {
+    const file = resolveFileLink(href, provider, run);
+    if (!file) return false;
+    setPanel(undefined);
+    files.open(file);
+    return true;
+  }
   const positionKey = tabs.storageKey + '.position.' + draftId;
   useLayoutEffect(() => {
     const save = () => {
@@ -373,13 +382,17 @@ function Workbench({ drafts, side }: { drafts: ReturnType<typeof useDraftStorage
     : catalog.isPending ? <div role="status">{t('正在读取目录…')}</div>
     : catalog.isError ? <Alert>{catalog.error.message}</Alert>
     : !inspectSource || !workspaceProvider?.available || remoteOffline ? <Alert>{t('此对话或节点不支持浏览工作区。')}</Alert>
-    : <WorkspaceExplorer key={JSON.stringify([draftId, providerId, workspace.hostId, workspace.path])} source={inspectSource}
-      insert={insertWorkspacePath} preview={(path, name) => {
-        if (!host.openModalSlot) { setError(t('文件预览不可用')); return; }
-        if (drawer) closeExtensions();
-        host.openModalSlot({ slot: 'chat.file-preview', size: 'xl', title: name, fallbackCopyText: path,
-          props: { path, name, baseDir: workspace.path, providerId } });
-      }} />;
+    : <InlineRenderer input={{ slot: 'files.workspace', view: 'tree', root: workspace.path,
+        scope: JSON.stringify([draftId, providerId, workspace.locality, workspace.hostId, workspace.path]),
+        label: workspaceLabel(t, workspace), insert: insertWorkspacePath,
+        review: () => { if (drawer) closeExtensions(); setPanel({kind:'review'}); },
+        list: relative => host.call('workspace', { id: inspectSource.id, providerId: inspectSource.providerId,
+          path: workspace.path, locality: workspace.locality, hostId: workspace.hostId, action: 'list', relative }),
+        preview: (path, name, mode) => {
+          if (drawer) closeExtensions();
+          files.open({ path, name, baseDir: workspace.path, providerId }, mode);
+        },
+      }} fallback={<Alert>{t('文件预览不可用')}</Alert>} />;
   if (inspectSource && panel?.kind === 'review') dialog = <WorkspaceReviewPanel key={draftId} {...inspectSource} open={target => {
     closePanel(); select(target);
   }} />;
@@ -471,7 +484,7 @@ function Workbench({ drafts, side }: { drafts: ReturnType<typeof useDraftStorage
     sameWorkspace(workspace, row.workspace ?? undefined));
   const recipient = catalog.data?.providers.find(provider => provider.id === handoff?.target?.providerId);
   const tabProps = { tabs, preload, rows, conversation, subscribe: subscribeDraft, read: readDraft };
-  return <div className={secondary ? 'chat-panes' : 'chat-single'}><div ref={surface} className="chat-layout" data-side={!!side} data-peek={rail.floating}
+  return <div className={secondary ? 'chat-panes' : 'chat-single'}><div ref={surface} {...files.dropTarget} className="chat-layout" data-side={!!side} data-peek={rail.floating}
     style={{ '--chat-rail-width': rail.width + 'px' } as React.CSSProperties} {...rail.gesture}>
     {rail.handle}
     {switching && <Sheet open title={t('已打开的对话')} closeLabel={t('关闭弹窗')} onClose={() => setSwitching(false)}>
@@ -504,8 +517,9 @@ function Workbench({ drafts, side }: { drafts: ReturnType<typeof useDraftStorage
         {desktop && !side && <ChatTabBar {...tabProps} split={setRight} />}
         {conversation?.workspace?.worktree && <div className="chat-actions chat-column"><Button size="xs" variant="outline" disabled={!canInspect} onClick={() => setPanel({ kind: 'review' })}>{t('独立工作树')} · {conversation.workspace.worktree.base.slice(0, 10)}</Button></div>}
         {tabs.current.options?.emptyTools && !id && <div className="chat-receipt" role="status">{t('初始关闭 Chrona 应用工具，提供方自有工具不受此设置限制。')}</div>}
+        {files.bar}
         <div className="chat-task-workspace">
-          <div className="chat-task-main">
+          <div className="chat-task-main" hidden={files.full}>
             {parentId && <div className="chat-parent-banner">
               <Badge variant="accent">{t('子代理对话')}</Badge>
               {parent.isError ? <Alert>{t('父对话已删除或无法访问。')}</Alert> : <Button size="xs" variant="outline"
@@ -534,7 +548,7 @@ function Workbench({ drafts, side }: { drafts: ReturnType<typeof useDraftStorage
                   composerInput.current?.focus();
                 }} positionKey={positionKey + '.scroll'} conversation={conversation} messages={messages} onFileLink={openFileLink} receipt={receiptText} contentUrl={contentUrl} showImage={file => setImage({ file, id })}
                   taskActions={taskActions}
-                  markRead={!sidebar && !rail.floating && !panel && !image && !(extensions && drawer) && (!selectedSubagent || desktop) && !read.isError && conversation?.id === id ? markRead : undefined}
+                  markRead={!files.full && !sidebar && !rail.floating && !panel && !image && !(extensions && drawer) && (!selectedSubagent || desktop) && !read.isError && conversation?.id === id ? markRead : undefined}
                   openHistory={runId => setPanel({ kind: 'history', target: runId })} answering={questionId => !!pending[`answer:${questionId}`] || unknown.some(receipt => (receipt.args.input as Record<string, unknown>).questionId === questionId)}
                   answer={(questionId, answer) => control('answer', { questionId, answer, runId: active?.runId }, `answer:${questionId}`)} />}
               </RecentThreads>
@@ -547,6 +561,7 @@ function Workbench({ drafts, side }: { drafts: ReturnType<typeof useDraftStorage
                 {displayNew && !id && !!unresolvedCreation && <div className="chat-receipt chat-column" role="status">{t('暂时无法确认新对话是否已创建。')} <Button variant="outline" size="xs" loading={pending.create} onClick={checkCreation}>{t('核对原请求')}</Button></div>}
             </div>
           </div>
+          {files.pane}
           {extensions && !inspector && renderSidebar?.({ drawer, onClose: closeExtensions,
             workspaceFiles: { title: t('工作区文件'), content: explorer },
             conversationId: id || undefined, contextId: id && conversation?.id === id ? conversation.context?.contextId : undefined })}
