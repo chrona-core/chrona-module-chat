@@ -115,7 +115,7 @@ function Workbench({ drafts, side }: { drafts: ReturnType<typeof useDraftStorage
   const jump = useRef<((messageId: string) => void) | null>(null);
   const workspaceProvider = eligible.find(item => item.id === providerId);
   const fileScope = JSON.stringify([tabs.storageKey,draftId,providerId,workspace?.locality,workspace?.hostId,workspace?.path,workspaceProvider?.moduleId,workspaceProvider?.hash,workspaceProvider?.revision]);
-  const files = useFileTabs(fileScope, desktop && !side && !secondary);
+  const files = useFileTabs(fileScope, desktop && !side && !secondary, surface);
   function openFileLink(href: string, provider?: string, run?: string) {
     const file = resolveFileLink(href, provider, run);
     if (!file) return false;
@@ -220,6 +220,12 @@ function Workbench({ drafts, side }: { drafts: ReturnType<typeof useDraftStorage
   const [extensions, setExtensions] = useState(false);
   const extensionToggle = useRef<HTMLButtonElement>(null);
   const drawer = !desktop || !!side || !!secondary;
+  const [hideDrawer, setHideDrawer] = useState(false);
+  const showExtensions = extensions && !(drawer && hideDrawer);
+  useLayoutEffect(() => {
+    if (!drawer) setHideDrawer(false);
+    else if (files.activePath && extensions) setHideDrawer(true);
+  }, [drawer, files.activePath]);
   useEffect(() => { if (!renderSidebar || selectedSubagent) setExtensions(false); }, [renderSidebar, selectedSubagent]);
   function closeExtensions() {
     setExtensions(false);
@@ -367,7 +373,7 @@ function Workbench({ drafts, side }: { drafts: ReturnType<typeof useDraftStorage
     const next = prefix + (prefix && !/\s$/.test(prefix) ? ' ' : '') + JSON.stringify(path) + ' ';
     changeDraft(next + text.slice(end));
     if (panel?.kind === 'files') closePanel();
-    if (drawer && extensions) closeExtensions();
+    if (drawer && showExtensions) closeExtensions();
     requestAnimationFrame(() => { if (tabs.selection.current === draftId) composerInput.current?.setSelectionRange(next.length, next.length); });
   }
   if (inspectSource && panel?.kind === 'files') dialog = <WorkspaceBrowser key={draftId} {...inspectSource} insert={insertWorkspacePath} />;
@@ -513,8 +519,8 @@ function Workbench({ drafts, side }: { drafts: ReturnType<typeof useDraftStorage
             <WorkspacePath label={workspaceLabel(t, conversation.workspace)} onBrowse={inspectSource ? () => setPanel({ kind: 'files' }) : undefined} />
           </div>}
           {files.restoreButton}
-          {renderSidebar && !inspector && <Button className="chat-extension-toggle" ref={extensionToggle} size="icon-sm" variant="ghost" aria-expanded={extensions}
-            aria-label={t('扩展面板')} title={t('扩展面板')} onClick={() => setExtensions(!extensions)}><PanelRight size={16} /></Button>}
+          {renderSidebar && !inspector && <Button className="chat-extension-toggle" ref={extensionToggle} size="icon-sm" variant="ghost" aria-expanded={showExtensions}
+            aria-label={t('扩展面板')} title={t('扩展面板')} onClick={() => { setHideDrawer(false); setExtensions(!showExtensions); }}><PanelRight size={16} /></Button>}
         </div>
         {desktop && !side && <ChatTabBar {...tabProps} split={setRight} />}
         {conversation?.workspace?.worktree && <div className="chat-actions chat-column"><Button size="xs" variant="outline" disabled={!canInspect} onClick={() => setPanel({ kind: 'review' })}>{t('独立工作树')} · {conversation.workspace.worktree.base.slice(0, 10)}</Button></div>}
@@ -549,7 +555,7 @@ function Workbench({ drafts, side }: { drafts: ReturnType<typeof useDraftStorage
                   composerInput.current?.focus();
                 }} positionKey={positionKey + '.scroll'} conversation={conversation} messages={messages} onFileLink={openFileLink} receipt={receiptText} contentUrl={contentUrl} showImage={file => setImage({ file, id })}
                   taskActions={taskActions}
-                  markRead={!files.full && !sidebar && !rail.floating && !panel && !image && !(extensions && drawer) && (!selectedSubagent || desktop) && !read.isError && conversation?.id === id ? markRead : undefined}
+                  markRead={!files.full && !sidebar && !rail.floating && !panel && !image && !(showExtensions && drawer) && (!selectedSubagent || desktop) && !read.isError && conversation?.id === id ? markRead : undefined}
                   openHistory={runId => setPanel({ kind: 'history', target: runId })} answering={questionId => !!pending[`answer:${questionId}`] || unknown.some(receipt => (receipt.args.input as Record<string, unknown>).questionId === questionId)}
                   answer={(questionId, answer) => control('answer', { questionId, answer, runId: active?.runId }, `answer:${questionId}`)} />}
               </RecentThreads>
@@ -563,7 +569,7 @@ function Workbench({ drafts, side }: { drafts: ReturnType<typeof useDraftStorage
             </div>
           </div>
           {files.pane}
-          {extensions && !inspector && renderSidebar?.({ drawer, onClose: closeExtensions,
+          {showExtensions && !inspector && renderSidebar?.({ drawer, onClose: closeExtensions,
             workspaceFiles: { title: t('工作区文件'), content: explorer },
             conversationId: id || undefined, contextId: id && conversation?.id === id ? conversation.context?.contextId : undefined })}
           {desktop && inspector && <aside className="chat-task-inspector" aria-label={t('子代理详情')} onKeyDown={event => {

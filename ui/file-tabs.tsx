@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { Alert, Button, FileTypeIcon, InlineRenderer, useLocale, type WorkspaceInput } from '@chrona/web-ui';
-import { Columns2, Maximize2, PanelRightClose, PanelRightOpen, Pin, X } from 'lucide-react';
+import { Alert, Button, FileTypeIcon, Popover, InlineRenderer, useLocale, type WorkspaceInput } from '@chrona/web-ui';
+import { ChevronDown, ArrowLeft, Columns2, Maximize2, PanelRightClose, PanelRightOpen, Pin, X } from 'lucide-react';
 
 type Resource = Extract<WorkspaceInput, { view: 'file' }>['file'];
 type Tab = { key: string; file: Resource; pinned: boolean };
@@ -33,8 +33,9 @@ function restore(scope:string):Group {
   } catch {return empty;}
 }
 
-export function useFileTabs(scope: string, desktop: boolean) {
+export function useFileTabs(scope: string, desktop: boolean, surface: React.RefObject<HTMLDivElement | null>) {
   const zh = useLocale() === 'zh-CN';
+  const [listing, setListing] = useState(false);
   const [groups, setGroups] = useState<Record<string, Group>>({});
   const group = groups[scope] ?? restore(scope);
   const update = (change: (current: Group) => Group) => setGroups(old => ({ ...old, [scope]: change(old[scope] ?? group) }));
@@ -56,11 +57,20 @@ export function useFileTabs(scope: string, desktop: boolean) {
   const resize = (value: number) => update(current => ({ ...current, width: Math.max(30, Math.min(70, value)) }));
   const full = !!active && (!desktop || !group.split);
   const select = (active?: string) => update(current => ({ ...current, active }));
-  const close = (key: string) => update(current => {
-    const tabs = current.tabs.filter(item => item.key !== key);
-    const next = tabs[Math.min(current.tabs.findIndex(item => item.key === key), tabs.length - 1)];
-    return { ...current, tabs, active: current.active === key ? next?.key : current.active };
-  });
+  const close = (key: string) => {
+    const focused = surface.current?.querySelector('.chat-file-pane:focus-within');
+    if (focused) requestAnimationFrame(() => {
+      const root = surface.current;
+      if (!root || document.activeElement !== document.body) return;
+      const origin = Array.from(root.querySelectorAll<HTMLElement>('.files-tree-row [title]')).find(node => node.title === active?.file.path);
+      (selected.current?.querySelector('button') ?? origin ?? root.querySelector<HTMLElement>('.chat-task-main textarea:not(:disabled), .chat-extension-toggle'))?.focus({preventScroll:true});
+    });
+    update(current => {
+      const tabs = current.tabs.filter(item => item.key !== key);
+      const next = tabs[Math.min(current.tabs.findIndex(item => item.key === key), tabs.length - 1)];
+      return { ...current, tabs, active: current.active === key ? next?.key : current.active };
+    });
+  };
   const dropTarget = {
     onDragOver(event: React.DragEvent) { if (dragging && dragging.scope !== scope) event.preventDefault(); },
     onDrop(event: React.DragEvent) {
@@ -71,9 +81,9 @@ export function useFileTabs(scope: string, desktop: boolean) {
       dragging = undefined;
     },
   };
-  const restoreButton = !active && chosen && <Button size="sm" variant="ghost" aria-label={zh?'恢复文件面板':'Restore files'} title={chosen.file.name} onClick={() => update(current => ({ ...current, collapsed: false }))}><PanelRightOpen size={16}/>{group.tabs.length}</Button>;
+  const restoreButton = !active && chosen && <Button className="chat-file-restore" size="sm" variant="ghost" aria-label={zh?'恢复文件面板':'Restore files'} title={chosen.file.name} onClick={() => update(current => ({ ...current, collapsed: false }))}><PanelRightOpen size={16}/>{group.tabs.length}</Button>;
   const bar = active && <div className="chat-file-tabs" role="group" aria-label={zh?'文件标签':'File tabs'}>
-    {full && <Button size="sm" variant="ghost" onClick={collapse}>{zh?'返回对话':'Back to chat'}</Button>}
+    {full && <Button className="chat-file-back" size="sm" variant="ghost" aria-label={zh?'返回对话':'Back to chat'} title={zh?'返回对话':'Back to chat'} onClick={collapse}><ArrowLeft/><span>{zh?'返回对话':'Back to chat'}</span></Button>}
     <div className="chat-file-strip">
     {group.tabs.map(tab => <div key={tab.key} ref={tab===active?selected:null} draggable onDragStart={event => {
       dragging = { tab, scope, remove: () => close(tab.key) };
@@ -108,6 +118,15 @@ export function useFileTabs(scope: string, desktop: boolean) {
       <Button variant="ghost" size="icon-sm" aria-label={(zh?'关闭 ':'Close ') + tab.file.name} onClick={() => close(tab.key)}><X/></Button>
     </div>)}
     </div>
+    {group.tabs.length > 1 && <Popover.Root open={listing} onOpenChange={setListing}>
+      <Popover.Trigger render={<Button variant="ghost" size="sm" />} aria-label={zh?'全部文件':'All files'}>{group.tabs.length}<ChevronDown/></Popover.Trigger>
+      <Popover.Portal><Popover.Positioner className="ui-menu-position" align="end" sideOffset={4}>
+        <Popover.Popup className="ui-select-popup chat-all-files">
+          {group.tabs.map(tab => <Button key={tab.key} size="sm" variant="ghost" aria-pressed={tab === active}
+            onClick={() => {select(tab.key); setListing(false);}}><FileTypeIcon name={tab.file.name ?? tab.file.path}/>{tab.file.path}</Button>)}
+        </Popover.Popup>
+      </Popover.Positioner></Popover.Portal>
+    </Popover.Root>}
     {desktop && active && <Button size="icon-sm" variant="ghost" aria-label={full ? (zh?'分屏':'Split') : (zh?'全宽':'Full width')}
       onClick={() => update(current => ({ ...current, split: !current.split }))}>{full ? <Columns2/> : <Maximize2/>}</Button>}
     {!full && <Button size="icon-sm" variant="ghost" aria-label={zh?'收起文件面板':'Collapse files'} onClick={collapse}><PanelRightClose/></Button>}
@@ -127,7 +146,13 @@ export function useFileTabs(scope: string, desktop: boolean) {
         resize(event.key === 'Home' ? 50 : width + (event.key === 'ArrowLeft' ? 5 : -5));
       }}/>}
     {bar}
-    <InlineRenderer key={JSON.stringify([scope,active.file])} input={{ slot: 'files.workspace', view: 'file', scope, file: active.file }}
+    <InlineRenderer key={JSON.stringify([scope,active.file])} input={{ slot: 'files.workspace', view: 'file', scope, file: active.file,
+      navigateFile: path => {
+        const {providerId, baseDir, run} = active.file;
+        // The provider returns canonical paths. Reuse tree-relative tabs under the same root.
+        if (baseDir && !run && path.startsWith(baseDir + '/')) path = path.slice(baseDir.length + 1);
+        open({providerId, baseDir, run, path, name:path.split(/[/\\]/).pop() || path}, 'keep');
+      } }}
       fallback={<Alert>{zh?'文件工作区不可用，请检查 Files 和 Web 版本。':'File workspace unavailable. Check Files and Web.'} {active.file.path}</Alert>} />
   </section>;
   return { open, full, restoreButton, pane, dropTarget, activePath: active?.file.path };
