@@ -3,7 +3,7 @@ import { on, onDisconnect, chrona, ModelError } from 'chrona';
 import { boundedUpload, createHttpTransfers } from 'chrona/transport';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import meta from './meta.json';
+import { storage } from 'chrona/storage';
 import { Store } from './engine/channels';
 import { digest, stable, type ChannelImage } from './engine/store';
 import { attachRunUserInputs, committedTranscript } from './engine/reconciler';
@@ -17,12 +17,12 @@ import type { ChatMessage, Conversation, Delivery, ModuleDirectory, Project, Run
 import { catalog, providerModels, channelConversationToolPolicy, chatSettings, getProvider, newConversationProvider, providers } from './provider-catalog';
 import { observeConversations } from './conversation-observer';
 import { boundedJson, windowView, type WindowRequest } from './engine/message-window';
-type ToolArgs = WindowRequest & { archive?: boolean; model?: string; thinking?: string; deferModels?: boolean; modelsFor?: string; providerHash?: string; id: string; requestKey: string; requestId: string; emptyTools?: boolean; observe?: boolean; cached?: boolean; patch: string;
+type ToolArgs = WindowRequest & { receiptOnly?: boolean; archive?: boolean; model?: string; thinking?: string; deferModels?: boolean; modelsFor?: string; providerHash?: string; id: string; requestKey: string; requestId: string; emptyTools?: boolean; observe?: boolean; cached?: boolean; patch: string;
  key: string; kind: string; input: string; confirmed: boolean; revision: number; attachmentId: string; ref: string; pursuitId?: string; type: string; receiptId?: string; questionId?: string; runId: string; cursor?: string;
  projectId?: string; conversationId?: string; messageId?: string; replyId: string; channelModuleId?: string; admission?: string; providerId?: string; workspace?: { path: string }; path?: string; includeHidden?: boolean;
  relative?: string; base?: string; binding?: string; action?: string; values?: Record<string, unknown>; name?: string; archiveConversations?: boolean; pinned?: boolean; archived?: boolean; allowDelegation?: boolean; defaults?: Project['defaults'];
  text: string; userReply?: boolean; quote?: string; quoteRef?: string; images?: {name: string; mime: string; base64: string}[] };
-const store=new Store(chrona.paths.data,chrona.paths.content,chrona.call);
+const store = new Store(storage.resource('conversations', 'tree'), storage.resource('images', 'tree'), chrona.call, chrona.paths.content);
 const transfers = createHttpTransfers();
 onDisconnect(transfers.close);
 const imageRef = /^chat\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|[0-9a-f]{64})$/;
@@ -111,7 +111,7 @@ on('tool',async event=>{
    }
    case 'settings':
     if (event.call?.executionRunId) throw new ModelError('forbidden', '默认提供方设置需要用户操作');
-    return { result: await chatSettings(a.action, a.values) };
+    return { result: await chatSettings(event.params, a.action, a.values) };
    case 'workspace':
    case 'worktree': {
     const caller = event.caller;
@@ -166,7 +166,7 @@ on('tool',async event=>{
       catch { return ''; }
      }));
      provider = matching.find(Boolean) ?? '';
-    } else if (!binding && !provider) provider = await newConversationProvider();
+    } else if (!binding && !provider) provider = await newConversationProvider(event.params);
     if (project && provider && provider !== project.defaults?.providerId && !sameHost(project.binding, await inspectEnvironment(chrona.call, await getProvider(provider)))) {
      throw new ModelError('invalid', '提供方必须属于项目节点');
     }
@@ -217,7 +217,8 @@ on('tool',async event=>{
      const key = `channel:${digest(JSON.stringify([caller.moduleId, a.requestKey]))}`;
      const previous = store.created(key);
      if (previous) { result = { id: previous.id }; break; }
-     const [provider, policy] = await Promise.all([newConversationProvider(), channelConversationToolPolicy()]);
+     const policy = channelConversationToolPolicy(event.params);
+     const provider = await newConversationProvider(event.params);
      let tools: ReturnType<typeof defaultTools> = [];
      if (policy.mode !== 'none') {
       const catalog = await discoverTools(chrona.call);
@@ -309,6 +310,24 @@ on('tool',async event=>{
    case 'run-template':
    case 'run-commands': {
     if (event.call?.executionRunId) throw new ModelError('forbidden', '目录和模板仅供用户查看');
+    if (event.id === 'run-commands' && !a.runId) {
+      const { context, active, settings } = store.metadata(a.id);
+      if (active || !context || settings.providerId !== context.providerId) throw new ModelError('conflict', '会话已变化');
+      const p = await getProvider(context.providerId, true);
+      if (p.hash !== context.hash || p.revision !== context.revision || !p.inspections?.some(entry =>
+        entry.query === 'commands' && entry.scope === 'provider' && entry.version === 2)) throw new ModelError('conflict', '提供方已变化');
+      const { data } = await chrona.call<{data: {commands: {name: string; source: string}[]}}>('agent.inspect',
+        { providerId: p.id, query: 'commands', version: 2, args: {} });
+      const latest = store.metadata(a.id);
+      if (latest.active || latest.context?.contextId !== context.contextId || latest.settings.providerId !== p.id)
+        throw new ModelError('conflict', '会话已变化');
+      const commands = new Map<string, unknown>();
+      for (const entry of data.commands) if (entry.source === 'builtin' && /^[^\s/\\\p{Cc}\p{Cf}]{1,128}$/u.test(entry.name))
+        commands.set(entry.name, { name: entry.name, source: entry.source });
+      for (const entry of context.applicationHash === store.version ? context.commands ?? [] : []) if (!commands.has(entry.name)) commands.set(entry.name, entry);
+      result = { contextId: context.contextId, commands: [...commands.values()] };
+      break;
+    }
     const current = () => {
       const run = store.metadata(a.id).active;
       return run?.runId === a.runId && !run.ended && !run.stopRequested;
@@ -401,7 +420,7 @@ on('tool',async event=>{
    }
    case 'execute': {
     if (event.call?.executionRunId) throw new ModelError('forbidden', '会话执行控制需要用户操作');
-    result=conversationView(a.id,{},a.key,await store.dispatch(a.id,a.key,a.kind,typeof a.input === 'string' ? JSON.parse(a.input) : a.input));
+    result=await store.dispatch(a.id,a.key,a.kind,typeof a.input === 'string' ? JSON.parse(a.input) : a.input);
     break;
    }
    case 'observations':result=store.observations.observations(a);break;
@@ -427,7 +446,15 @@ on('tool',async event=>{
     publishLater(id, invalidate);
    }
   }
-  if (!(result as Conversation)?.window && Array.isArray((result as Conversation)?.messages) && Array.isArray((result as Conversation).operations)) {
+  if (event.id === 'execute' && a.receiptOnly) {
+    const { key, kind, status, error, recoveryNotice } = store.history.operation(a.id, a.key);
+    result = { id: a.id, operations: [{ key, kind, status, error, recoveryNotice }] };
+  } else if (event.id === 'draft' && a.receiptOnly) {
+    const { id, revision, autoTools } = result as Conversation;
+    result = { id, revision, autoTools };
+  } else if (event.id === 'execute') {
+    result = conversationView(a.id, {}, a.key, result as Conversation);
+  } else if (!(result as Conversation)?.window && Array.isArray((result as Conversation)?.messages) && Array.isArray((result as Conversation).operations)) {
     result = conversationView((result as Conversation).id);
   }
   return { result: structuredChannelTools.has(event.id) ? result : { json: boundedJson(result) } };
@@ -440,6 +467,7 @@ on('activated',async()=>{
 on('register', async () => {
  const moduleId = chrona.dependencies.web;
  if (!moduleId) throw Error('web 未安装或未绑定');
+ const meta = JSON.parse(readFileSync(join(chrona.paths.module, 'meta.json'), 'utf8'));
  await chrona.call({moduleId,tool:'page-set'},{id:'main',title:meta.title,layout:'workspace',...('icon' in meta?{icon:meta.icon}:{}),description:meta.descriptionEn,
   localizations:{'zh-CN':{title:meta.titleZh,description:meta.description}},content:{tool:'attachment-content'},transfer:{tool:'file-transfer'},javascript:readFileSync(join(chrona.paths.module,'dist/ui.js'),'utf8'),css:readFileSync(join(chrona.paths.module,'dist/ui.css'),'utf8'),tools:['catalog','list','project','browse-directories','workspace','worktree','create','read','locate-question','mark-read','run-commands','run-template','transcript-page','delegate-stop','draft','edit','delete','upload','detach','execute','delivery','observation-scope']});
 });

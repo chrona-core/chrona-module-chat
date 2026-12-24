@@ -1,6 +1,6 @@
 import { lstatSync, mkdtempSync, renameSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { runMigration } from 'chrona/storage';
+import { runMigration, storage } from 'chrona/storage';
 import { migrate, MigrationError } from './internal/migrate-chat';
 
 // CHRONA_DATA is the kernel's disposable copy. Keep V1 sidecars together and
@@ -28,7 +28,7 @@ const log = console.error;
 try {
   // Receipt parsing can log private fragments. Only expose controlled diagnostics.
   console.error = () => {};
-  await runMigration(1, 2, upgrade);
+  await runMigration(1, 2, () => upgrade(storage.resource('conversations', 'tree')));
 } catch (error) {
   log(error instanceof MigrationError ? error.message : 'Chat 数据迁移失败，请检查版本（仅支持 1 → 2）、副本和可用空间');
   process.exitCode = 1;

@@ -1,17 +1,15 @@
 import { chrona, ModelError, type CallTarget, type CallOptions } from 'chrona';
-import { rename, rm, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { settingsConfig } from './settings.config';
 import { discoverTools } from './tool-selection';
 import { inspectEnvironment, offlineEnvironment, supports } from './projects';
 import type { Project, ProviderConfig, ProviderList } from './view-types';
 
 type InputSchema = { properties?: Record<string, InputSchema | undefined> };
 export type ChannelToolMode = 'none' | 'selected' | 'all';
-type ChatSetup = { provider: string | null; channelToolMode: ChannelToolMode; channelTools: string[] };
-const setupPath = join(chrona.paths.data, 'chat-setup.json');
+type Params = Record<string, unknown>;
 const providerIdPattern = /^[a-z][a-z0-9-]{0,63}$/;
 const toolNamePattern = /^[\w-]+\.[\w-]+$/;
-const channelToolModes = new Set<ChannelToolMode>(['none', 'selected', 'all']);
+const channelToolModes = new Set<string>(settingsConfig.channelToolMode.choices);
 function parseChannelToolList(raw: unknown): string[] {
  if (typeof raw !== 'string') throw new ModelError('invalid', '外部渠道默认工具列表格式无效');
  const items = raw.split(/[\n,]+/).map(item => item.trim()).filter(Boolean);
@@ -20,30 +18,18 @@ function parseChannelToolList(raw: unknown): string[] {
  }
  return items;
 }
-async function readSetup(): Promise<ChatSetup> {
- const file = Bun.file(setupPath);
- if (!await file.exists()) return { provider: null, channelToolMode: 'none', channelTools: [] };
- const raw = await file.json() as { provider?: unknown; channelToolMode?: unknown; channelTools?: unknown };
- const provider = raw?.provider ?? null;
- if (provider !== null && (typeof provider !== 'string' || !providerIdPattern.test(provider))) {
-  throw Error('默认 Provider 配置无效');
- }
- const mode = raw?.channelToolMode ?? 'none';
- if (typeof mode !== 'string' || !channelToolModes.has(mode as ChannelToolMode)) {
-  throw Error('外部渠道工具策略配置无效');
- }
- const tools = raw?.channelTools ?? [];
- if (!Array.isArray(tools) || tools.length > 200 || new Set(tools).size !== tools.length || tools.some(item => typeof item !== 'string' || !toolNamePattern.test(item))) {
-  throw Error('外部渠道默认工具列表配置无效');
- }
- return { provider, channelToolMode: mode as ChannelToolMode, channelTools: tools };
+function providerPreference(params: Params) {
+ const provider = params.defaultProvider ?? settingsConfig.defaultProvider.default;
+ if (typeof provider !== 'string' || (provider && !providerIdPattern.test(provider))) throw new ModelError('invalid', '默认 Provider 配置无效');
+ return provider || null;
 }
-export async function channelConversationToolPolicy(): Promise<{ mode: ChannelToolMode; tools: string[] }> {
- const setup = await readSetup();
- return { mode: setup.channelToolMode, tools: setup.channelTools };
+export function channelConversationToolPolicy(params: Params) {
+ const mode = params.channelToolMode ?? settingsConfig.channelToolMode.default;
+ if (typeof mode !== 'string' || !channelToolModes.has(mode)) throw new ModelError('invalid', '外部渠道工具策略无效');
+ return { mode, tools: parseChannelToolList(params.channelTools ?? settingsConfig.channelTools.default) };
 }
-export async function newConversationProvider() {
- const preference = (await readSetup()).provider;
+export async function newConversationProvider(params: Params) {
+ const preference = providerPreference(params);
  const registered = typeof preference === 'string' ? await chrona.call('agent.providers', { id: preference }) as ProviderList : await providers();
  const conversations = registered.items.filter(provider => provider.capabilities.conversation);
  if (typeof preference === 'string') return conversations.some(provider => provider.id === preference) ? preference : '';
@@ -76,40 +62,17 @@ export async function providers(call: (target: 'agent.providers', args: { cursor
  } while (cursor);
  return { items };
 }
-export async function chatSettings(action = 'read', values?: Record<string, unknown>) {
- if (action !== 'read' && action !== 'write') throw new ModelError('invalid', '设置操作格式无效');
- const setup = await readSetup();
- const conversations = (await providers()).items.filter(provider => provider.capabilities.conversation);
- if (action === 'write') {
-  if (!values || typeof values !== 'object' || Array.isArray(values)) throw new ModelError('invalid', '设置值格式无效');
-  if (values.defaultProvider !== undefined) {
-   const selected = values.defaultProvider;
-   if (typeof selected !== 'string' || (selected && !providerIdPattern.test(selected))) {
-    throw new ModelError('invalid', '默认 Provider 配置无效');
-   }
-   if (selected && !conversations.some(provider => provider.id === selected)) throw new ModelError('invalid', '请选择已注册的对话提供方');
-   setup.provider = selected || null;
-  }
-  if (values.channelToolMode !== undefined) {
-   if (typeof values.channelToolMode !== 'string' || !channelToolModes.has(values.channelToolMode as ChannelToolMode)) {
-    throw new ModelError('invalid', '外部渠道工具策略无效');
-   }
-   setup.channelToolMode = values.channelToolMode as ChannelToolMode;
-  }
-  if (values.channelTools !== undefined) {
-   setup.channelTools = parseChannelToolList(values.channelTools);
-  }
-  const temporary = `${setupPath}.${crypto.randomUUID()}.tmp`;
-  try {
-   await writeFile(temporary, JSON.stringify(setup, null, 2) + '\n', { mode: 0o600 });
-   await rename(temporary, setupPath);
-  } finally { await rm(temporary, { force: true }); }
-  const moduleId = chrona.dependencies.web;
-  if (moduleId) await chrona.call({ moduleId, tool: 'publish' }, { topic: 'chat.settings.updated', invalidate: ['settings'] })
-   .catch(() => console.error(JSON.stringify({ component: 'chat', event: 'settings_publish_failed' })));
+export async function chatSettings(params: Params, action = 'read', values?: Params) {
+ if (action !== 'read' && action !== 'validate') throw new ModelError('invalid', '请通过系统配置发布设置');
+ const candidate = action === 'validate' ? { ...params, ...values } : params;
+ const provider = providerPreference(candidate);
+ const policy = channelConversationToolPolicy(candidate);
+ const conversations = (await providers()).items.filter(item => item.capabilities.conversation);
+ if (action === 'validate' && values?.defaultProvider !== undefined && provider && !conversations.some(item => item.id === provider)) {
+  throw new ModelError('invalid', '请选择已注册的对话提供方');
  }
  const options: { value: string; label: string; description?: string }[] = conversations.map(provider => ({ value: provider.id, label: provider.name, description: provider.available ? '当前在线' : '当前离线' }));
- if (setup.provider && !options.some(option => option.value === setup.provider)) options.push({ value: setup.provider, label: setup.provider, description: '未注册' });
+ if (provider && !options.some(option => option.value === provider)) options.push({ value: provider, label: provider, description: '未注册' });
  return {
   version: 1,
   sections: [
@@ -146,9 +109,9 @@ export async function chatSettings(action = 'read', values?: Record<string, unkn
    },
   ],
   values: {
-   defaultProvider: setup.provider ?? '',
-   channelToolMode: setup.channelToolMode,
-   channelTools: setup.channelTools.join(', '),
+   defaultProvider: provider ?? '',
+   channelToolMode: policy.mode,
+   channelTools: policy.tools.join(', '),
   },
  };
 }

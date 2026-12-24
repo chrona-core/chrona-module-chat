@@ -1,6 +1,6 @@
 import { Database } from 'bun:sqlite';
 import { mkdirSync, writeFileSync, readFileSync, unlinkSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, relative, sep } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { defaultConfirmationTimeoutSeconds, validateTools } from '../tool-selection';
 import { Observations } from '../observations';
@@ -53,7 +53,7 @@ export class ConversationStore {
   onTaskNotice?: (id: string, key: string, title: string) => void;
   onCompletedReply?: (id: string) => void;
   onDelegationChanged?: (parentId: string) => void;
-  constructor(public data: string, public content: string, public call: Call) {
+  constructor(public data: string, public content: string, public call: Call, private contentRoot = content) {
     mkdirSync(data, { recursive: true }); mkdirSync(content, { recursive: true });
     this.db = new Database(join(data, 'chat.sqlite'));
     try { this.history = new History(this.db); }
@@ -338,8 +338,9 @@ export class ConversationStore {
     const magic = (args.mime === 'image/png' && [137, 80, 78, 71, 13, 10, 26, 10].every((byte, index) => bytes[index] === byte)) || (args.mime === 'image/jpeg' && bytes[0] === 255 && bytes[1] === 216) || (args.mime === 'image/gif' && bytes.toString('ascii', 0, 3) === 'GIF') || (args.mime === 'image/webp' && bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP');
     if (!magic) throw Error('图片内容与格式不匹配');
     const file = id + '.' + types[args.mime];
-    writeFileSync(join(this.content, file), new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength), { mode: 0o600 });
-    return { id, file, ref: 'chat/' + file, name: String(args.name).slice(0, 200), mime: args.mime, size: bytes.length };
+    const path = join(this.content, file);
+    writeFileSync(path, new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength), { mode: 0o600 });
+    return { id, file, ref: 'chat/' + relative(this.contentRoot, path).split(sep).join('/'), name: String(args.name).slice(0, 200), mime: args.mime, size: bytes.length };
   }
   upload(id: string, args: ChannelImage | UploadImage) {
     const c = this.metadata(id);

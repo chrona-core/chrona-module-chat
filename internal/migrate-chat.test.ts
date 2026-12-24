@@ -72,23 +72,18 @@ test('[CHAT-091] CLI converts WAL snapshot, checkpoints, attachment index and re
   } finally { s.close(); }
 });
 
-test('[CHAT-092] published entry upgrades only the staged V1 copy with WAL and keeps setup and references', () => {
+test('[CHAT-092] published entry upgrades only the staged V1 copy with WAL and keeps unrelated data and references', () => {
   using f = fixture();
-  const source = join(import.meta.dir, '..');
-  const code = join(f.dir, 'code'), data = join(f.dir, 'data');
-  const material = JSON.parse(readFileSync(join(source, 'chrona-material.json'), 'utf8'));
-  for (const path of material.source) {
-    mkdirSync(join(code, path, '..'), { recursive: true });
-    copyFileSync(join(source, path), join(code, path));
-  }
-  const { migrate: entry, schema } = JSON.parse(readFileSync(join(code, 'module.json'), 'utf8')).data;
-  const sdk = process.env.CHRONA_SDK ?? join(source, '..', 'Chrona/packages/app-sdk');
+  const code = join(import.meta.dir, '../../release/chat'), data = join(f.dir, 'data');
+  const { data: { migrate: entry, schema }, storage } = JSON.parse(readFileSync(join(code, 'module.json'), 'utf8'));
+  const sdk = process.env.CHRONA_SDK ?? join(import.meta.dir, '../../Chrona/packages/app-sdk');
   const run = (from = 1) => Bun.spawnSync([process.execPath, '--no-install', '--preload', join(sdk, 'chrona-sdk-loader.ts'), join(code, entry)], {
-    cwd: code, env: { CHRONA_DATA: data, CHRONA_SDK: sdk }, stdin: Buffer.from(JSON.stringify({ migrate: { from, to: schema } })),
+    cwd: code, env: { CHRONA_DATA: data, CHRONA_SDK: sdk, CHRONA_RESOURCES: JSON.stringify(storage) }, stdin: Buffer.from(JSON.stringify({ migrate: { from, to: schema } })),
   });
   mkdirSync(data);
-  const db = join(data, 'chat.sqlite');
-  writeFileSync(join(data, 'chat-setup.json'), '{}');
+  const tree = join(data, '.chrona-resources', 'conversations');
+  const db = join(tree, 'chat.sqlite');
+  writeFileSync(join(data, 'unrelated.json'), '{}');
   expect(run(0).exitCode).not.toBe(0);
   expect(run().exitCode).toBe(0);
   writeFileSync(db + '-wal', 'orphan');
@@ -106,10 +101,10 @@ test('[CHAT-092] published entry upgrades only the staged V1 copy with WAL and k
   const result = run();
   expect(result.stderr.toString()).toBe('');
   expect(result.exitCode).toBe(0);
-  expect(readdirSync(data).sort()).toEqual(['chat-setup.json', 'chat.sqlite']);
-  expect(readFileSync(join(data, 'chat-setup.json'), 'utf8')).toBe('{}');
+  expect(readdirSync(tree)).toEqual(['chat.sqlite']);
+  expect(readFileSync(join(data, 'unrelated.json'), 'utf8')).toBe('{}');
   expect(f.db.query('PRAGMA user_version').get()).toEqual({ user_version: 0 });
-  const store = new ConversationStore(data, join(f.dir, 'content'), async () => { throw Error('offline'); });
+  const store = new ConversationStore(tree, join(f.dir, 'content'), async () => { throw Error('offline'); });
   try {
     expect(store.get('a')?.draft).toBe('draft');
     expect(store.work('a', 'op').active.cursor).toBe('cursor');

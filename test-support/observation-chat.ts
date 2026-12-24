@@ -12,7 +12,7 @@ type Args = Record<string, unknown>;
 type Target = string | { moduleId: string; tool: string };
 type Caller = { kind: 'owner' | 'kernel' } | { kind: 'module'; module: string; moduleId: string; hash: string };
 type ToolCall = { executionRunId: string; id?: string; key?: string; deadlineAt?: string };
-type ToolHandler = (event: { id: string; args: Args; caller: Caller; call?: ToolCall }) => Promise<{ result: unknown }>;
+type ToolHandler = (event: { id: string; args: Args; caller: Caller; call?: ToolCall; params: Args }) => Promise<{ result: unknown }>;
 type Call = { target: Target; args: Args; options?: { key?: string } };
 
 export function runRead(runId: string, status = 'running', text?: string) {
@@ -35,6 +35,7 @@ export async function observationChat(moduleId: string, directory = mkdtempSync(
   const inspections = new Map<string, (args: Args) => unknown>();
   const directoryPages = new Map<string, (args: Args) => unknown>();
   const disconnect: (() => void)[] = [];
+  const params: Args = {};
   const handlers: { tool?: ToolHandler; activated?: () => Promise<void> } = {};
   const held = new Map<string, (call: Call) => Promise<unknown>>();
   let store: Store | undefined;
@@ -56,6 +57,7 @@ export async function observationChat(moduleId: string, directory = mkdtempSync(
       }
     },
     ModelError,
+    storage: { resource(name: string) { return join(directory, name === 'images' ? 'content' : 'data'); } },
     on(kind: 'tool' | 'activated', handler: ToolHandler & (() => Promise<void>)) { handlers[kind] = handler; },
     onDisconnect(handler: () => void) { disconnect.push(handler); },
     chrona: {
@@ -101,9 +103,9 @@ export async function observationChat(moduleId: string, directory = mkdtempSync(
   try {
     const build = await Bun.build({ entrypoints: [join(moduleDir, 'index.ts')], target: 'bun', plugins: [{
       name: 'observation-chat-sdk', setup(builder) {
-        builder.onResolve({ filter: /^(chrona|\.\/engine\/channels)$/ }, () => ({ path: 'sdk', namespace: 'observation-chat-sdk' }));
+        builder.onResolve({ filter: /^(chrona|chrona\/storage|\.\/engine\/channels)$/ }, () => ({ path: 'sdk', namespace: 'observation-chat-sdk' }));
         builder.onLoad({ filter: /.*/, namespace: 'observation-chat-sdk' }, () => ({ loader: 'js', contents:
-          `export const {chrona, on, onDisconnect, ModelError, Store} = globalThis[${JSON.stringify(binding)}];`,
+          `export const {chrona, on, onDisconnect, ModelError, Store, storage} = globalThis[${JSON.stringify(binding)}];`,
         }));
       },
     }] });
@@ -117,7 +119,7 @@ export async function observationChat(moduleId: string, directory = mkdtempSync(
   finally { Reflect.deleteProperty(globalThis, binding); }
 
   async function tool(id: string, args: Args = {}, caller: Caller = { kind: 'owner' }, call?: ToolCall) {
-    return (await handlers.tool!({ id, args, caller, call })).result;
+    return (await handlers.tool!({ id, args, caller, call, params: { ...params } })).result;
   }
   async function json<T>(id: string, args?: Args, caller?: Caller, call?: ToolCall): Promise<T> {
     const result = await tool(id, args, caller, call);
@@ -127,7 +129,7 @@ export async function observationChat(moduleId: string, directory = mkdtempSync(
     return JSON.parse(envelope.json);
   }
   return {
-    self, mind, mindTarget, calls, runReads, providers, inspections, directoryPages, close, stop, tool, json, directory, contentDir: sdk.chrona.paths.content,
+    params, self, mind, mindTarget, calls, runReads, providers, inspections, directoryPages, close, stop, tool, json, directory, contentDir: sdk.chrona.paths.content,
     get store() { return store!; },
     activate: () => handlers.activated!(),
     create: (key: string) => json<Conversation>('create', { requestKey: key, providerId: 'pi', emptyTools: true }),

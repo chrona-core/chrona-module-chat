@@ -27,6 +27,14 @@ test('latest usage is counted once per Run and session totals do not inflate cos
   expect(providerTelemetry(conversation([first])).context).toBeUndefined();
 });
 
+test('[CHAT-094] successful compaction invalidates prior context measurements without losing cost', () => {
+  const run: Run = { runId: 'two', contextId: 'current', compactions: [{ id: '1', state: 'completed', sequence: 3 }],
+    events: [{ ...usage('run', 0.3), sequence: 2 }] };
+  expect(providerTelemetry(conversation([run]))).toEqual({ context: undefined, cost: 0.3, complete: true });
+  run.events!.push({ ...usage('run', 0.4), sequence: 4 });
+  expect(providerTelemetry(conversation([run])).context).toEqual({ used: 42, window: 200 });
+});
+
 test('Context uses the latest available snapshot independently of cost', () => {
   const first = usage('run', 0.1);
   const latest = usage('run', 0.2);

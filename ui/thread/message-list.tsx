@@ -1,8 +1,8 @@
 import { useVirtualizer, observeElementOffset } from '@tanstack/react-virtual';
 import { useCallback, useImperativeHandle, useLayoutEffect, useMemo, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from '../../locale';
-import { Quote } from 'lucide-react';
-import { useModuleHost, Button, AttachmentTrigger, Questionnaire, ConversationKit, DecisionCard, InlineRenderer, Input, Textarea } from '@chrona/web-ui';
+import { ChevronDown, ChevronRight, Quote } from 'lucide-react';
+import { useModuleHost, Button, Disclosure, AttachmentTrigger, Questionnaire, ConversationKit, DecisionCard, InlineRenderer, Input, Textarea } from '@chrona/web-ui';
 import { useQuery } from '@tanstack/react-query';
 import type { HistoryPage } from '../../panels';
 import type { Attachment, ChatMessage, Conversation, Run, TranscriptItem } from '../../view-types';
@@ -52,6 +52,25 @@ function Question({ item, disabled, answer }: { item: NonNullable<Run['interacti
 function ReplyStatus({ sending = false, label }: { sending?: boolean; label?: string }) {
   const t = useTranslation();
   return <div className="chat-reply-status" role="status"><span className="chat-pulse" aria-hidden="true" />{label ?? t(sending ? '正在发送…' : '正在准备回复…')}</div>;
+}
+
+function Compression({ item }: { item: NonNullable<Run['compactions']>[number] }) {
+  const t = useTranslation();
+  const label = { running: t('正在压缩上下文…'), retrying: t('正在重试压缩'), completed: t('上下文已压缩'),
+    cancelled: t('压缩已取消'), failed: t('压缩失败'), interrupted: t('压缩结果未确认') }[item.state];
+  const reason = item.reason === 'manual' ? t('手动压缩') : item.reason === 'overflow' ? t('上下文溢出') : item.reason === 'threshold' ? t('自动压缩') : '';
+  const before = item.tokensBefore, after = item.estimatedTokensAfter;
+  return <div className="chat-compression" data-state={item.state}>
+    <Disclosure title={<span role="status">{label}{item.state === 'retrying' && item.attempt ? ' · ' + item.attempt : ''}
+      {before != null && <span> · {before.toLocaleString()}{after != null && ' → ≈' + after.toLocaleString()} tokens</span>}
+      {item.willRetry && ' · ' + t('自动重试原请求')}</span>}>
+      <div className="chat-stack"><span>{[reason, item.durationMs != null && (item.durationMs / 1000).toFixed(1) + ' s',
+        before && after != null && after < before && t('预计释放 {0}%', String(Math.round((1 - after / before) * 100)))].filter(Boolean).join(' · ')}</span>
+      {(item.inputTokens != null || item.outputTokens != null) && <span>{t('摘要用量')} · ↑ {item.inputTokens ?? '—'} ↓ {item.outputTokens ?? '—'}</span>}
+      {item.summary && <div className="chat-user-text">{item.summary}{item.truncated && '…'}</div>}</div>
+    </Disclosure>
+    {item.error && <span className="chat-run-error">{item.error}</span>}
+  </div>;
 }
 
 function needsWindow(history: ChatMessage[]) {
@@ -187,7 +206,24 @@ export function Thread({ followKey, jump, focusComposer, inputIndex: tailInputs,
     } catch (cause) { if (ticket === request.current) setPageError(String(cause)); }
     finally { if (ticket === request.current) setLoading(false); }
   }
-  const history = useMemo(() => messages.filter(message => message.role !== 'user' || !message.runId), [messages]);
+  const through = conversation?.context?.compactedThrough ?? 0;
+  const foldKey = JSON.stringify([id, conversation?.context?.contextId, through]);
+  const [expanded, setExpanded] = useState('');
+  const [collapsed, setCollapsed] = useState(new Set<string>());
+  const turns = useMemo(() => messages.filter(message => message.role !== 'user' || !message.runId), [messages]);
+  const folded = useMemo(() => {
+    const ids = new Set<string>();
+    for (const message of turns) {
+      const run = message.run;
+      if (!run || !message.seq || message.seq > through || run.contextId !== conversation?.context?.contextId ||
+          run.executionError || run.stopConfirmed || run.error || run.compactions?.length) continue;
+      ids.add(message.id);
+      if (run.key) ids.add(run.key);
+    }
+    return ids;
+  }, [turns, through, conversation?.context?.contextId]);
+  const history = useMemo(() => expanded === foldKey || !folded.size ? turns : turns.filter(message => !folded.has(message.id)),
+    [expanded, foldKey, folded, turns]);
   // Keep the latest turn keyed alongside the live reply so completion preserves open tools.
   const virtualized = useMemo(() => needsWindow(history), [history]);
   const count = virtualized ? history.length - 1 : 0;
@@ -218,8 +254,19 @@ export function Thread({ followKey, jump, focusComposer, inputIndex: tailInputs,
   const rows = virtualized ? list.getVirtualItems() : [];
   useImperativeHandle(jump, () => messageId => {
     const message = messages.find(entry => entry.id === messageId);
-    const index = history.findIndex(entry => entry.id === messageId || (message?.runId && entry.run?.runId === message.runId));
     const article = () => thread.current?.querySelector('[data-chat-message="' + CSS.escape(messageId) + '"]')?.closest('article');
+    const owner = message?.runId ?? messageId;
+    if (folded.has(owner) && expanded !== foldKey || collapsed.has(owner)) {
+      if (folded.has(owner)) setExpanded(foldKey);
+      setCollapsed(current => { const next = new Set(current); next.delete(owner); return next; });
+      requestAnimationFrame(() => {
+        const target = turns.findIndex(row => row.id === owner);
+        if (target >= 0 && list.options.enabled) list.scrollToIndex(target, { align: 'center' });
+        requestAnimationFrame(() => article()?.scrollIntoView({ block: 'center' }));
+      });
+      return;
+    }
+    const index = history.findIndex(entry => entry.id === messageId || (message?.runId && entry.run?.runId === message.runId));
     const target = article();
     if (target) target.scrollIntoView({ block: 'center' });
     else if (virtualized && index >= 0) {
@@ -305,19 +352,35 @@ export function Thread({ followKey, jump, focusComposer, inputIndex: tailInputs,
   }
   function renderTurn(message: ChatMessage) {
     if (message.role === 'user') return renderUser(message);
+    if (collapsed.has(message.id) && (!active || message.run !== active)) return renderAssistant(message);
     return archived(message, renderAssistant);
   }
   function renderAssistant(message: ChatMessage, notice?: ReactNode) {
     const running = active && message.run === active;
     const inputs = message.run && runUserMessages(message.run, inputIndex);
     const blocks = running ? activeBlocks : message.run?.transcript ? runTranscriptBlocks(message.run.transcript) : [];
+    if (message.run?.compactions?.length && !blocks.length && !message.text && !message.run.liveReply && !message.run.gaps?.length &&
+        !message.run.interactions?.length && !message.run.executionError && !message.run.error && !notice && !inputs?.unconfirmed.length) {
+      return <div className="chat-stack" key={message.id} data-chat-message={message.id}>
+        {message.run.compactions.map(item => <Compression item={item} key={item.id} />)}
+      </div>;
+    }
     const copyable = runPlainText(message.run, message.text, blocks);
     const outputs = blocks.flatMap(({ output }) => output?.text.trim() && output.text !== copyable ? [output.text] : []);
     const unread = message.role === 'assistant' && message.id === unreadReplyId;
     const plain = !message.run && message.role !== 'user' && <div data-chat-unread-output={unread ? '' : undefined}>
       <ReplyMarkdown content={message.text} onFileLink={followLink} complete />
     </div>;
-    return <MessageItem key={message.id} author={t('助手')} time={message.at}>
+    const hidden = !running && collapsed.has(message.id);
+    const canFold = !running && !message.run?.executionError && !message.run?.error && (!!copyable || !!blocks.length || !!message.abbreviated);
+    return <MessageItem key={message.id} author={t('助手')} time={message.at} actions={canFold && <Button variant="ghost" size="xs"
+      aria-expanded={!hidden} onClick={() => setCollapsed(current => {
+        const next = new Set(current);
+        if (hidden) next.delete(message.id); else next.add(message.id);
+        return next;
+      })}>{hidden ? <ChevronRight /> : <ChevronDown />}{t(hidden ? '展开回复' : '收起回复')}</Button>}>
+      {message.run?.compactions?.map(item => <Compression key={item.id} item={item} />)}
+      {hidden ? <span className="chat-folded-reply chat-muted" data-chat-message={message.id}>{copyable.slice(0, 96)}</span> : <>
       {message.run ? <RunContent live={!!running && live} blocks={blocks} run={message.run} conversationId={id} fallback={message.text} openHistory={target => events.current.openHistory(target)} onFileLink={followLink} baseDir={conversation?.workspace?.path} unread={unread} taskActions={{ ...taskActions,
         inspect: item => events.current.taskActions.inspect(item), openConversation: target => events.current.taskActions.openConversation(target),
         stop: target => events.current.taskActions.stop(target), locate: item => events.current.taskActions.locate(item),
@@ -327,7 +390,7 @@ export function Thread({ followKey, jump, focusComposer, inputIndex: tailInputs,
           return input && <div className="chat-run-user">{renderUser(input, item.at || input.at)}</div>;
         }} /> : plain}
       {notice}
-      {running && progress && <ReplyStatus key={tools.length ? 'tool' : latest?.kind ?? 'waiting'} label={progress} />}
+      {running && progress && !message.run?.compactions?.some(item => item.state === 'running' || item.state === 'retrying') && <ReplyStatus key={tools.length ? 'tool' : latest?.kind ?? 'waiting'} label={progress} />}
       {message.run?.interactions?.filter(item => item.status === 'pending' ? running : item.source === 'tool-confirmation').map(item => <div key={item.id} id={running && item.status === 'pending' ? 'chat-question-' + item.id : undefined} tabIndex={-1}>
         <Question item={item} disabled={!running || answering(item.id)} answer={answer.bind(null, item.id)} />
       </div>)}
@@ -341,13 +404,14 @@ export function Thread({ followKey, jump, focusComposer, inputIndex: tailInputs,
         <InlineRenderer input={{ slot: 'chat.turn-footer', conversationId: conversation?.id, runId: message.run.runId }} />
       </div>}
       </>}
+      </>}
     </MessageItem>;
   }
   const visible = useMemo(() => {
     if (!virtualized) return history.map(renderTurn);
     return [<div key="virtual-history" style={{ position: 'relative', height: list.getTotalSize() }}>{rows.map(row => <div className="chat-virtual-turn" key={row.key} data-index={row.index} ref={list.measureElement}
       style={{ transform: 'translateY(' + row.start + 'px)' }}>{renderTurn(history[row.index])}</div>)}</div>, renderTurn(history[count])];
-  }, [history, virtualized, virtualized ? rows : null, pending, receipts, unreadReplyId, followLink, conversation?.workspace?.path, t]);
+  }, [history, collapsed, virtualized, virtualized ? rows : null, pending, receipts, unreadReplyId, followLink, conversation?.workspace?.path, t]);
   // Only animate newly appended turns, not initial history or recycled virtual rows.
   const newest = messages.at(-1);
   const previous = useRef({ id, older, last: newest?.id, run: active?.runId });
@@ -376,6 +440,10 @@ export function Thread({ followKey, jump, focusComposer, inputIndex: tailInputs,
       } catch (error) { console.warn('Chat scroll persistence failed', error); }
     }}><div ref={thread} className="chat-column chat-thread">
     {first > 1 && <Button size="sm" variant="outline" disabled={loading} onClick={() => void move('before')}>{t('更早的消息')}</Button>}
+    {!!folded.size && <Button className="chat-fold-history" variant="ghost" size="sm" aria-expanded={expanded === foldKey}
+      onClick={() => setExpanded(expanded === foldKey ? '' : foldKey)}>
+      {expanded === foldKey ? <ChevronDown /> : <ChevronRight />}
+      {t(expanded === foldKey ? '收起已压缩的消息' : '展开已压缩的消息')}</Button>}
     {active ? [...visible, renderTurn({ id: active.runId ?? 'pending', role: 'assistant', text: '', run: active })] : visible}
     {older && lastSeq < (conversation?.window?.total ?? 0) && <Button size="sm" variant="outline" disabled={loading} onClick={() => void move('after')}>{t('更新的消息')}</Button>}
     {!older && sending && !active && <MessageItem author={t('助手')}>

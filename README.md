@@ -2,7 +2,7 @@
 
 Chat is Chrona's standalone conversation workbench with a Chinese interface. It manages conversations, drafts, images, tool selection, and execution records. Conversations run through Chrona Agent and an installed Provider. The interface uses Web's shared components and page registration.
 
-Chat requires a configured, available conversation Provider and an installed, bound Web app. See `module.json` for entry points, permissions, and tools. The repeatable `register` handler publishes the `main` workspace page.
+Chat requires a configured, available conversation Provider and an installed, bound Web app. See `module.config.ts` for entry points, permissions, and tools. The repeatable `register` handler publishes the `main` workspace page.
 
 ## Working with projects
 
@@ -19,7 +19,7 @@ Chat requires a configured, available conversation Provider and an installed, bo
 - While a run is active, you can add instructions, answer questions, or request a stop. If the request outcome is unknown, check the original request in Execution Details. Stop requests and observed execution state are stored separately. Capacity remains reserved while stopping is unconfirmed.
 - New Execution Context keeps Chat messages and starts later runs in a new Provider context. App Delivery checks app status using the submission receipt and shows submission, approval, activation, and browser verification separately.
 
-Chat opens schema-2 `chat.sqlite` at runtime. Install a host with `chrona/storage` before upgrading. On approval the kernel runs `migrate.ts` against its private staging copy for schema 1 → 2. The converter verifies records, attachment references and SQLite integrity before activation. Keep content and setup files with backups. Allow space for the backup, staging copy and converted database. The migration script shares the kernel’s 15-minute recovery window with preparation. For offline rehearsal see [internal/README.md](internal/README.md).
+Chat opens schema-2 `chat.sqlite` inside the `conversations` private tree. The `images` content tree holds attachments. Configure the default Provider and channel tool selection through the module settings in the system configuration. Install a host with `chrona/storage` before upgrading. On approval the kernel runs `migrate.ts` against its private staging copy for schema 1 → 2. The converter verifies records, attachment references and SQLite integrity before activation. Keep both trees and the generation configuration in backups. Allow space for the backup, staging copy and converted database. The migration script shares the kernel’s 15-minute recovery window with preparation. For offline rehearsal see [internal/README.md](internal/README.md).
 
 Messages are addressed by (conversation, sequence), with durable revisions and a 512-generation change horizon. Reads select a bounded preview window; `read.detailSeq` uses the returned UTF-16 offsets for large bodies, and `transcript-page` with `archive: true` reads locally persisted execution items. Use the provider for a complete transcript if the local capture has gaps. Draft revisions and live output sequences are independent of storage generations. Images go in the app's private content directory. The browser stores drafts locally so you can recover an unfinished save. Chat relies on host-provided paths for workspaces and data.
 
@@ -60,16 +60,17 @@ Run these commands from this directory with Bun and the locked dependencies.
 
 ```sh
 bun install --frozen-lockfile --ignore-scripts
-bunx tsc --noEmit
-bun run build
+bun run typecheck
+chrona package prepare . --cache ../build-cache
+chrona package build . ../release/chat --cache ../build-cache --web-sdk ../chrona-module-web/sdk/build-page.js
 bun run test
 ```
 
-Type checking and building use the shared `@chrona/web-ui` and `@chrona/web-ui/build-page` SDK. Development checkouts resolve it from the parent `node_modules`, and Author exports use `.chrona/web-ui`. The build generates `dist/ui.js` and `dist/ui.css`. Chat runs inside Web's React tree and loads shared dependencies through the host import map. The `register` handler in `index.ts` publishes page artifacts, tools, and read-only attachment routes. Update the digests in `chrona-material.json` after rebuilding.
+Type checking and building use the shared `@chrona/web-ui` and `@chrona/web-ui/build-page` SDK. Development checkouts resolve it from the parent `node_modules`, and Author exports use `.chrona/web-ui`. The build generates `dist/ui.js` and `dist/ui.css` in the release directory. Chat runs inside Web's React tree and loads shared dependencies through the host import map. The `register` handler in `index.ts` publishes page artifacts, tools, and read-only attachment routes. The builder generates read-only material digests.
 
 | File | Responsibility |
 | --- | --- |
-| `index.ts`, `module.json` | App entry point, tool contracts, and Web registration |
+| `index.ts`, `module.config.ts` | App entry point, tool contracts, and Web registration |
 | `engine/` | Private conversation storage, operation snapshots, run recovery, and channel receipts |
 | `observations.ts`, `mind-updates.ts` | Durable observations, learning scope, and reading Mind updates |
 | `tool-selection.ts`, `delivery.ts` | Tool discovery and selection, and delivery receipt recognition |
@@ -88,8 +89,8 @@ In a new conversation, choose a project or browse directories on local and remot
 
 | Check | Entry point | Requirements |
 | --- | --- | --- |
-| Offline suite | `bun run test` | Repository dependencies and Web artifacts from `bun run build`. Covers conversation state, Agent admission, receipt recovery, Web registration, Mind observations, file links, and Provider usage. |
-| Chrona app check | `test.ts` in `module.json` | The Chrona app check supplies the `chrona/testing` SDK process test utilities. |
+| Offline suite | `bun run test` | Repository dependencies and Web artifacts from `chrona package build`. Covers conversation state, Agent admission, receipt recovery, Web registration, Mind observations, file links, and Provider usage. |
+| Chrona app check | `test.ts` in `module.config.ts` | The Chrona app check supplies the `chrona/testing` SDK process test utilities. |
 | Chrona kernel integration | `host-agent.integration.test.ts`, using the command below | Sibling `../Chrona` checkout, installed kernel dependencies, a generated Prisma client, and a temporary SQLite database. Uses an offline Provider fixture. |
 | Chat and Mind integration | `bun test ./integration/chat-mind-updates.bun.test.ts` | Sibling `../chrona-module-mind` checkout and its dependencies. |
 | Browser checks | `bun run test:browser chat-viewport.browser-test.ts` in `../chrona-module-web` | Web, Chat, Files, and Mermaid build artifacts plus Web's Playwright dependencies and Chromium. |

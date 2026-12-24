@@ -4,9 +4,8 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { startModule } from 'chrona/testing';
 import { runStateChecks } from './state-checks';
-import { runRegistrationChecks } from './registration-checks';
 assert.equal(await runStateChecks(),16);
-assert.equal((await runRegistrationChecks()).page,'main');
+const params: Record<string, string> = {};
 const directory=await mkdtemp(join(tmpdir(),'chat-sdk-v2-'));
 const oldData=process.env.CHRONA_DATA,oldContent=process.env.CHRONA_CONTENT;
 process.env.CHRONA_DATA=join(directory,'data');process.env.CHRONA_CONTENT=join(directory,'content');
@@ -37,14 +36,19 @@ const m=await startModule('index.ts',{self:{moduleId:'chat',name:'chat',hash:'fi
   'agent.run':(a:{tools: unknown; prompt: string; cwd?: string; providerOptions?: unknown},o:{mode?: string; key?: string})=>{assert.notEqual(o.mode,'async');assert.ok(o.key);assert.deepEqual(a.tools,a.prompt==='QQ hello'?[]:[{moduleId:'chat',tool:'list'}]);if(a.prompt==='Project hello'){assert.equal(a.cwd,directory);assert.deepEqual(a.providerOptions,{model:'pi/example',thinking:'high'});}return a.prompt==='QQ hello'?{...run,runId:'qq-run',contextId:'qq-context'}:run;},
   'agent.stop':(_a:unknown,o:{mode?: string})=>{assert.notEqual(o.mode,'async');stopped=true;return {...run,status:'finished',active:false,stopConfirmed:true};},
   'agent.read':({runId}:{runId:string})=>({run:{...run,runId,status:stopped?'finished':'running',active:!stopped},items:[],nextCursor:stopped?null:'cursor',ended:stopped,interactions:[],transcript:runId==='qq-run'?[{id:'qq-answer',kind:'text',text:'QQ answer'}]:[]}),
-  'web.page-set':()=>({id:'main',revision:'fixture'}),
+  'web.page-set':page=>{
+    assert.equal(page.id, 'main'); assert.equal(page.layout, 'workspace');
+    assert.deepEqual(page.content,{tool:'attachment-content'}); assert.deepEqual(page.transfer,{tool:'file-transfer'});
+    assert.equal(typeof page.javascript, 'string'); assert.equal(typeof page.css, 'string');
+    return {id:'main',revision:'fixture'};
+  },
   'web.publish':()=>({published:true})
 }});
 const now=new Date().toISOString();
 const qq={kind:'module' as const,module:'qq',moduleId:'qq-id',hash:'qq-v1'};
 const mind={kind:'module' as const,module:'mind',moduleId:'mind-id',hash:'mind-v1'};
 async function tool(id:string,args:Record<string,unknown>={},caller: typeof qq | {kind:'owner';via:string}={kind:'owner',via:'test'}){
-  const reply=await m.send({trigger:{kind:'tool',id,args,caller,firedAt:now},now,params:{}});
+  const reply=await m.send({trigger:{kind:'tool',id,args,caller,firedAt:now},now,params});
   if(reply.error)throw Error(reply.error);
   return reply.result.result;
 }
@@ -121,21 +125,19 @@ try {
   assert.equal(initial.version,1);
   assert.deepEqual(initial.values,{defaultProvider:'',channelToolMode:'none',channelTools:''});
   assert.deepEqual(initial.sections[0].fields[0].options.map((option:{value:string})=>option.value),['pi','offline']);
-  const settings=(defaultProvider:unknown)=>tool('settings',{action:'write',values:{defaultProvider}});
-  assert.deepEqual((await settings('offline')).values,{defaultProvider:'offline',channelToolMode:'none',channelTools:''});
-  assert.deepEqual((await tool('settings',{action:'read'})).values,{defaultProvider:'offline',channelToolMode:'none',channelTools:''});
+  const validate=(defaultProvider:unknown)=>tool('settings',{action:'validate',values:{defaultProvider}});
+  assert.deepEqual((await validate('offline')).values,{...initial.values,defaultProvider:'offline'});
+  assert.deepEqual((await tool('settings')).values,initial.values);
+  await assert.rejects(tool('settings',{action:'write',values:{defaultProvider:'offline'}}));
+  params.defaultProvider='offline';
   assert.equal((await send('create',{requestKey:'offline-preference'})).settings.providerId,'offline');
-  for(const invalid of ['missing','completion','../pi',2]) await assert.rejects(settings(invalid));
-  assert.deepEqual(await Bun.file(join(directory,'data','chat-setup.json')).json(),{provider:'offline',channelToolMode:'none',channelTools:[]});
+  for(const invalid of ['missing','completion','../pi',2]) await assert.rejects(validate(invalid));
   legacyProviderVisible=false;
   assert.deepEqual((await tool('settings')).sections[0].fields[0].options.at(-1),{value:'offline',label:'offline',description:'未注册'});
-  assert.deepEqual((await settings('')).values,{defaultProvider:'',channelToolMode:'none',channelTools:''});
-  assert.deepEqual((await tool('settings',{action:'read'})).values,{defaultProvider:'',channelToolMode:'none',channelTools:''});
-  assert.deepEqual(await Bun.file(join(directory,'data','chat-setup.json')).json(),{provider:null,channelToolMode:'none',channelTools:[]});
+  delete params.defaultProvider;
+  assert.deepEqual((await tool('settings')).values,initial.values);
   assert.equal((await send('create',{requestKey:'automatic-preference'})).settings.providerId,'pi');
-  const publications=m.calls.filter((call:{params:{args?:{topic?:string}}})=>call.params.args?.topic==='chat.settings.updated');
-  assert.equal(publications.length,2);
-  assert.deepEqual(publications[0].params.args.invalidate,['settings']);
+  assert.deepEqual(await Bun.file(join(directory,'data','chat-setup.json')).exists(),false);
   const result=await m.send({trigger:{kind:'activated',id:'activated',firedAt:now},now,params:{}});assert.equal(result.error,undefined);
   assert.equal((await m.send({trigger:{kind:'register',id:'register',firedAt:now},now,params:{}})).error,undefined);
   console.log(JSON.stringify({stateChecks:16,registration:'passed',sdk:'passed'}));

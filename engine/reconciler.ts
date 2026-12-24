@@ -444,7 +444,11 @@ export class RunReconciler extends ConversationStore {
       const expected = input.commandTarget;
       if (expected && (expected.providerId !== p.id || expected.hash !== p.hash || expected.revision !== p.revision ||
           expected.contextId !== c.context?.contextId || c.revision !== snapshot.revision || !p.inspections?.some((entry: any) =>
-            entry.query === 'commands' && entry.scope === 'run' && entry.version === 1))) throw Error('提供方或上下文已变化，请重新确认命令');
+            entry.query === 'commands' && (entry.scope === 'run' && entry.version === 1 || entry.scope === 'provider' && entry.version === 2)))) throw Error('提供方或上下文已变化，请重新确认命令');
+      const sessionCommands = p.inspections?.some((entry: any) => entry.query === 'commands' && entry.scope === 'provider' && entry.version === 2);
+      const command = expected && sessionCommands ? /^\/([^\s/]+)(?:\s|$)/u.exec(sending.draft)?.[1] : undefined;
+      if (expected && sessionCommands && (!command || !c.context || c.context.hash !== p.hash || c.context.revision !== p.revision))
+        throw Error('命令需要有效的会话上下文');
       if (queueVersion !== undefined) {
         if (c.context && (c.context.hash !== p.hash || c.context.revision !== p.revision || c.context.applicationHash !== this.version)) throw Error('提供方或应用版本已变化');
         if (autoTools && stable(sending.settings.tools) !== stable(c.settings.tools)) throw Error('可用工具已变化，请核对设置');
@@ -469,7 +473,7 @@ export class RunReconciler extends ConversationStore {
       }
       const prompt = channelImages && (input.quote || input.quoteRef) ? [sending.draft, input.quote
         ? `Quoted message supplied with this input:\n${input.quote}` : `Quoted message reference supplied with this input: ${input.quoteRef}`].join('\n\n') : sending.draft;
-      args = { providerId: p.id, ...(c.workspace?.locality === 'local' ? { cwd: c.workspace.path } : {}), ...(c.context ? { contextId: c.context.contextId } : {}), prompt, attachments: sending.attachments.map((a: any) => a.ref), lane: 'foreground', tools: delegatedTools(sending.settings), confirmationTimeoutSeconds: sending.settings.confirmationTimeoutSeconds, providerOptions: { ...(c.workspace?.locality === 'remote' ? { remoteCwd: c.workspace.path } : {}), ...(sending.settings.model ? { model: sending.settings.model } : {}), ...(sending.settings.thinking ? { thinking: sending.settings.thinking } : {}) }, kind: 'conversation' };
+      args = { providerId: p.id, ...(c.workspace?.locality === 'local' ? { cwd: c.workspace.path } : {}), ...(c.context ? { contextId: c.context.contextId } : {}), prompt, attachments: sending.attachments.map((a: any) => a.ref), lane: 'foreground', tools: delegatedTools(sending.settings), confirmationTimeoutSeconds: sending.settings.confirmationTimeoutSeconds, providerOptions: { ...(command && { command }), ...(c.workspace?.locality === 'remote' ? { remoteCwd: c.workspace.path } : {}), ...(sending.settings.model ? { model: sending.settings.model } : {}), ...(sending.settings.thinking ? { thinking: sending.settings.thinking } : {}) }, kind: 'conversation' };
       c.active = { key, status: '正在提交', liveTranscript: p.capabilities.liveTranscript === true, remote: p.capabilities.remote === true, incrementalOutput: p.capabilities.incrementalOutput === true, providerId: p.id, hash: p.hash, revision: p.revision, settings: structuredClone(sending.settings), cursor: '', seen: [], events: [], interactions: [], transcript: [], baseline: c.context?.transcript ?? [] };
     } else if (kind === 'stop') {
       target = 'agent.stop'; args = { runId: c.active.runId };
@@ -576,7 +580,8 @@ export class RunReconciler extends ConversationStore {
       if (!out?.runId || !out.contextId) throw Error('执行回执不完整');
       if (c.active?.key !== op.key) throw Error('执行回执与原请求不一致');
       Object.assign(c.active, { runId: out.runId, contextId: out.contextId, status: out.status });
-      c.context = { applicationHash: this.version, contextId: out.contextId, providerId: c.active.providerId, hash: c.active.hash, revision: c.active.revision, transcript: c.context?.transcript ?? [] };
+      c.context = { ...(c.context?.contextId === out.contextId && c.context?.hash === c.active.hash && c.context?.revision === c.active.revision
+        ? { commands: c.context.applicationHash === this.version ? c.context.commands : undefined, compactedThrough: c.context.compactedThrough } : {}), applicationHash: this.version, contextId: out.contextId, providerId: c.active.providerId, hash: c.active.hash, revision: c.active.revision, transcript: c.context?.transcript ?? [] };
       if (!c.messages.some((m: any) => m.id === op.key)) c.messages.push({ id: op.key, role: 'user', text: op.snapshot.draft, attachments: op.snapshot.attachments, at: op.createdAt });
       if (c.revision === op.snapshot.revision && c.draft === op.snapshot.draft) { c.draft = ''; c.revision++; }
       c.attachments = c.attachments.filter((a: any) => !op.snapshot.attachments.some((b: any) => b.id === a.id));
@@ -705,7 +710,25 @@ export class RunReconciler extends ConversationStore {
         const seen = new Set(a.seen);
         const output = this.liveOutput(id, runId) ?? { runId, cursor: '', sequence: 0, text: '', transcriptReadAt: 0 };
         for (const item of r.items) {
-          if (incremental && item.kind === 'output') {
+          if (item.kind === 'session') {
+            if (seen.has(item.sequence)) continue;
+            seen.add(item.sequence);
+            const value = item.payload.value;
+            if (value.type === 'commands') c.context.commands = value.commands;
+            if (value.type === 'compaction') {
+              const { lastMessageId, type, ...entry } = value;
+              entry.sequence = item.sequence;
+              const records: NonNullable<Run['compactions']> = a.compactions ??= [];
+              const previous = records.find(record => record.id === entry.id);
+              if (previous && previous.state !== 'running' && previous.state !== 'retrying') continue;
+              if (previous) Object.assign(previous, entry);
+              else records.push(entry);
+              if (entry.state === 'completed' && lastMessageId) {
+                const boundary = this.history.compactedThrough(id, a.contextId, lastMessageId);
+                if (boundary) c.context.compactedThrough = Math.max(c.context.compactedThrough ?? 0, boundary);
+              }
+            }
+          } else if (incremental && item.kind === 'output') {
             const { from, text, sequence } = item.payload.value;
             if (sequence === output.sequence + 1 && from >= 0 && from <= output.text.length && typeof text === 'string') {
               output.text = output.text.slice(0, from) + text;
@@ -770,6 +793,9 @@ export class RunReconciler extends ConversationStore {
             else if (!call) transcript.push({ kind: 'tool', at: tool.at, tool: tool.tool, callId: tool.callId,
               args: tool.args, argumentChars: tool.argumentChars, toolPhase: tool.toolPhase });
           }
+        }
+        for (const record of a.compactions ?? []) {
+          if (record.state === 'running' || record.state === 'retrying') record.state = a.stopConfirmed ? 'cancelled' : 'interrupted';
         }
         c.context.transcript = a.rawTail ?? [];
         c.messages.push({ id: a.runId, role: 'assistant', text: '', at: now(), run: structuredClone(a) });

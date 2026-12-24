@@ -240,7 +240,7 @@ test('[CHAT-006] default Provider settings distinguish automatic, offline, remov
   const remote = { ...pi!, id: 'remote-review-pi', name: 'Review · Pi', available: false };
   const oneShot = { ...pi!, id: 'single', name: 'Single', capabilities: { conversation: false, images: false } };
   chat.providers.push(remote, oneShot);
-  const settings = (provider?: string) => chat.tool('settings', provider === undefined ? {} : { action: 'write', values: { defaultProvider: provider } });
+  const settings = (provider?: string) => chat.tool('settings', provider === undefined ? {} : { action: 'validate', values: { defaultProvider: provider } });
   const create = (requestKey: string) => chat.json<Conversation>('create', { requestKey, emptyTools: true });
   expect(await settings()).toMatchObject({ version: 1, values: { defaultProvider: '', channelToolMode: 'none', channelTools: '' }, sections: [{ fields: [{ options: [
     { value: pi!.id, description: '当前在线' }, { value: remote.id, description: '当前离线' },
@@ -251,6 +251,8 @@ test('[CHAT-006] default Provider settings distinguish automatic, offline, remov
   await expect(chat.tool('settings', { action: 'write', values: { defaultProvider: remote.id } }, { kind: 'owner' }, { executionRunId: 'delegated' }))
     .rejects.toHaveProperty('code', 'forbidden');
   expect(await settings(remote.id)).toMatchObject({ values: { defaultProvider: remote.id } });
+  expect((await create('not-yet-published')).settings.providerId).toBe(pi!.id);
+  chat.params.defaultProvider = remote.id;
   expect((await create('offline-configured')).settings.providerId).toBe(remote.id);
   chat.providers.splice(chat.providers.indexOf(remote), 1);
   expect(await settings()).toMatchObject({ values: { defaultProvider: remote.id }, sections: [{ fields: [{ options: [
@@ -258,6 +260,7 @@ test('[CHAT-006] default Provider settings distinguish automatic, offline, remov
   ] }] }, { id: 'channel-tools' }] });
   expect((await create('removed-configured')).settings.providerId).toBe('');
   expect(await settings('')).toMatchObject({ values: { defaultProvider: '' } });
+  delete chat.params.defaultProvider;
   expect((await create('auto-restored')).settings.providerId).toBe(pi!.id);
   chat.providers.push({ ...remote, available: true });
   expect((await create('two-online')).settings.providerId).toBe('');
@@ -285,6 +288,25 @@ test('[CHAT-011] draft revision fences other windows and only the user can chang
   await chat.json('execute', { id: conversation.id, key: 'send-saved-draft', kind: 'send', input: '{}' });
   expect(agentRuns(chat)).toHaveLength(1);
   expect(agentRuns(chat)[0]!.args).toMatchObject({ prompt: saved.draft, providerId: 'pi', providerOptions: { model: settings.model, thinking: settings.thinking }, tools: ['settings.get'] });
+});
+
+test('[CHAT-095] page mutations return only their receipt and keep the original request and read window', async () => {
+  const chat = await fixture();
+  const { id, revision, settings } = await chat.create('page-receipts');
+  const draft = { id, revision, receiptOnly: true, patch: JSON.stringify({ draft: 'Original text', settings, autoTools: false }) };
+  expect(await chat.json('draft', draft)).toEqual({ id, revision: revision + 1, autoTools: false });
+  await expect(chat.json('draft', draft)).rejects.toThrow('草稿已在其他窗口更新');
+  const send = { id, key: 'original', kind: 'send', input: {} };
+  const receipt = { id, operations: [{ key: send.key, kind: send.kind, status: 'succeeded' }] };
+  expect(await chat.json('execute', { ...send, receiptOnly: true })).toEqual(receipt);
+  const legacy = await chat.json<Conversation>('execute', send);
+  expect(legacy).toMatchObject({ messages: [{ text: 'Original text' }], active: { key: send.key } });
+  const refused = await chat.json('execute', { ...send, key: 'busy', receiptOnly: true });
+  expect(refused).toEqual({ id, operations: [{ key: 'busy', kind: 'send', status: 'rejected', error: expect.any(String) }] });
+  expect(await chat.json('execute', { ...send, receiptOnly: true })).toEqual(receipt);
+  expect(agentRuns(chat)).toHaveLength(1);
+  expect(await chat.json('draft', { ...draft, revision: legacy.revision })).toEqual({ id, revision: legacy.revision + 1, autoTools: false });
+  expect(await read(chat, id)).toMatchObject({ messages: legacy.messages, window: { total: 1 }, draft: 'Original text' });
 });
 
 test('[CHAT-014] metadata changes keep history and confirmed reset starts a new provider context', async () => {
@@ -997,21 +1019,25 @@ test('[CHAT-032] owner channel tool settings control default tools for newly ope
   chat.directoryPages.set('modules.tools', () => ({ items: [{ target: 'settings.get' }, { target: fileTool }], nextCursor: null }));
   const qq = { kind: 'module', module: 'qq', moduleId: 'fixture-qq', hash: 'fixture-qq-version' } as const;
   const open = (requestKey: string) => chat.json<{ id: string }>('channel-open', { requestKey }, qq);
-  const writeSettings = (values: Record<string, unknown>) => chat.tool('settings', { action: 'write', values });
+  const applySettings = async (values: Record<string, unknown>) => {
+    const view = await chat.tool('settings', { action: 'validate', values });
+    Object.assign(chat.params, values);
+    return view;
+  };
 
   // Default mode is none: no delegated tools enabled.
   const noneConv = await open('policy-none');
   expect(await read(chat, noneConv.id)).toMatchObject({ settings: { tools: [] }, autoTools: false });
 
   // Invalid modes and malformed/duplicate tool names are rejected.
-  await expect(writeSettings({ channelToolMode: 'invalid' })).rejects.toHaveProperty('code', 'invalid');
-  await expect(writeSettings({ channelTools: 'not-a-tool' })).rejects.toHaveProperty('code', 'invalid');
-  await expect(writeSettings({ channelTools: 'files.read, files.read' })).rejects.toHaveProperty('code', 'invalid');
+  await expect(applySettings({ channelToolMode: 'invalid' })).rejects.toHaveProperty('code', 'invalid');
+  await expect(applySettings({ channelTools: 'not-a-tool' })).rejects.toHaveProperty('code', 'invalid');
+  await expect(applySettings({ channelTools: 'files.read, files.read' })).rejects.toHaveProperty('code', 'invalid');
   await expect(chat.tool('settings', { action: 'write', values: { channelToolMode: 'all' } }, { kind: 'owner' }, { executionRunId: 'delegated' }))
     .rejects.toHaveProperty('code', 'forbidden');
 
   // Selected mode enables only matching discovered tools and preserves existing defaultProvider.
-  const selectedView = await writeSettings({ channelToolMode: 'selected', channelTools: 'files.read\nmissing.tool' });
+  const selectedView = await applySettings({ channelToolMode: 'selected', channelTools: 'files.read\nmissing.tool' });
   expect(selectedView).toMatchObject({ values: { defaultProvider: '', channelToolMode: 'selected', channelTools: 'files.read, missing.tool' } });
   const selectedConv = await open('policy-selected');
   expect(await read(chat, selectedConv.id)).toMatchObject({
@@ -1020,12 +1046,12 @@ test('[CHAT-032] owner channel tool settings control default tools for newly ope
   });
 
   // Updating only defaultProvider keeps channel tool settings intact.
-  expect(await writeSettings({ defaultProvider: 'pi' })).toMatchObject({
+  expect(await applySettings({ defaultProvider: 'pi' })).toMatchObject({
     values: { defaultProvider: 'pi', channelToolMode: 'selected', channelTools: 'files.read, missing.tool' },
   });
 
   // All mode enables all discovered available tools and sets autoTools = true.
-  expect(await writeSettings({ channelToolMode: 'all' })).toMatchObject({
+  expect(await applySettings({ channelToolMode: 'all' })).toMatchObject({
     values: { defaultProvider: 'pi', channelToolMode: 'all', channelTools: 'files.read, missing.tool' },
   });
   const allConv = await open('policy-all');

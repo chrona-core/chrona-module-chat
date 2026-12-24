@@ -66,11 +66,13 @@ export function ChatComposer({ hud, pendingInputs, id, conversation, workspace, 
   const live = !!(active?.runId && !active.ended && !stopping && !remoteOffline && provider?.available &&
     active.providerId === provider.id && active.hash === provider.hash && active.revision === provider.revision &&
     provider.inspections?.some(entry => entry.query === 'commands' && entry.version === 1 && entry.scope === 'run'));
-  const discover = live && /^[/$][^\s/]*$/u.test(draft) && highlight >= 0;
-  type Native = { name: string; source: 'prompt' | 'skill' | 'extension'; description?: string };
-  const directory = useModuleQuery<{ runId: string; commands: Native[] }>('run-commands', { id, runId: active?.runId },
+  const idle = !active && !remoteOffline && !!provider?.available && conversation?.context?.providerId === provider.id &&
+    provider.inspections?.some(entry => entry.query === 'commands' && entry.version === 2 && entry.scope === 'provider');
+  const discover = (live || !!idle) && /^[/$][^\s/]*$/u.test(draft) && highlight >= 0;
+  type Native = { name: string; source: 'prompt' | 'skill' | 'extension' | 'builtin'; description?: string };
+  const directory = useModuleQuery<{ runId?: string; contextId?: string; commands: Native[] }>('run-commands', { id, runId: active?.runId },
     { enabled: discover, retry: false, placeholderData: undefined, staleTime: 15000, gcTime: 0 });
-  const native = discover && directory.data?.runId === active?.runId ? directory.data?.commands : undefined;
+  const native = discover && directory.data && (live ? directory.data.runId === active?.runId : directory.data.contextId === conversation?.context?.contextId) ? directory.data.commands : undefined;
   const [preview, setPreview] = useState<{ runId: string; name: string; draft: string }>();
   const canPreview = live && provider?.inspections?.some(entry => entry.query === 'template' && entry.scope === 'run' && entry.version === 1);
   const template = useModuleQuery<{ runId: string; name: string; text: string }>('run-template', { id, runId: preview?.runId, name: preview?.name },
@@ -89,8 +91,8 @@ export function ChatComposer({ hud, pendingInputs, id, conversation, workspace, 
     if (source.command) commands.push({ name: source.command, source, label: source.title, action: () => openAction(source) });
   }
   for (const item of native ?? []) {
-    if (item.source !== 'skill') commands.push({ name: item.name, native: item,
-      label: item.description || t(item.source === 'prompt' ? '提供方模板' : '提供方命令'), action: () => editDraft('/' + item.name + ' ') });
+    commands.push({ name: item.name, native: item,
+      label: item.description || t(item.source === 'prompt' ? '提供方模板' : item.source === 'skill' ? '提供方技能' : '提供方命令'), action: () => editDraft('/' + item.name + ' ') });
   }
   const skill = /^\$([\w.-]*)$/.exec(draft);
   const file = /(?:^|\s)@([^\s@]*)$/.exec(draft);
@@ -122,7 +124,8 @@ export function ChatComposer({ hud, pendingInputs, id, conversation, workspace, 
   function submit() {
     if (selected) return runCommand(selected);
     if (waitForIdle || sendBlocked) return;
-    if (/^\/[^\s/]+(?:\s|$)/u.test(draft) && provider?.inspections?.some(item => item.query === 'commands' && item.scope === 'run' && item.version === 1)) {
+    if (/^\/[^\s/]+(?:\s|$)/u.test(draft) && provider?.inspections?.some(item => item.query === 'commands' &&
+        (item.scope === 'run' && item.version === 1 || item.scope === 'provider' && item.version === 2))) {
       setConfirmation(commandTarget);
       return;
     }

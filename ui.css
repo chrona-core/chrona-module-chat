@@ -186,7 +186,7 @@
 .chat-stack { display: grid; align-content: start; gap: 12px; }
 .chat-layout .chat-mobile-toggle, .chat-thread .message-user .message-avatar { display: none; }
 .chat-column { inline-size: min(100%, max(56rem, 74%), 1600px); margin-inline: auto; }
-.chat-thread .markdown > :is(p,ul,ol,blockquote) { max-inline-size: min(100%, 92ch); line-height: 1.72; }
+.chat-thread .markdown > :is(p,ul,ol,blockquote) { line-height: 1.72; }
 .chat-thread .markdown > p { font-size: 1rem; margin-block: 0 12px; }
 .chat-thread .markdown > :is(h1,h2,h3,h4) { margin-block: 1.25em .55em; line-height: 1.4; }
 .chat-thread .markdown > p:has(> strong:only-child) { margin-block: 16px 6px; }
@@ -243,6 +243,12 @@
 .chat-thread .message-user { justify-self: end; inline-size: fit-content; max-inline-size: min(86%, 46rem); padding: 9px 13px; border-radius: 12px; background: var(--accent-soft); }
 .chat-thread .message-user .message-meta { margin-block-end: 4px; }
 .chat-thread .message-user .message-content { padding: 0; }
+.chat-compression { margin-block: 6px; padding-block: 5px; border-block: 1px solid var(--border-subtle); color: var(--muted); font-size: .875rem; overflow-wrap: anywhere; }
+.chat-compression .chat-stack { padding: 8px 12px; }
+.chat-compression .chat-user-text { max-block-size: 40dvh; overflow: auto; white-space: pre-wrap; }
+.chat-thread .chat-fold-history { align-self: center; max-inline-size: 100%; }
+.chat-thread .renderer-message .message-actions:has([aria-expanded=false]) { opacity: 1; }
+.chat-folded-reply { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .chat-reply-actions, .chat-reply-status { display: flex; align-items: center; color: var(--muted); }
 .chat-reply-actions:has(button) { margin-block-start: 6px; gap: 2px; }
 .chat-reply-actions > span { display: inline-flex; }
@@ -389,7 +395,7 @@
 .chat-receipt { overflow-wrap: anywhere; font-size: 13px; color: var(--muted); }
 .chat-receipt.chat-disconnected { color: var(--state-warning-fg); background: var(--state-warning-bg); border-inline-start: 3px solid var(--state-warning-border); }
 .chat-thumbnail { max-width: 100%; }
-.chat-thumbnail img { inline-size: 26px; block-size: 26px; border-radius: 4px; object-fit: cover; }
+.chat-thumbnail img { inline-size: 26px; block-size: 26px; border-radius: 4px; object-fit: contain; background:var(--bg-surface); box-shadow:0 0 0 1px var(--border-subtle); }
 .chat-preview-viewport { max-block-size: 65dvh; overflow: auto; overscroll-behavior: contain; }
 .chat-preview-viewport[data-zoomed] { cursor: grab; }
 .chat-preview-viewport[data-zoomed]:active { cursor: grabbing; }

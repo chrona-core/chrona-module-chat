@@ -32,7 +32,7 @@ export function sliceBody(body: string, offset: number) {
 export function projectRun(run: Run): Run {
   const { status, providerId, hash, revision, contextId, key, runId, ended, stopRequested, stopConfirmed, observedStatus,
     executionError, error, gaps, transcript, interactions, liveReply, outputSequence, settings } = run;
-  return { status, providerId, hash, revision, contextId, key, runId, ended, stopRequested, stopConfirmed, observedStatus,
+  return { status, providerId, hash, revision, contextId, key, runId, compactions: run.compactions, ended, stopRequested, stopConfirmed, observedStatus,
     executionError, error, gaps, transcript, interactions, liveReply, outputSequence,
     settings: settings && { model: settings.model, thinking: settings.thinking },
     events: run.events?.filter(event => event.kind === 'usage').slice(-2) };
@@ -100,7 +100,7 @@ export function windowView(c: Conversation, args: WindowRequest = {}, decorate: 
   const operations = c.operations.map(({ key, kind, status, stage, notAccepted, error, recoveryNotice, input }) => ({ key, kind, status, stage, notAccepted, error, recoveryNotice,
     input: ['prepared', 'unknown', 'unconfirmed'].includes(status) ? input : undefined }));
   return { ...c, usageSummary: c.usageSummary ?? providerTelemetry(c), messages, window: { first, total, versions }, active, operations,
-    context: c.context && { providerId: c.context.providerId, contextId: c.context.contextId } };
+    context: c.context && { providerId: c.context.providerId, contextId: c.context.contextId, compactedThrough: c.context.compactedThrough } };
 }
 
 export function boundedJson(value: unknown) {

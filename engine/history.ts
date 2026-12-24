@@ -206,6 +206,25 @@ export class History {
     }
     return this.track(c, row.generation, mode === 'metadata');
   }
+  // A retained suffix can start inside a Run. Only fold through a completed
+  // assistant turn whose final projected message matches the Provider boundary.
+  compactedThrough(cid: string, contextId: string, boundary: string) {
+    const rows = this.db.query<JsonRow & { seq: number }, [string, string]>(
+      "SELECT seq,value FROM runs WHERE cid=? AND json_extract(value,'$.contextId')=? ORDER BY seq DESC");
+    for (const row of rows.iterate(cid, contextId)) {
+      const run = parse(row);
+      if (run.lastMessageId) {
+        if (run.lastMessageId === boundary) return row.seq;
+        continue;
+      }
+      // Pre-upgrade turns have no indexed boundary. Read the final matching item only.
+      const last = this.db.query<{ messageId: string }, [string, number]>(
+        `SELECT json_extract(CAST(value AS TEXT),'$.messageId') AS messageId FROM run_items
+          WHERE cid=? AND seq=? AND kind='transcript' AND part=0 AND json_valid(CAST(value AS TEXT))
+          AND json_extract(CAST(value AS TEXT),'$.messageId') IS NOT NULL ORDER BY pos DESC LIMIT 1`).get(cid, row.seq);
+      if (last?.messageId === boundary) return row.seq;
+    }
+  }
   private putMessage(cid: string, seq: number, message: ChatMessage, revision: number) {
     const { run, text, ...header } = message;
     for (const file of message.attachments ?? []) this.db.run('INSERT INTO attachments VALUES (?,?,?) ON CONFLICT(cid,id) DO NOTHING', [cid, file.id, encode(file)]);
@@ -222,7 +241,9 @@ export class History {
     if (run) {
       const { transcript, events, baseline, rawTail, ...meta } = run as Run & { baseline?: unknown[]; rawTail?: unknown[] };
       // Completed runs do not own the provider baseline; only the current checkpoint does.
-      this.db.run('INSERT INTO runs VALUES (?,?,?)', [cid, seq, encode({ ...meta, transcript: transcript && [], events: events && [] })]);
+      const last = transcript?.findLast(item => 'messageId' in item && item.messageId);
+      this.db.run('INSERT INTO runs VALUES (?,?,?)', [cid, seq, encode({ ...meta, lastMessageId: last && 'messageId' in last ? last.messageId : undefined,
+        transcript: transcript && [], events: events && [] })]);
       transcript?.forEach((value, i) => item('transcript', i, value));
       events?.forEach((value, i) => item('events', i, value));
     }
@@ -264,6 +285,7 @@ export class History {
     const usage = providerTelemetry({ messages: [message], context: { contextId: run.contextId } } as Conversation);
     if (usage.cost !== undefined) stats.cost = (stats.cost ?? 0) + usage.cost;
     if (!usage.complete) stats.incomplete++;
+    if (run.compactions?.some(item => item.state === 'completed')) stats.context = undefined;
     if (usage.context) { stats.contextId = run.contextId; stats.context = usage.context; }
   }
   private checkpoint(id: string, active: any, context: any) {
@@ -392,7 +414,7 @@ export class History {
     const live = providerTelemetry({ ...c, messages: [] });
     c.usageSummary = { complete: !stats.incomplete && live.complete,
       cost: stats.cost === undefined && live.cost === undefined ? undefined : (stats.cost ?? 0) + (live.cost ?? 0),
-      context: live.context ?? (stats.contextId === c.context?.contextId ? stats.context : undefined) };
+      context: live.context ?? (!c.active?.compactions?.some((entry: {state: string}) => entry.state === 'completed') && stats.contextId === c.context?.contextId ? stats.context : undefined) };
     return { conversation: c as Conversation, page: { total: row.total, versions } };
   }
 }

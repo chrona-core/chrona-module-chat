@@ -55,6 +55,21 @@ async function fixture(fn: (f: any) => Promise<void>) {
   } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
 }
 
+test('[CHAT-094] retries update the same record, failed and interrupted compactions keep the history open', async () => {
+  await fixture(async ({store,id,reads}: any) => {
+    const event = (sequence:number, state:string, key='one') => ({sequence,kind:'session',payload:{value:{type:'compaction',
+      id:key, reason:'overflow', state, ...(state === 'failed' && {error:'summary unavailable'})}}});
+    reads.push(async () => ({...readResult(), items:[event(1,'running'),event(2,'retrying')]}));
+    const first = await store.reconcile(id);
+    expect(first.active.compactions).toMatchObject([{state:'retrying'}]);
+    reads.push(async () => ({...readResult('r1',true), items:[event(2,'retrying'),event(3,'failed'),event(4,'cancelled','two'),event(5,'running','three')]}));
+    await store.reconcile(id);
+    const saved = store.history.page(id,{}).conversation;
+    expect(saved.messages.find((item: ChatMessage) => item.run)?.run.compactions).toMatchObject([{state:'failed',error:'summary unavailable'}, {state:'cancelled'}, {state:'interrupted'}]);
+    expect(saved.context.compactedThrough).toBeUndefined();
+  });
+});
+
 test('[CHAT-086] [CHAT-087] worktree intent stays bound across concurrent creation, loss of provider and deleted targets', async () => {
   await fixture(async ({ store }: any) => {
     const workspace = { locality: 'remote', hostName: 'Node', hostId: 'node', path: '/repo', projectId: null };

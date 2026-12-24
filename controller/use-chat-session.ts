@@ -12,6 +12,7 @@ import type { useDraftStorage } from './use-draft-storage';
 
 type Api = <T = Conversation>(tool: string, args?: Record<string, unknown>) => Promise<T>;
 type Settings = Conversation['settings'];
+type ExecutionReceipt = Pick<Conversation, 'id' | 'operations'>;
 type Command = { id: string; key: string; kind: string; input: Record<string, unknown> };
 type Preview = Conversation['messages'][number] & { conversationId?: string; draftEdit?: number };
 const settled = (status?: string) => status === 'succeeded' || status === 'rejected' || status === 'failed';
@@ -192,7 +193,7 @@ export function useChatSession({ onSelect, onSendStart, closePanel, chooseModel,
   const invalidate = useCallback((target: string) => {
     const prefix = ['chrona-module', host.moduleId, host.hash];
     void query.invalidateQueries({ queryKey: [...prefix, 'list'] });
-    void query.invalidateQueries({ queryKey: [...prefix, 'read', makeRead(target)] });
+    return query.invalidateQueries({ queryKey: [...prefix, 'read', makeRead(target)] });
   }, [query, host.moduleId, host.hash]);
   const markRead = useCallback(async (target: string, replyId: string) => {
     if (selection.current !== target || document.visibilityState !== 'visible') return;
@@ -241,10 +242,10 @@ export function useChatSession({ onSelect, onSendStart, closePanel, chooseModel,
     });
     invalidate(row.id);
   }
-  const execute = useIdempotentMutation<Conversation>('execute', {
+  const execute = useIdempotentMutation<ExecutionReceipt>('execute', {
     requestKeyField: 'key', retry: false,
     isSettled(value, args) { return settled(value.operations.find(op => op.key === args.key)?.status); },
-    onSuccess(value) { cache(value); },
+    onSuccess(value) { return invalidate(value.id); },
   });
   const create = useIdempotentMutation<Conversation>('create', { requestKeyField: 'requestKey', retry: false });
   const unresolvedCreation = !id ? create.pendingReceipts.find(receipt => draftId
@@ -286,9 +287,12 @@ export function useChatSession({ onSelect, onSendStart, closePanel, chooseModel,
     return request;
   }
   async function saveSettings(target: Conversation, settings: Settings, manualTools = false) {
-    const updated = await api('draft', { id: target.id, revision: target.revision, patch: JSON.stringify({ settings, ...(manualTools ? { autoTools: false } : {}) }) });
-    cache(updated);
-    return updated;
+    const saved = await api<Pick<Conversation, 'id' | 'revision' | 'autoTools'>>('draft', {
+      id: target.id, revision: target.revision, receiptOnly: true, patch: JSON.stringify({ settings, ...(manualTools ? { autoTools: false } : {}) }),
+    });
+    query.setQueryData<Conversation>([...base, 'read', makeRead(saved.id)], previous =>
+      previous && previous.revision < saved.revision ? { ...previous, ...saved, settings } : previous);
+    void invalidate(saved.id);
   }
   function chosenModel(choice: Pick<Settings, 'providerId' | 'model' | 'thinking'>) {
     if (!conversation && !id) { setNewModel(choice); closePanel(); return; }
@@ -305,7 +309,7 @@ export function useChatSession({ onSelect, onSendStart, closePanel, chooseModel,
       await saveSettings(conversation, { ...conversation.settings, thinking: value });
     });
   }
-  function receiptStatus(row: Conversation, key: string) {
+  function receiptStatus(row: ExecutionReceipt, key: string) {
     const operation = row.operations.find(item => item.key === key);
     if (operation?.status === 'failed' || operation?.status === 'rejected') {
       submittedDrafts.current.delete(key);
@@ -321,7 +325,7 @@ export function useChatSession({ onSelect, onSendStart, closePanel, chooseModel,
     if (submitted ? current === submitted.edit : !current && wasSubmitted(command.id, command.key)) editDraft(command.id, '');
   }, [editDraft, wasSubmitted]);
   async function executeCommand(command: Command) {
-    const result = await execute.mutateAsync(command);
+    const result = await execute.mutateAsync({ ...command, receiptOnly: true });
     if (receiptStatus(result, command.key) === 'succeeded') settleDraft(command);
   }
   const { pendingReceipts, forget } = execute;
@@ -468,7 +472,11 @@ export function useChatSession({ onSelect, onSendStart, closePanel, chooseModel,
         tabs.bind(target.id);
       }
       for (const file of files) {
-        cache(await host.uploadFile<Conversation>(`chat/${target.id}`, file));
+        // File transfer returns metadata only. Keep the loaded message window until read refreshes it.
+        const {attachments, revision} = await host.uploadFile<Pick<Conversation, 'attachments' | 'revision'>>(`chat/${target.id}`, file);
+        query.setQueryData<Conversation>([...base, 'read', makeRead(target.id)], previous =>
+          previous && previous.revision <= revision ? { ...previous, attachments, revision } : previous);
+        invalidate(target.id);
       }
     });
   }

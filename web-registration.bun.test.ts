@@ -1,25 +1,33 @@
-import {test,expect} from 'bun:test';
+import {afterAll, beforeAll, test, expect} from 'bun:test';
 import {mkdtemp, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {startModule} from '../Chrona/packages/app-sdk/testing';
 import {runRegistrationChecks} from './registration-checks';
-import {createRegistrationTest} from './test-support/registration-test.mjs';
+import {createRegistrationTest} from '../chrona-module-web/registration-test';
+const release = join(import.meta.dir, '../release/chat');
+const entry = join(release, 'index.ts');
+const previousModule = process.env.CHRONA_MODULE;
+beforeAll(() => { process.env.CHRONA_MODULE = release; });
+afterAll(() => {
+  if (previousModule === undefined) delete process.env.CHRONA_MODULE;
+  else process.env.CHRONA_MODULE = previousModule;
+});
 import type {Conversation} from './view-types';
 test('[CHAT-001] actual register handler registers the executable Chat workspace page', async () => {
-  expect(await runRegistrationChecks()).toEqual({page:'main',layout:'workspace'});
+  expect(await runRegistrationChecks(entry)).toEqual({page:'main',layout:'workspace'});
 });
 
 test('[CHAT-001] activation fails before registration when Web is unbound', async () => {
   const root = await mkdtemp(join(tmpdir(), 'chrona-chat-unbound-web-'));
   const previous = { CHRONA_MODULE: process.env.CHRONA_MODULE, CHRONA_DATA: process.env.CHRONA_DATA, CHRONA_CONTENT: process.env.CHRONA_CONTENT };
   try {
-    const manifest = await Bun.file(join(import.meta.dir, 'module.json')).json();
+    const manifest = await Bun.file(join(release, 'module.json')).json();
     await Bun.write(join(root, 'module.json'), JSON.stringify({ ...manifest, uses: manifest.uses.filter((use: string) => !use.startsWith('web.')) }));
     process.env.CHRONA_MODULE = root;
     process.env.CHRONA_DATA = root;
     process.env.CHRONA_CONTENT = join(root, 'content');
-    const app = await startModule(join(import.meta.dir, 'index.ts'));
+    const app = await startModule(entry);
     try {
       const now = '2026-11-22T10:00:00.000Z';
       const reply = await app.send({ trigger: { kind: 'register', id: 'register', firedAt: now }, now, params: {} });
@@ -76,7 +84,7 @@ async function withAttachmentPage(run: (fixture: {
   upload: (bytes: Buffer, type?: string) => Promise<Conversation>;
   calls: { target: string }[];
 }) => Promise<void>) {
-  const host = await createRegistrationTest(`${import.meta.dir}/index.ts`);
+  const host = await createRegistrationTest(entry);
   try {
     await host.activate();
     const page = await host.pages.get('chat', 'main');

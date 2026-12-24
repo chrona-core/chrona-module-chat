@@ -79,7 +79,14 @@ export type ChatMessage = { seq?: number; abbreviated?: boolean; id: string; rol
 export function confirmedCancellation(run: Run) {
   return run.stopConfirmed && (run.observedStatus === 'cancelled' || run.observedStatus === 'stopped');
 }
+export type Compaction = {
+  id: string; sequence?: number; state: 'running' | 'retrying' | 'completed' | 'cancelled' | 'failed' | 'interrupted';
+  reason?: 'threshold' | 'manual' | 'overflow'; attempt?: number; durationMs?: number; willRetry?: boolean;
+  tokensBefore?: number; estimatedTokensAfter?: number; inputTokens?: number; outputTokens?: number;
+  summary?: string; truncated?: boolean; error?: string;
+};
 export type Run = {
+  compactions?: Compaction[];
   status?: string;
   providerId?: string; hash?: string; revision?: string;
   settings?: { model?: string; thinking?: string };
@@ -127,7 +134,7 @@ export type Conversation = {
   messages: ChatMessage[];
   latestCompletedReply?: { id: string; at: string | null } | null;
   unread?: boolean;
-  context?: { providerId: string; contextId?: string } | null;
+  context?: { providerId: string; contextId?: string; compactedThrough?: number } | null;
   deliveries: Delivery[]; mindContextStatus?: string;
   mindUpdates?: { status: string; goal: string; waitReason?: string; nextStep?: string }[];
 };
