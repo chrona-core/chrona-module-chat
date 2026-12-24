@@ -4,7 +4,7 @@ import type { Store } from './engine/channels';
 import type { Conversation } from './view-types';
 
 export function observeConversations(store: Store) {
- const live = new Map<string, { runId: string; sequence?: number; reply?: string | null; transcript?: NonNullable<Conversation['active']>['transcript'] }>();
+ const live = new Map<string, { runId: string; sequence?: number; eventCount?: number; reply?: string | null; transcript?: NonNullable<Conversation['active']>['transcript'] }>();
  const pendingPublications = new Map<string, boolean>();
  const notify = chrona.dependencies.notify;
  if (notify) store.onTaskNotice = AsyncResource.bind((id, key, title) => {
@@ -29,8 +29,12 @@ export function observeConversations(store: Store) {
  function waiting(state: Conversation['active']) {
   return !!state?.interactions?.some(item => item.status === 'pending');
  }
- function visibleRun(run: Conversation['active'], reply?: string | null) {
-  return JSON.stringify(run && [run.runId, run.transcript, run.events?.length, run.interactions, run.ended, run.observedStatus, run.stopRequested, run.stopConfirmed, run.executionError, run.error, reply]);
+ function visibleRun(run: Conversation['active'], previous?: ReturnType<typeof live.get>) {
+  // Stored headers omit transcript and events. Compare against the last observation of this Run.
+  const prior = previous?.runId === run?.runId ? previous : undefined;
+  return JSON.stringify(run && [run.runId, prior?.transcript ?? run.transcript, prior?.eventCount ?? run.events?.length,
+   run.interactions, run.compactions, run.ended, run.observedStatus, run.stopRequested, run.stopConfirmed, run.executionError, run.error,
+   (prior?.sequence ?? run.outputSequence) === undefined ? prior?.reply ?? run.liveReply : undefined]);
  }
  // Observe existing runs independently of the browser and keep partial text in memory.
  let observationTimer: ReturnType<typeof setTimeout>;
@@ -43,7 +47,7 @@ export function observeConversations(store: Store) {
  let observing = false, wakeRequested = false;
  async function observe() {
   observing = true;
-  let delay = 10_000;
+  let delay = Infinity;
   try {
    await Promise.all([...pendingPublications].map(([id, invalidate]) => {
     pendingPublications.delete(id);
@@ -59,22 +63,22 @@ export function observeConversations(store: Store) {
       return;
      }
      const previous = live.get(row.id);
-     const next = await (row.delegation ? store.reconcileDelegation(row.id) : store.syncRun(row.id, false, 8_000)) as Conversation;
+     const next = await (row.delegation ? store.syncDelegation(row.id) : store.syncRun(row.id, false, 8_000)) as Conversation;
      const visible = next.active;
      if (visible) delay = Math.min(delay, Math.max(250, Math.min(store.runReadRetryAt(visible.runId), deadline) - Date.now()));
      const ended = !visible || !run.ended && !!visible.ended;
      const refreshList = ended || waiting(run) !== waiting(visible) || !!next.queue?.paused && run.error !== visible?.error;
-     if (visible?.runId && !visible.ended && visible.outputSequence && visible.outputSequence !== previous?.sequence) {
-      const prior = previous?.runId === visible.runId ? previous : undefined;
+     const prior = previous?.runId === visible?.runId ? previous : undefined;
+     if (visible?.runId && !visible.ended && visible.outputSequence && visible.outputSequence !== prior?.sequence) {
       const text = visible.liveReply ?? '', before = prior?.reply ?? '';
       let from = 0;
       while (from < before.length && before[from] === text[from]) from++;
       await publishOutput({ id: row.id, runId: visible.runId, after: prior?.sequence ?? 0, sequence: visible.outputSequence,
         from, text: text.slice(from) });
      }
-     if (visible?.runId && !visible.ended) live.set(row.id, {runId: visible.runId, reply: visible.liveReply, transcript: visible.transcript, sequence: visible.outputSequence});
+     if (visible?.runId && !visible.ended) live.set(row.id, {runId: visible.runId, reply: visible.liveReply, transcript: visible.transcript, eventCount: visible.events?.length, sequence: visible.outputSequence});
      else live.delete(row.id);
-     if (refreshList || visibleRun(run && previous && previous.runId === run.runId ? { ...run, transcript: previous.transcript } : run, previous?.sequence === undefined ? previous?.reply : undefined) !== visibleRun(visible, visible?.outputSequence === undefined ? visible?.liveReply : undefined)) await publishConversation(row.id, refreshList);
+     if (refreshList || visibleRun(run, previous) !== visibleRun(visible)) await publishConversation(row.id, refreshList);
      if (row.delegation && previous?.reply !== visible?.liveReply) await publishConversation(row.delegation.parentConversationId);
     } catch (error) {
      delay = Math.min(delay, 250);
@@ -85,7 +89,7 @@ export function observeConversations(store: Store) {
    console.error(JSON.stringify({ component: 'chat', event: 'foreground_inventory_failed', error: String(error) }));
   } finally {
    observing = false;
-   if (wakeRequested || delay < 10_000 || pendingPublications.size) scheduleObservation(wakeRequested ? 0 : Math.min(delay, 1_000));
+   if (wakeRequested || Number.isFinite(delay) || pendingPublications.size) scheduleObservation(wakeRequested ? 0 : Math.min(delay, 1_000));
    wakeRequested = false;
   }
  }

@@ -10,7 +10,8 @@ import { createRuns, liveRuns } from "../Chrona/packages/kernel/src/execution/ru
 import { selectContextTools } from "../Chrona/packages/kernel/src/agent/agent-context-tools";
 import { createTools } from "../Chrona/packages/kernel/src/tools";
 import { createScriptSandbox } from "../Chrona/packages/host/src/runtime/script-sandbox";
-import { moduleMaterialDigest, snapshotModuleMaterial, storeVersionMaterial } from "../Chrona/packages/kernel/src/modules/module-artifacts";
+import { moduleMaterialDigest, readStoredVersionMaterial, snapshotModuleMaterial, storeVersionMaterial } from "../Chrona/packages/kernel/src/modules/module-artifacts";
+import { checkoutModule } from "../Chrona/packages/kernel/src/modules/module-files";
 import { buildPending } from "../Chrona/packages/kernel/src/modules/module-build";
 import { moduleContext } from "../Chrona/packages/kernel/src/modules/module-context";
 import { callSync, enqueueCall, kernelOrigin, CallError } from "../Chrona/packages/kernel/src/modules/module-calls";
@@ -21,10 +22,11 @@ import type { StewardPorts } from "../Chrona/packages/kernel/src/ports";
 import "../Chrona/packages/kernel/src/modules/module-effects";
 import { registerSystemModules } from "../Chrona/packages/kernel/src/system/system-modules";
 import { registerLocalRuntime, startLocalProvider } from "../Chrona/packages/kernel/src/execution/local-runtime";
-import { installTestModuleVersion, testReleasePackages } from "../Chrona/packages/kernel/src/__testing__/module-release-test-fixture";
+import { installTestModuleVersion, selectTestVersion, testReleasePackages } from "../Chrona/packages/kernel/src/__testing__/module-release-test-fixture";
 import { bindDirectory, browseDirectories } from "./projects";
 import type { ProviderList } from "./view-types";
 
+const release = join(dirname(import.meta.dir), "release");
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => { for (const close of cleanups.splice(0).reverse()) await close(); }, 30000);
 const object = { type: "object", properties: {}, additionalProperties: true };
@@ -77,7 +79,7 @@ async function fixture(nativeAuthor = false) {
   });
   const native = nativeAuthor ? createScriptSandbox({ dataDir }) : undefined;
   const ports: StewardPorts = { db, dataDir, publicUrl: null, now: () => new Date(),
-    ...(nativeAuthor ? { packages: testReleasePackages(import.meta.dir, { author: join(dirname(import.meta.dir), 'chrona-module-author') }) } : {}), sandbox: { available: true, isolated: false,
+    ...(nativeAuthor ? { packages: testReleasePackages(release) } : {}), sandbox: { available: true, isolated: false,
     startModule: input => native && input.identity?.name === "author" ? native.startModule(input) : peer.startModule(input),
   } };
   cleanups.push(async () => { await moduleSupervisor(ports).stop(); await db.$disconnect(); await rm(dataDir, { recursive: true, force: true }); await rm(dirname(databases.find(row => row.name === "main")!.file), { recursive: true, force: true }); });
@@ -88,9 +90,9 @@ async function fixture(nativeAuthor = false) {
   const manifest = moduleManifestSchema.parse({ manifestVersion: 1, version: "0.1.0", name: backend.name, entry: "index.ts", tests: ["test.ts"], effects: [], keepAlive: true, uses: ["agent.register", "runtime-callback.event"], tools: Object.values(declaration.endpoints).map(name => ({ name, description: name, visibility: ["kernel"], ...(name === 'inspect' ? { readOnly: true } : {}), parameters: { type: "object", properties: name === 'inspect' ? { query: string, version: { type: 'number' }, args: object, operationId: string, configurationRevision: string } : name === "health" ? {} : name === "start" ? startProperties : name === "native" ? { operationId: string, request: object } : name === "transcript" ? { sessionDir: string, limit: { type: "number" } } : name === "complete" ? { commandKey: string, prompt: string, system: string, model: string, thinking: string, configurationRevision: string, maxOutputTokens: { type: "number" }, timeoutMs: { type: "number" } } : { operationId: string, message: string } }, output: {} })).concat([{ name: "configure", description: "Provider configuration", visibility: ["owner"], parameters: { type: "object", properties: {} }, output: {} }]) });
   backend.activeHash = await installTestModuleVersion(ports, backend, manifest);
   const backendCaller = { kind: "module" as const, module: backend.name, moduleId: backend.id, hash: backend.activeHash! };
-  async function installCaller(name: string, uses: string[] = []) {
+  async function installCaller(name: string, uses: string[] = [], provides?: Record<string, string>) {
     const row = await db.module.create({ data: { workspaceId, name, status: "active", activeHash: "caller-v1" } });
-    const manifest = moduleManifestSchema.parse({ manifestVersion: 1, version: "0.1.0", name, entry: "index.ts", tests: ["test.ts"], effects: [], keepAlive: true, uses: ["agent.run", "agent.native", "agent.read", "agent.stop", "agent.write", ...uses], model: { tier: "any", maxCalls: 2, maxOutputTokens: 20 } });
+    const manifest = moduleManifestSchema.parse({ manifestVersion: 1, version: "0.1.0", name, entry: "index.ts", tests: ["test.ts"], effects: [], keepAlive: true, provides, uses: ["agent.run", "agent.native", "agent.read", "agent.stop", "agent.write", ...uses], model: { tier: "any", maxCalls: 2, maxOutputTokens: 20 } });
     row.activeHash = await installTestModuleVersion(ports, row, manifest);
     return { kind: "module" as const, module: name, moduleId: row.id, hash: row.activeHash! };
   }
@@ -374,11 +376,12 @@ test('[CHAT-060] a Chat delegation is intersected with the actual parent tool bi
 
 test("outbound RPCs stay out of the Chat Run catalog and require confirmation when explicitly selected", async () => {
   const f = await fixture();
-  const caller = await f.installCaller("chat", ["*"]);
+  const chat = moduleManifestSchema.parse(await Bun.file(join(release, "chat/module.json")).json());
+  const caller = await f.installCaller("chat", ["*"], chat.provides);
   const origin = { ...kernelOrigin(f.workspaceId), caller };
   for (const [name, tool] of [["notify", "send"], ["qq", "reply"]] as const) {
     const row = await f.db.module.create({ data: { workspaceId: f.workspaceId, name, status: "active", activeHash: "fixture" } });
-    const manifest = moduleManifestSchema.parse(await Bun.file(join(dirname(import.meta.dir), `chrona-module-${name}`, "module.json")).json());
+    const manifest = moduleManifestSchema.parse(await Bun.file(join(release, name, "module.json")).json());
     const hash = await installTestModuleVersion(f.ports, row, manifest);
     const selection = { moduleId: row.id, tool, confirmation: false as const };
     const { output } = await callSync(f.ports, origin, "modules.tools", { audience: "user", query: `${name}.${tool}` });
@@ -412,13 +415,14 @@ test.each([
   await registerAgentProvider(f.ports, f.workspaceId, f.backendCaller, declaration);
   const chat = await f.installCaller("chat", ["author.submit", "agent.providers", "modules.receipt"]);
   const platform = join(f.dataDir, "platform");
-  const authorFiles = await snapshotModuleMaterial(dirname(import.meta.dir), "chrona-module-author");
+  const authorFiles = await snapshotModuleMaterial(release, "author");
   const hash = await storeVersionMaterial(platform, authorFiles);
-  const author = await f.db.module.create({ data: { workspaceId: f.workspaceId, name: "author", activeHash: hash, status: "active" } });
-  const manifest = moduleManifestSchema.parse(await Bun.file(join(dirname(import.meta.dir), "chrona-module-author/module.json")).json());
+  await checkoutModule(platform, `store/${hash}`, authorFiles);
+  const author = await f.db.module.create({ data: { workspaceId: f.workspaceId, name: "author" } });
+  const manifest = moduleManifestSchema.parse(JSON.parse(new TextDecoder().decode(authorFiles.find(file => file.path === "module.json")!.bytes)));
   await f.db.moduleVersion.create({ data: { moduleId: author.id, hash, manifest, source: "user", status: "approved", intent: {}, report: {} } });
+  await selectTestVersion(f.ports, author.id, hash);
 
-  const content = join(platform, "content", author.id);
   const dir = "sources/offline-candidate";
   const name = "offline-candidate";
   const workspace = join(f.dataDir, "author-workspace");
@@ -450,8 +454,10 @@ test.each([
   const tools = createTools(f.ports);
   const submitted = await tools.call(run.token, "m_author_submit", submission, { key: "submit-once", timeoutSeconds: 8 });
   expect(submitted.result, JSON.stringify(submitted)).toMatchObject({ state: "submitted" });
-  const digest = moduleMaterialDigest(await snapshotModuleMaterial(content, dir));
   const receipt = submitted.result as { receiptId: string; member: { moduleId: string; hash: string } };
+  const files = await readStoredVersionMaterial(platform, receipt.member.hash);
+  expect(JSON.parse(new TextDecoder().decode(files.find(file => file.path === "module.json")!.bytes))).toEqual(candidate);
+  const digest = moduleMaterialDigest(files);
   expect(submitted).toMatchObject({ result: { state: "submitted", approvalId: null,
     member: { materialDigest: digest, expectedActiveHash: baseline?.hash ?? null, selected: false } } });
   expect(await tools.call(run.token, "m_author_submit", submission, { key: "submit-once" })).toEqual(submitted);

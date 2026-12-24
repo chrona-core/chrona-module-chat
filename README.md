@@ -56,7 +56,7 @@ The sidebar shows unread replies. When the selected conversation is visible and 
 
 ## Development and build
 
-Run these commands from this directory with Bun and the locked dependencies.
+Run these commands from this directory with Bun and the locked dependencies. For a source checkout, set `CHRONA_PROCESS_HELPER` to the absolute path of the built `chrona-process-guardian` before running tests.
 
 ```sh
 bun install --frozen-lockfile --ignore-scripts
@@ -91,7 +91,7 @@ In a new conversation, choose a project or browse directories on local and remot
 | --- | --- | --- |
 | Offline suite | `bun run test` | Repository dependencies and Web artifacts from `chrona package build`. Covers conversation state, Agent admission, receipt recovery, Web registration, Mind observations, file links, and Provider usage. |
 | Chrona app check | `test.ts` in `module.config.ts` | The Chrona app check supplies the `chrona/testing` SDK process test utilities. |
-| Chrona kernel integration | `host-agent.integration.test.ts`, using the command below | Sibling `../Chrona` checkout, installed kernel dependencies, a generated Prisma client, and a temporary SQLite database. Uses an offline Provider fixture. |
+| Chrona kernel integration | `host-agent.integration.test.ts`, using the command below | Sibling `../Chrona` checkout, installed kernel dependencies, a generated Prisma client, a temporary SQLite database, and built Chat, Notify, QQ and Author packages in `../release/`. Uses an offline Provider fixture. |
 | Chat and Mind integration | `bun test ./integration/chat-mind-updates.bun.test.ts` | Sibling `../chrona-module-mind` checkout and its dependencies. |
 | Browser checks | `bun run test:browser chat-viewport.browser-test.ts` in `../chrona-module-web` | Web, Chat, Files, and Mermaid build artifacts plus Web's Playwright dependencies and Chromium. |
 

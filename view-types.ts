@@ -15,7 +15,7 @@ export type ToolTarget = string | { moduleId: string; tool: string };
 export type ProviderList = { items: {
   id: string; name: string; moduleId: string; hash?: string; revision?: string; configuration?: { tool: string };
   inspections?: { query: string; scope: "provider" | "run"; version: number }[];
-  available: boolean; capabilities: { conversation: boolean; liveTranscript?: boolean; incrementalOutput?: boolean; restrictedDelegation?: boolean; remote?: boolean };
+  available: boolean; capabilities: { conversation: boolean; images?: boolean; liveTranscript?: boolean; incrementalOutput?: boolean; restrictedDelegation?: boolean; remote?: boolean };
 }[] };
 export type ProviderConfig = {
   models: { value: string; label: string; effort: { options: string[]; default: string | null } | null }[];

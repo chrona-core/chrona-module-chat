@@ -76,7 +76,7 @@ export class ConversationStore {
       c.readReplyId = row ? JSON.parse(row.value).readReplyId : null;
       c.title = conversationTitle(c);
       c.updatedAt = now();
-      const delta = this.history.persist(c);
+      const delta = this.history.persist(c, row);
       const { before, after } = delta;
       this.observations.saved(before, after);
       if (before && this.onTaskNotice && !c.archived && !c.origin && !c.delegation) notice = taskNotice(before, after);
@@ -236,7 +236,7 @@ export class ConversationStore {
         delegation: row.delegation ? JSON.parse(row.delegation) as Delegation : null }));
   }
   activeConversationForRun(runId: string) {
-    return this.db.query<{ value: string }, [string]>("SELECT value FROM conversations WHERE json_extract(value,'$.active.runId')=?")
+    return this.db.query<{ id: string }, [string]>("SELECT id FROM conversations WHERE json_extract(value,'$.active.runId')=?")
       .get(runId);
   }
   childPreviews(parentId: string, runIds: string[]): DelegatedConversation[] {
@@ -248,10 +248,10 @@ export class ConversationStore {
       ORDER BY json_extract(c.value,'$.delegation.deadlineAt'),c.rowid`).all(parentId, JSON.stringify(runIds))
       .map(row => ({ ...JSON.parse(row.value), childPreview: JSON.parse(row.preview) }));
   }
-  delegatedChildren(parentId: string, runId?: string): DelegatedConversation[] {
-    return this.db.query<{ value: string }, [string, string | null, string | null]>(`SELECT value FROM conversations
-      WHERE json_extract(value,'$.delegation.parentConversationId')=? AND (? IS NULL OR json_extract(value,'$.delegation.parentRunId')=?)
-      ORDER BY json_extract(value,'$.delegation.deadlineAt'), rowid`).all(parentId, runId ?? null, runId ?? null).map(row => this.get(JSON.parse(row.value).id));
+  activeChildCount(parentId: string) {
+    return this.db.query<{ count: number }, [string]>(`SELECT count(*) AS count FROM conversations
+      WHERE json_extract(value,'$.delegation.parentConversationId')=?
+        AND json_extract(value,'$.active.key')=json_extract(value,'$.delegation.requestKey')`).get(parentId)!.count;
   }
   markChildStops(parentRunId: string) {
     return this.db.query<{ id: string }, [string]>(`UPDATE conversations SET generation=generation+1,value=json_set(value,'$.delegation.stopReason','parent')

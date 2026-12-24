@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from 'bun:test';
+import { afterEach, expect, spyOn, test } from 'bun:test';
 import { readdirSync } from 'node:fs';
 import fc from 'fast-check';
 import { ModelError } from '../Chrona/packages/app-sdk/helpers';
@@ -565,6 +565,45 @@ test('[CHAT-025] the background observer backs off a missing Run while observing
   expect(countReads(healthyRun)).toBeGreaterThanOrEqual(counts[1]! + 2);
   expect(countReads(missingRun)).toBe(counts[0]! + 1);
   expect((await read(chat, missing.id)).active?.runId).toBe(missingRun);
+});
+
+test('[CHAT-025] unchanged background observations do not keep publishing conversation updates', async () => {
+  const chat = await observationChat('observer-idle', undefined, true);
+  fixtures.push(chat);
+  const conversation = await chat.send(await chat.create('idle'), 'send', 'task');
+  const runId = conversation.active!.runId!;
+  const updates = () => chat.calls.filter(call => call.args.topic === 'conversation.updated').length;
+  const first = chat.holdNext('agent.read');
+  await first.started;
+  const second = chat.holdNext('agent.read');
+  first.release(runRead(runId));
+  await second.started;
+  const count = updates();
+  const third = chat.holdNext('agent.read');
+  second.release(runRead(runId));
+  await third.started;
+  try { expect(updates()).toBe(count); }
+  finally { third.release(runRead(runId)); }
+});
+
+test('[CHAT-025] a lone missing Run resumes observation after backoff without a browser wake-up', async () => {
+  const chat = await observationChat('observer-retry', undefined, true);
+  fixtures.push(chat);
+  const clock = spyOn(Date, 'now').mockReturnValue(Date.now());
+  try {
+    const conversation = await chat.send(await chat.create('missing'), 'send', 'task');
+    const runId = conversation.active!.runId!;
+    chat.runReads.set(runId, new ModelError('not_found', 'Run not found'));
+    const deadline = performance.now() + 3000;
+    while (!chat.store.runReadRetryAt(runId) && performance.now() < deadline) await Bun.sleep(10);
+    expect(chat.store.runReadRetryAt(runId)).toBeGreaterThan(Date.now());
+    expect((await read(chat, conversation.id)).active?.runId).toBe(runId);
+    chat.runReads.set(runId, runRead(runId, 'finished', 'recovered'));
+    clock.mockReturnValue(chat.store.runReadRetryAt(runId));
+    while (chat.store.activeRuns().length && performance.now() < deadline) await Bun.sleep(10);
+    expect((await read(chat, conversation.id)).active).toBeNull();
+    expect(agentRuns(chat)).toHaveLength(1);
+  } finally { clock.mockRestore(); }
 });
 
 test('[CHAT-036] the kernel can resolve a prepared turn before Chat receives the Run ID', async () => {

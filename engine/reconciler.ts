@@ -140,7 +140,7 @@ export class RunReconciler extends ConversationStore {
   }
   private delegationParent(runId: string) {
     const row = this.activeConversationForRun(runId);
-    const c = row && this.work(JSON.parse(row.value).id);
+    const c = row && this.work(row.id);
     if (!c || c.active.ended || c.active.stopRequested) throw delegationError('forbidden', '委派需要当前活动的 Chat 父任务');
     if ((c.delegation?.depth ?? 0) + 1 > MAX_DELEGATION_DEPTH) throw delegationError('forbidden', '已达到最大子代理递归深度');
     return c;
@@ -253,8 +253,7 @@ export class RunReconciler extends ConversationStore {
       if (Date.now() >= callbackDeadline) throw delegationError('unavailable', '委派调用等待时间已结束');
       const count = this.db.query<{ count: number }, [string]>('SELECT count(*) AS count FROM create_requests WHERE request_key GLOB ?').get(`${prefix}*`)!.count;
       if (count >= MAX_CHILDREN_PER_RUN) throw delegationError('conflict', `每个父任务最多可委派 ${MAX_CHILDREN_PER_RUN} 个子代理`);
-      const active = this.delegatedChildren(current.id).filter(child => (child.active as any)?.key === child.delegation.requestKey);
-      if (active.length >= MAX_ACTIVE_CHILDREN) throw delegationError('conflict', `每个父会话最多可同时运行 ${MAX_ACTIVE_CHILDREN} 个子代理`);
+      if (this.activeChildCount(current.id) >= MAX_ACTIVE_CHILDREN) throw delegationError('conflict', `每个父会话最多可同时运行 ${MAX_ACTIVE_CHILDREN} 个子代理`);
       if (project && stable(this.project(project.id)) !== stable(project)) throw delegationError('conflict', '项目授权在委派期间已变更');
       const model = request.model ?? (providerId === sourceProvider ? current.active.settings?.model : undefined);
       const thinking = providerId === sourceProvider ? current.active.settings?.thinking : undefined;
@@ -281,7 +280,10 @@ export class RunReconciler extends ConversationStore {
     }).immediate();
   }
   async reconcileDelegation(id: string) {
-    let c = this.get(id);
+    return this.snapshot(await this.syncDelegation(id));
+  }
+  async syncDelegation(id: string) {
+    let c = this.work(id);
     const d = c.delegation as Delegation | undefined;
     if (!d || c.active?.key !== d.requestKey) return c;
     if (!d.stopReason && !c.active.ended && Date.parse(d.deadlineAt) <= Date.now()) {
@@ -303,16 +305,16 @@ export class RunReconciler extends ConversationStore {
         await this.recoverSend(id, d.requestKey, { requestKey: d.requestKey,
           ...(op.applicationHash && op.applicationHash !== this.version ? { sourceHash: op.applicationHash } : {}) });
       }
-      c = this.get(id);
+      c = this.metadata(id);
     }
     if (c.delegation.stopReason && c.active?.key === d.requestKey && c.active.runId && (!c.active.ended || c.active.stopRequested) && !c.active.stopConfirmed) {
       const runId = c.active.runId;
-      return this.operate(id, `delegate-stop:${runId}`, 'stop', { runId });
+      return this.dispatch(id, `delegate-stop:${runId}`, 'stop', { runId });
     }
-    return this.reconcile(id, false);
+    return this.syncRun(id, false);
   }
   stopDelegation(id: string) {
-    const c = this.get(id);
+    const c = this.work(id);
     if (c.delegation && c.active?.key === c.delegation.requestKey && !c.active.ended && !c.delegation.stopReason) {
       c.delegation.stopReason = 'requested';
       this.save(c);
@@ -330,7 +332,7 @@ export class RunReconciler extends ConversationStore {
     return stored;
   }
   async dispatch(id: string, key: string, kind: string, input: any, channelImages?: ChannelImage[]) {
-    try { return await this.perform(id, key, kind, input, undefined, undefined, channelImages); }
+    try { return await this.perform(id, key, kind, input, { channelImages }); }
     catch (e: any) {
       const c = this.work(id, key);
       // No saved operation means perform never reached its external write. Record that proof.
@@ -355,7 +357,7 @@ export class RunReconciler extends ConversationStore {
     const key = 'queued:' + digest(stable([id, head.id, q.version]));
     try {
       await this.perform(id, key, 'send', { queueSource: head.runId, snapshot: { draft: head.text, revision: -1, attachmentIds: [], settings: c.settings } },
-        undefined, undefined, undefined, undefined, q.version);
+        { queueVersion: q.version });
     } catch (error) {
       const latest = this.metadata(id);
       if (latest.queue?.version !== q.version || latest.active) return;
@@ -366,13 +368,16 @@ export class RunReconciler extends ConversationStore {
     }
   }
   private async perform(id: string, key: string, kind: string, input: any,
-    providers?: Awaited<ReturnType<Call>>, catalog?: any[], channelImages?: ChannelImage[], environment?: ProviderEnvironment, queueVersion?: number): Promise<ReturnType<ConversationStore['get']>> {
-    let c = this.work(id, key);
+    options: { channelImages?: ChannelImage[]; queueVersion?: number },
+    discovery?: { providers: ProviderList; catalog?: any[]; environment?: ProviderEnvironment }): Promise<ReturnType<ConversationStore['work']>> {
+    const { channelImages, queueVersion } = options;
+    const c = this.work(id, key);
     if (!key || key.length > 128) throw Error('需要稳定调用 key');
     const prior = c.operations.find((o: any) => o.key === key);
     if (prior) {
-      if (queueVersion !== undefined || prior.kind === 'queue' && kind === 'queue' && stable(prior.input) === stable(input)) return c;
-      if (stable(prior.input) !== stable(input) || prior.kind !== kind) throw Error('同一调用 key 的请求不能改变');
+      if (queueVersion !== undefined) return c;
+      if (prior.kind !== kind || stable(prior.input) !== stable(input)) throw Error('同一调用 key 的请求不能改变');
+      if (kind === 'queue') return c;
       if (pending(prior) && !(prior.kind === 'send' && key.startsWith('channel:'))) await this.invoke(id, key);
       return this.syncRun(id, false);
     }
@@ -420,7 +425,7 @@ export class RunReconciler extends ConversationStore {
       const autoTools = c.autoTools && !c.origin;
       if (c.autoTools && c.origin) sending.settings = {...sending.settings, tools: []};
       // Provider discovery yields. Re-enter against current conversation state before reserving a send.
-      if (!providers) {
+      if (!discovery) {
         const providerId = sending.settings.providerId;
         if (!providerId) throw Error('请先选择可用的对话提供方');
         const [available, tools] = await Promise.all([this.call('agent.providers', { id: providerId }),
@@ -430,10 +435,11 @@ export class RunReconciler extends ConversationStore {
         const environment = c.workspace ? await inspectEnvironment(this.call, provider) : undefined;
         if (c.workspace?.worktree && (await browseDirectories(this.call, provider, c.workspace.path)).currentPath !== c.workspace.path)
           throw Error('工作树路径已变化，请检查目录');
-        return this.perform(id, key, kind, input, available, tools, channelImages, environment, queueVersion);
+        return this.perform(id, key, kind, input, options, { providers: available, catalog: tools, environment });
       }
+      const { providers, catalog, environment } = discovery;
       if (catalog && autoTools) sending.settings = {...sending.settings, tools:defaultTools(catalog)};
-      const p = providers.items.find((p: any) => p.id === sending.settings.providerId);
+      const p = providers.items.find(p => p.id === sending.settings.providerId);
       if (!p?.available || !p.capabilities.conversation) {
         const previousId = sending.settings.providerId;
         if (previousId.startsWith('remote-') && (p ? !p.inspections?.some((entry: any) => entry.query === 'environment') : !previousId.endsWith('-pi'))) {
@@ -504,7 +510,7 @@ export class RunReconciler extends ConversationStore {
       return this.markChildStops(args.runId);
     }).immediate() : (this.save(c), []);
     await Promise.all([this.invoke(id, key), ...children.map(async child => {
-      try { await this.reconcileDelegation(child.id); }
+      try { await this.syncDelegation(child.id); }
       catch (error) { console.error(JSON.stringify({ component: 'chat', event: 'child_stop_failed', id: child.id, error: String(error) })); }
     })]);
     return this.syncRun(id, false);
@@ -664,14 +670,15 @@ export class RunReconciler extends ConversationStore {
     const runId = a.runId, key = a.key;
     if (this.runReadRetryAt(runId) > Date.now()) return c;
     const incremental = a.incrementalOutput === true;
-    const readCursor = () => incremental ? this.liveOutput(id, runId)?.cursor ?? '' : a.cursor ?? '';
-    let cursor = readCursor();
+    const readCursor = () => incremental ? this.liveOutput(id, runId)?.cursor ?? '' : c.active.cursor ?? '';
+    const stillCurrent = () => c.active?.runId === runId && c.active.key === key && readCursor() === cursor;
+    let cursor: string;
     let liveTranscript: TranscriptRecord[] | undefined;
     if (this.version && c.context?.applicationHash !== this.version) {
       await this.recoverSend(id, key, {runId, contextId:a.contextId ?? c.context?.contextId}); return this.work(id);
     }
     const read = Symbol();
-    let before = stable(c);
+    let before: string | undefined;
     this.reads.set(id, read);
     try {
       // Terminal is a Run state, not the end of the event cursor. Drain bounded pages.
@@ -701,7 +708,7 @@ export class RunReconciler extends ConversationStore {
         // Drafts and controls can change while the gateway is reading. Merge only
         // into the current actor; another reader may also have advanced its cursor.
         c = this.work(id);
-        if (c.active?.runId !== runId || c.active.key !== key || (incremental ? this.liveOutput(id, runId)?.cursor ?? '' : c.active.cursor ?? '') !== cursor) return c;
+        if (!stillCurrent()) return c;
         a = c.active;
         if (r.run.runId !== runId) throw Error('执行身份不一致');
         if (this.reads.get(id) !== read && r.transcript?.some((item: TranscriptRecord) => item.partial === true || item.kind === 'tool' && typeof item.output === 'string')) return c;
@@ -808,7 +815,7 @@ export class RunReconciler extends ConversationStore {
       } else if (a.ended && !a.stopRequested) a.status = a.drained ? '执行已结束，正在读取回复' : '正在读取剩余记录';
     } catch (e: any) {
       c = this.work(id);
-      if (c.active?.runId !== runId || c.active.key !== key || (incremental ? this.liveOutput(id, runId)?.cursor ?? '' : c.active.cursor ?? '') !== cursor) return c;
+      if (!stillCurrent()) return c;
       a = c.active;
       before = stable(c);
       console.error(JSON.stringify({ component: 'chat', event: 'run_read_failed', id, runId, code: e.code, error: e.message }));

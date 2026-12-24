@@ -308,9 +308,9 @@ export class History {
       [id, encode(active ? activePreview(active) : null)]);
   }
   // Called inside the same IMMEDIATE transaction as observation publication.
-  persist(c: any) {
+  persist(c: any, row = this.header(c.id)) {
     const { id, draft, messages, operations, active, context, deliveries, queue, ...rest } = c;
-    const row = this.header(id), loaded = this.loaded.get(c);
+    const loaded = this.loaded.get(c);
     if (row ? loaded?.generation !== row.generation : !!loaded) throw conflict();
     const generation = (row?.generation ?? 0) + 1;
     let total = row?.total ?? 0;
@@ -361,7 +361,8 @@ export class History {
     }
     this.db.run('UPDATE conversations SET value=?,total=?,generation=?,stats=? WHERE id=?', [encode(meta), total, generation, encode(stats), id]);
     this.db.run('DELETE FROM changes WHERE cid=? AND generation<=?', [id, generation - 512]);
-    const before = row && { ...parse(row), messages: previous, operations: oldOps, queue: { paused: parse(row).queuePaused } };
+    const prior = row && parse(row);
+    const before = prior && { ...prior, messages: previous, operations: oldOps, queue: { paused: prior.queuePaused } };
     const request = c.delegation?.requestKey;
     if (request && !loaded?.metadataOnly && (active?.key === request || added.some(m => m.run?.key === request) || changedOps.some(op => op.key === request))) {
       const prompt = this.db.query<JsonRow, [string, string]>('SELECT preview AS value FROM messages WHERE cid=? AND id=?').get(id, request);

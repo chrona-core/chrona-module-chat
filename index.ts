@@ -91,7 +91,7 @@ on('tool',async event=>{
     const row = store.activeConversationForRun(a.runId);
     result = {};
     if (!row) break;
-    const { id } = JSON.parse(row.value) as Conversation;
+    const { id } = row;
     const { active } = await store.syncRun(id, false) as Conversation;
     if (!active || active.runId !== a.runId || active.ended || active.stopRequested) break;
     if (active.error) throw new ModelError('unavailable', '暂时无法核对请求，请重试');
