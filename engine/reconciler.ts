@@ -1,12 +1,12 @@
 import { changeQueue, queueBinding } from './turn-queue';
 import { unlinkSync } from 'node:fs';
-import { join, posix, win32 } from 'node:path';
-import { defaultConfirmationTimeoutSeconds, defaultTools, delegatedTools, discoverTools, targetKey, validateTools } from '../tool-selection';
+import { join } from 'node:path';
+import { defaultConfirmationTimeoutSeconds, defaultTools, delegatedTools, discoverTools, validateTools } from '../tool-selection';
 import { browseDirectories, inspectEnvironment, sameHost } from '../projects';
-import type { ChatMessage, ProviderEnvironment, ProviderList, Run, ToolTarget } from '../view-types';
+import type { ChatMessage, ProviderEnvironment, ProviderList, Run } from '../view-types';
 import { ConversationStore, digest, now, pending, stable, type Call, type ChannelImage } from './store';
 import { DELEGATION_REQUEST_PREFIX, MAX_ACTIVE_CHILDREN, MAX_CHILDREN_PER_RUN, MAX_DELEGATION_DEPTH,
-  delegationError, delegationInput, type DelegatedConversation, type Delegation, type DelegationInput } from './delegations';
+  delegationDirectory, delegationError, delegationInput, delegationProject, delegationTools, type DelegatedConversation, type Delegation, type DelegationInput } from './delegations';
 
 const refusalCodes = new Set(['invalid', 'forbidden', 'conflict', 'not_found', 'unavailable', 'failed']);
 const missingRunRetryMs = 10_000;
@@ -152,7 +152,7 @@ export class RunReconciler extends ConversationStore {
     const prior = () => {
       const c = this.created(key, true);
       if (!c) return null;
-      const op = c.operations.find((item: any) => item.key === key);
+      const op = this.history.operation(c.id, key);
       if (stable(op?.input) !== stable(request)) throw delegationError('conflict', '同一委派调用的请求不能改变');
       return c as DelegatedConversation;
     };
@@ -160,12 +160,8 @@ export class RunReconciler extends ConversationStore {
     if (existing) return existing;
     const parent = this.delegationParent(parentRunId);
     const sourceProvider = parent.active.providerId;
-    const explicitTarget = request.projectId || request.directory || request.nodeId;
-    const authorized = explicitTarget ? this.projects().filter(item => item.allowDelegation && !item.archived &&
-      (!request.nodeId || item.binding.hostId === request.nodeId)) : [];
-    const project = request.projectId ? authorized.find(item => item.id === request.projectId) :
-      authorized.find(item => item.id === parent.workspace?.projectId) ?? (request.nodeId && authorized.length === 1 ? authorized[0] : undefined);
-    if (explicitTarget && !project) throw delegationError('forbidden', '请选择用户允许委派的项目');
+    const project = request.projectId || request.directory || request.nodeId
+      ? delegationProject(request, this.projects(), parent.workspace?.projectId) : undefined;
     const requestedProvider = request.providerId ?? project?.defaults?.providerId;
     if (!sourceProvider) throw delegationError('unavailable', '父任务的提供方不可用');
     if (!project && parent.workspace?.locality === 'remote' && requestedProvider && requestedProvider !== sourceProvider) {
@@ -209,15 +205,9 @@ export class RunReconciler extends ConversationStore {
       if (!sameHost(project.binding, environment) || (request.nodeId && request.nodeId !== environment.hostId)) {
         throw delegationError('forbidden', '提供方不在获准的项目节点上');
       }
-      const paths = environment.platform === 'win32' ? win32 : posix;
       const root = project.binding.path;
       const path = request.directory ?? root;
-      if (!paths.isAbsolute(path)) throw delegationError('invalid', '委派需要绝对目录');
-      const listing = await browseDirectories(call, selected, path);
-      const delta = paths.relative(root, listing.currentPath);
-      if (delta === '..' || delta.startsWith(`..${paths.sep}`) || paths.isAbsolute(delta)) {
-        throw delegationError('forbidden', '委派目录必须位于获准项目内');
-      }
+      const listing = await delegationDirectory(call, selected, environment.platform, root, path);
       target = { root, path: listing.currentPath, locality: project.binding.locality, providerRevision: selected.revision };
     } else if (parent.workspace || providerId !== sourceProvider) {
       const environment = await inspectEnvironment(call, selected);
@@ -227,25 +217,7 @@ export class RunReconciler extends ConversationStore {
       }
     }
     const depth = (parent.delegation?.depth ?? 0) + 1;
-    const selectedTools = (parent.active.settings?.tools ?? []) as ToolTarget[];
-    const requested = new Set(request.tools.filter(tool => depth < MAX_DELEGATION_DEPTH || tool !== 'chat.delegate' && tool !== `${this.moduleId}.delegate`));
-    const appTools = selectedTools.filter((tool): tool is Exclude<ToolTarget, string> => typeof tool !== 'string' && !tool.moduleId.startsWith('system:'));
-    const unresolved = new Set<string>();
-    for (const tool of requested) {
-      if (selectedTools.some(target => targetKey(target) === tool)) continue;
-      const [name, method] = tool.split('.') as [string, string];
-      if (/^[a-z][a-z0-9-]{1,40}$/.test(name) && appTools.some(target => target.tool === method)) unresolved.add(name);
-    }
-    for (const name of unresolved) {
-      const { items } = await call('modules.list', { name, limit: 1 });
-      const identity = items.find((item: { name: string }) => item.name === name);
-      if (identity) for (const target of appTools.filter(tool => tool.moduleId === identity.id)) {
-        if (requested.has(`${name}.${target.tool}`)) requested.add(targetKey(target));
-      }
-    }
-    // Only translate selectors present in the submitted settings. The kernel checks the actual bound tools and their policy.
-    const tools = selectedTools.filter(target => requested.has(targetKey(target)) &&
-      !(depth >= MAX_DELEGATION_DEPTH && (target === 'chat.delegate' || typeof target !== 'string' && target.moduleId === this.moduleId && target.tool === 'delegate')));
+    const tools = await delegationTools(call, parent.active.settings?.tools ?? [], request.tools, depth, this.moduleId);
     return this.db.transaction(() => {
       const existing = prior();
       if (existing) return existing;
@@ -278,9 +250,6 @@ export class RunReconciler extends ConversationStore {
         target: 'agent.run', args, status: 'prepared', snapshot, createdAt, errors: [] });
       return this.save(c) as DelegatedConversation;
     }).immediate();
-  }
-  async reconcileDelegation(id: string) {
-    return this.snapshot(await this.syncDelegation(id));
   }
   async syncDelegation(id: string) {
     let c = this.work(id);
@@ -319,7 +288,7 @@ export class RunReconciler extends ConversationStore {
       c.delegation.stopReason = 'requested';
       this.save(c);
     }
-    return this.reconcileDelegation(id);
+    return this.syncDelegation(id);
   }
   // Consumers requesting the entire domain object (e.g. channel integrations)
   // are distinct from Web and the background observer, which never need the archive.
@@ -805,7 +774,7 @@ export class RunReconciler extends ConversationStore {
           if (record.state === 'running' || record.state === 'retrying') record.state = a.stopConfirmed ? 'cancelled' : 'interrupted';
         }
         c.context.transcript = a.rawTail ?? [];
-        c.messages.push({ id: a.runId, role: 'assistant', text: '', at: now(), run: structuredClone(a) });
+        c.messages.push({ id: a.runId, role: 'assistant', text: '', at: now(), run: a });
         if (c.queue?.items.length && (a.observedStatus !== 'finished' || a.executionError || a.error || a.stopRequested || a.stopConfirmed)) {
           c.queue.paused = true;
           c.queue.version++;

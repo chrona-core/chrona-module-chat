@@ -1,4 +1,4 @@
-import { chrona, ModelError, type CallTarget, type CallOptions } from 'chrona';
+import { chrona, ModelError, readItems, type CallTarget, type CallOptions } from 'chrona';
 import { settingsConfig } from './settings.config';
 import { discoverTools } from './tool-selection';
 import { inspectEnvironment, offlineEnvironment, supports } from './projects';
@@ -53,14 +53,8 @@ function readModelsPage(value: unknown): {defaultModel:string|null;nextCursor:st
  return {defaultModel,nextCursor,models:items};
 }
 export async function providers(call: (target: 'agent.providers', args: { cursor?: string }) => Promise<unknown> = chrona.call): Promise<ProviderList> {
- const items: ProviderList['items'] = [];
- let cursor: string | undefined;
- do {
-  const page = await call('agent.providers', cursor ? { cursor } : {}) as ProviderList & { nextCursor?: string | null };
-  items.push(...page.items);
-  cursor = page.nextCursor ?? undefined;
- } while (cursor);
- return { items };
+ const target = 'agent.providers';
+ return { items: await readItems<ProviderList['items'][number]>((_, args) => call(target, args), target) };
 }
 export async function chatSettings(params: Params, action = 'read', values?: Params) {
  if (action !== 'read' && action !== 'validate') throw new ModelError('invalid', '请通过系统配置发布设置');

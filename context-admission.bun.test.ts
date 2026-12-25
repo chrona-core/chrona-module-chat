@@ -4,6 +4,7 @@ import { pathToFileURL } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { ModelError, readItems } from '../Chrona/packages/app-sdk/helpers';
 import { Store } from './engine/channels';
 
 const mindTarget = { moduleId: 'mind-context-fixture', tool: 'context' };
@@ -200,10 +201,9 @@ test('[CHAT-030] delivery lookup merges current drafts and cannot recreate a del
   ] };
   const disconnect: (() => void)[] = [];
   const key = 'chat-concurrent-' + randomUUID();
-  class ModelError extends Error { constructor(public code: string, message: string) { super(message); } }
   const sdk = {
     storage: { resource: (name: string) => name === 'images' ? content : data },
-    ModelError, on: (kind: string, fn: typeof handler) => { if (kind === 'tool') handler = fn; },
+    ModelError, readItems, on: (kind: string, fn: typeof handler) => { if (kind === 'tool') handler = fn; },
     onDisconnect: (fn: () => void) => { disconnect.push(fn); },
     chrona: { self: { moduleId: 'chat-fixture', hash: 'chat-hash', name: 'chat' }, paths: { module: import.meta.dirname, data, content }, dependencies: {}, call: async (target: string, args: { receiptId?: string; detail?: boolean; limit?: number }) => {
       if (target === 'modules.receipt') {
@@ -225,7 +225,7 @@ test('[CHAT-030] delivery lookup merges current drafts and cannot recreate a del
       name: 'chat-concurrent-sdk', setup(build) {
         build.onResolve({ filter: /^chrona(?:\/storage)?$/ }, () => ({ path: 'sdk', namespace: 'chat-concurrent-sdk' }));
         build.onLoad({ filter: /.*/, namespace: 'chat-concurrent-sdk' }, () => ({ loader: 'js', contents:
-          `const sdk=globalThis[${JSON.stringify(key)}]; export const {chrona,on,onDisconnect,ModelError,storage}=sdk;` }));
+          `const sdk=globalThis[${JSON.stringify(key)}]; export const {chrona,on,onDisconnect,ModelError,readItems,storage}=sdk;` }));
       },
     }] });
     expect(build.success).toBe(true);

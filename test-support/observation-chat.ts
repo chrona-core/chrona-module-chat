@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { ModelError } from '../../Chrona/packages/app-sdk/helpers';
+import { ModelError, readItems } from '../../Chrona/packages/app-sdk/helpers';
 import { Store } from '../engine/channels';
 import type { Conversation, ProviderList } from '../view-types';
 
@@ -56,7 +56,7 @@ export async function observationChat(moduleId: string, directory = mkdtempSync(
         store = this;
       }
     },
-    ModelError,
+    ModelError, readItems,
     storage: { resource(name: string) { return join(directory, name === 'images' ? 'content' : 'data'); } },
     on(kind: 'tool' | 'activated', handler: ToolHandler & (() => Promise<void>)) { handlers[kind] = handler; },
     onDisconnect(handler: () => void) { disconnect.push(handler); },
@@ -105,7 +105,7 @@ export async function observationChat(moduleId: string, directory = mkdtempSync(
       name: 'observation-chat-sdk', setup(builder) {
         builder.onResolve({ filter: /^(chrona|chrona\/storage|\.\/engine\/channels)$/ }, () => ({ path: 'sdk', namespace: 'observation-chat-sdk' }));
         builder.onLoad({ filter: /.*/, namespace: 'observation-chat-sdk' }, () => ({ loader: 'js', contents:
-          `export const {chrona, on, onDisconnect, ModelError, Store, storage} = globalThis[${JSON.stringify(binding)}];`,
+          `export const {chrona, on, onDisconnect, ModelError, readItems, Store, storage} = globalThis[${JSON.stringify(binding)}];`,
         }));
       },
     }] });

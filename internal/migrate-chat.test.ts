@@ -46,8 +46,8 @@ test('[CHAT-091] CLI converts WAL snapshot, checkpoints, attachment index and re
   const transcript = [{ kind: 'text', text: '完整😀'.repeat(30000) }];
   const file = { id: 'image', file: 'image.png', ref: 'chat/image.png', name: 'photo', mime: 'image/png' };
   const c = f.add('a', { readReplyId: null, messages: [{ id: 'm', role: 'user', text: 'find me', attachments: [file] },
-    { id: 'reply', role: 'assistant', text: '', run: { runId: 'r', transcript, events: [], rawTail: transcript, baseline: [] } }],
-    active: { key: 'op', runId: 'live', cursor: 'cursor', transcript, rawTail: transcript, baseline: transcript, events: [] },
+    { id: 'reply', role: 'assistant', text: '', run: { runId: 'r', transcript, events: [], rawTail: transcript, baseline: [], seen: [1, 2], drained: true, runActive: false } }],
+    active: { key: 'op', runId: 'live', cursor: 'cursor', transcript, rawTail: transcript, baseline: transcript, events: [], seen: [3], drained: false },
     context: { contextId: 'ctx', transcript }, queue: { version: 2, paused: true, items: [{ text: 'next' }] },
     operations: [{ key: 'op', status: 'unknown', kind: 'send' }], deliveries: [{ receiptId: 'receipt', state: 'pending' }] });
   f.add('b');
@@ -60,7 +60,7 @@ test('[CHAT-091] CLI converts WAL snapshot, checkpoints, attachment index and re
   expect(statSync(f.output).mode & 0o777).toBe(0o600);
   const s = f.open();
   try {
-    expect(s.get('a')).toEqual({ ...c, messages: [c.messages[0], { id: 'reply', role: 'assistant', text: '', run: { runId: 'r', transcript, events: [] } }] });
+    expect(s.get('a')).toEqual({ ...c, messages: [c.messages[0], { id: 'reply', role: 'assistant', text: '', run: { runId: 'r', transcript, events: [], runActive: false } }] });
     expect(s.get('b').readReplyId).toBe('reply');
     expect(s.work('a', 'op').active.cursor).toBe('cursor');
     expect(s.history.contains('a', 'find me')).toBe(true);

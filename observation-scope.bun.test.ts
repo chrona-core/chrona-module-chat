@@ -75,6 +75,17 @@ test('[CHAT-002] catalog discovers paginated Providers and tools and isolates mo
   expect(inspected.some(call => ['remote-offline-pi', 'untyped'].includes(String(call.args.providerId)))).toBe(false);
 });
 
+test('[CHAT-002] catalog rejects a repeated Provider cursor before requesting another page', async () => {
+  const chat = await fixture();
+  let requests = 0;
+  chat.directoryPages.set('agent.providers', () => {
+    if (++requests > 2) throw Error('unexpected extra page');
+    return { items: [], nextCursor: 'same-page' };
+  });
+  await expect(chat.tool('catalog')).rejects.toThrow('Directory cursor did not advance');
+  expect(requests).toBe(2);
+});
+
 test('[CHAT-003] list sorts pinned and recent summaries and projects waiting, running and failed states', async () => {
   const chat = await fixture();
   const list = () => chat.json<{ items: ConversationSummary[] }>('list');

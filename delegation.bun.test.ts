@@ -1,7 +1,6 @@
-import { afterEach, expect, test } from 'bun:test';
+import { afterEach, expect, spyOn, test } from 'bun:test';
 import { subagentProjectionSchema } from '../Chrona/packages/contracts/src/steward/subagent-projection';
 import { Store } from './engine/channels';
-import { projectDelegation } from './engine/delegations';
 import { observationChat, runRead } from './test-support/observation-chat';
 import type { Conversation, ConversationSummary, SubagentProjection, TranscriptItem } from './view-types';
 
@@ -114,7 +113,7 @@ test('[CHAT-061] concurrent reservations enforce active and total quotas even af
   expect(attempts.find(attempt => attempt.status === 'rejected')).toMatchObject({ reason: { code: 'conflict', message: expect.stringContaining('同时运行 4') } });
   for (const child of accepted) {
     chat.runReads.set(child.runId!, runRead(child.runId!, 'finished', 'Done'));
-    await chat.store.reconcileDelegation(child.id);
+    await chat.store.syncDelegation(child.id);
     await chat.json('delete', { id: child.id, confirmed: true });
   }
   await delegate('fifth');
@@ -159,9 +158,9 @@ test('[CHAT-062] parent stop recovers lost admission and an expired reservation 
   const reopened = new Store(store.data, store.content, call);
   reopened.version = store.version;
   try {
-    const cancelled = await reopened.reconcileDelegation(expired.id);
+    await reopened.syncDelegation(expired.id);
     expect(stopped).toContain(expired.runId!);
-    expect(projectDelegation(cancelled)).toMatchObject({ status: 'cancelled', error: '子代理已达到执行时限' });
+    expect(await chat.json('delegate-status', { id: expired.id })).toMatchObject({ status: 'cancelled', error: '子代理已达到执行时限' });
   } finally { reopened.close(); }
 });
 
@@ -211,6 +210,40 @@ test('[CHAT-069] an idle parent retains its background child status in the sideb
   delegated.active = null;
   chat.store.save(delegated);
   expect(await chat.json('list', { statuses: ['error'] })).toMatchObject({ items: [{ id: parent.id, runState: 'error' }] });
+});
+
+test('[CHAT-064] waiting and status use the live child preview until the original Run archives its final reply', async () => {
+  const { chat, parent, delegate } = await setup(true);
+  const store = chat.store, call = store.call;
+  const archive = spyOn(store, 'get');
+  const runId = 'preview-run';
+  const observed = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
+  let partial = true;
+  store.call = async (target, args, options) => {
+    if (target === 'agent.run') return { runId, contextId: 'child-context', status: 'running' };
+    if (target !== 'agent.read' || args.runId !== runId) return call(target, args, options);
+    if (partial) {
+      partial = false;
+      return { ...runRead(runId), transcript: [{ kind: 'text', partial: true, text: 'Working' }] };
+    }
+    observed.resolve();
+    await finish.promise;
+    return runRead(runId, 'finished', 'Final answer');
+  };
+  const waiting = delegate('preview', { wait: true });
+  try {
+    await observed.promise;
+    const live = await chat.json<SubagentProjection>('delegate-status', { runId });
+    expect(live).toMatchObject({ status: 'running', summary: 'Working' });
+    expect(await chat.json('delegate-status', { id: live.id })).toEqual(live);
+    const view = await chat.json<Conversation>('read', { id: parent.id, cached: true });
+    expect(projection(view.active?.transcript)).toMatchObject({ subagent: live });
+  } finally { finish.resolve(); }
+  const completed = await waiting;
+  expect(completed).toMatchObject({ status: 'completed', summary: 'Final answer', runId });
+  expect(await chat.json('delegate-status', { id: completed.id })).toEqual(completed);
+  expect(await delegate('preview')).toEqual(completed);
+  expect(archive).not.toHaveBeenCalled();
 });
 
 test('[CHAT-064] approval releases bounded callback wait and reaches parent reads, timeline and sidebar', async () => {

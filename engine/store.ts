@@ -10,7 +10,16 @@ import { History } from './history';
 import { latestSubagents } from '../subagent-projections';
 import type { Conversation, ConversationWorkspace, Project, ProjectBinding } from '../view-types';
 import { hasCompletedReply, searchConversations } from './conversation-list';
-import type { DelegatedConversation, Delegation } from './delegations';
+import type { ChildPreview, Delegation } from './delegations';
+
+const childQuery = `SELECT c.id,json_extract(c.value,'$.delegation') AS delegation,
+  json_extract(c.value,'$.active.key') AS activeKey,p.value AS preview
+  FROM conversations c JOIN child_previews p ON p.cid=c.id`;
+type ChildRow = { id: string; delegation: string; activeKey: string | null; preview: string };
+function parseChild(row: ChildRow): ChildPreview {
+  return { id: row.id, delegation: JSON.parse(row.delegation), activeKey: row.activeKey, projection: JSON.parse(row.preview) };
+}
+
 export type Call = (target: any, args?: any, options?: any) => Promise<any>;
 export const now = () => new Date().toISOString();
 export const stable = (x: any): string => JSON.stringify(x);
@@ -239,14 +248,13 @@ export class ConversationStore {
     return this.db.query<{ id: string }, [string]>("SELECT id FROM conversations WHERE json_extract(value,'$.active.runId')=?")
       .get(runId);
   }
-  childPreviews(parentId: string, runIds: string[]): DelegatedConversation[] {
+  childPreviews(parentId: string, runIds: string[]): ChildPreview[] {
     if (!runIds.length) return [];
-    return this.db.query<{value: string; preview: string}, [string, string]>(`SELECT c.value,p.value AS preview
-      FROM conversations c JOIN child_previews p ON p.cid=c.id
+    return this.db.query<ChildRow, [string, string]>(`${childQuery}
       WHERE json_extract(c.value,'$.delegation.parentConversationId')=?
       AND json_extract(c.value,'$.delegation.parentRunId') IN (SELECT value FROM json_each(?))
       ORDER BY json_extract(c.value,'$.delegation.deadlineAt'),c.rowid`).all(parentId, JSON.stringify(runIds))
-      .map(row => ({ ...JSON.parse(row.value), childPreview: JSON.parse(row.preview) }));
+      .map(parseChild);
   }
   activeChildCount(parentId: string) {
     return this.db.query<{ count: number }, [string]>(`SELECT count(*) AS count FROM conversations
@@ -259,11 +267,11 @@ export class ConversationStore {
       AND json_extract(value,'$.active.key')=json_extract(value,'$.delegation.requestKey')
       AND NOT COALESCE(json_extract(value,'$.active.ended'),0) RETURNING id`).all(parentRunId);
   }
-  delegatedConversation(id: string | null, runId: string | null) {
-    const row = this.db.query<{ value: string }, [string | null, string | null]>(`SELECT value FROM conversations AS c
-      WHERE json_type(c.value,'$.delegation')='object' AND (c.id=? OR EXISTS (SELECT 1 FROM operations AS op
-        WHERE op.cid=c.id AND op.key=json_extract(c.value,'$.delegation.requestKey') AND json_extract(op.value,'$.output.runId')=?))`).get(id, runId);
-    return row ? this.get(JSON.parse(row.value).id) as DelegatedConversation : null;
+  childPreview(id: string, byRunId = false) {
+    const match = byRunId ? `EXISTS (SELECT 1 FROM operations AS op WHERE op.cid=c.id
+      AND op.key=json_extract(c.value,'$.delegation.requestKey') AND json_extract(op.value,'$.output.runId')=?)` : 'c.id=?';
+    const row = this.db.query<ChildRow, [string]>(`${childQuery} WHERE ${match}`).get(id);
+    return row && parseChild(row);
   }
   created(requestKey: string, emptyTools = false) {
     if (typeof requestKey !== 'string' || !requestKey.trim() || requestKey.length > 128) throw Error('新建会话需要1至128字符的稳定requestKey');
@@ -271,7 +279,7 @@ export class ConversationStore {
     if (!prior) return null;
     if (!!prior.empty_tools !== emptyTools) throw Error('同一新建requestKey不能更改工具模式');
     // Keep the receipt after deletion: an old retry must never resurrect a conversation.
-    try { return this.get(prior.conversation_id); } catch { throw Error('此新建请求对应的会话已删除，请使用新的requestKey'); }
+    try { return this.metadata(prior.conversation_id); } catch { throw Error('此新建请求对应的会话已删除，请使用新的requestKey'); }
   }
   create(providerId = '', tools: any[] = [], requestKey?: string, emptyTools = false, autoTools = false, origin?: ConversationOrigin, workspace?: ConversationWorkspace, defaults?: Project['defaults']) {
     return this.db.transaction(() => {

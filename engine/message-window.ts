@@ -1,17 +1,9 @@
 import { createHash } from 'node:crypto';
-import { providerTelemetry } from '../controller/provider-telemetry';
 import type { ChatMessage, Conversation, Run } from '../view-types';
 
 export type WindowRequest = { sinceGeneration?: number; beforeSeq?: number; afterSeq?: number; limit?: number; known?: string; detailSeq?: number; offset?: number };
 const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
 function reject(message: string): never { throw Object.assign(new Error(message), { code: 'invalid' }); }
-
-// Count UTF-16 offsets, but never split a surrogate pair across adjacent pages.
-export function detail(c: Conversation, seq: number, offset = 0) {
-  const message = c.messages[seq - 1];
-  if (!message || !Number.isSafeInteger(offset) || offset < 0) reject('消息位置无效');
-  return sliceBody(messageBody(message), offset);
-}
 
 export function messageBody(message: ChatMessage) {
   const parts = [message.text];
@@ -22,6 +14,7 @@ export function messageBody(message: ChatMessage) {
   return parts.filter(Boolean).join('\n');
 }
 
+// Count UTF-16 offsets, but never split a surrogate pair across adjacent pages.
 export function sliceBody(body: string, offset: number) {
   if (offset > body.length) reject('正文位置无效');
   let end = Math.min(body.length, offset + 32768);
@@ -71,35 +64,34 @@ export function bounds(args: WindowRequest, total: number) {
   return { forward, limit, start: afterSeq !== undefined ? afterSeq + 1 : (beforeSeq ?? total + 1) - 1 };
 }
 
-export type StoredPage = { total: number; versions: string[] };
-export function windowView(c: Conversation, args: WindowRequest = {}, decorate: (run: Run) => Run = run => run, page?: StoredPage): Conversation {
-  const total = page?.total ?? c.messages.length;
-  const { forward, limit, start } = bounds(args, total);
-  const known = new Set(c.reset ? [] : args.known?.split(','));
-  let seq = start;
-  let first = forward ? seq : seq + 1;
+export type StoredPage = {
+  conversation: Conversation; total: number; start: number; forward: boolean; known?: string;
+  entries: { version: string; bytes: number }[];
+};
+export function windowView(page: StoredPage, decorate: (run: Run) => Run = run => run): Conversation {
+  const { conversation: c, total, start, forward } = page;
+  const known = new Set(c.reset ? [] : page.known?.split(','));
   const messages: ChatMessage[] = [], versions: string[] = [];
   let size = 0;
-  while (seq >= 1 && seq <= total && versions.length < limit) {
-    const index = page ? versions.length : seq - 1;
-    const message = c.messages[index];
-    if (!message) break;
+  for (const [index, message] of c.messages.entries()) {
     const run = message.run && decorate(message.run);
-    const row = page && run === message.run ? message : projectMessage({ ...message, run }, seq);
-    const json = JSON.stringify(row);
-    size += Buffer.byteLength(json);
+    let row = message;
+    let { version, bytes } = page.entries[index];
+    if (run !== message.run) {
+      row = projectMessage({ ...message, run }, message.seq!);
+      const json = JSON.stringify(row);
+      bytes = Buffer.byteLength(json);
+      version = `${row.seq}:${createHash('sha256').update(json).digest('base64url')}`;
+    }
+    size += bytes;
     if (size > 1024 * 1024 && versions.length) break;
-    const version = page && run === message.run ? page.versions[index] : `${seq}:${createHash('sha256').update(json).digest('base64url')}`;
     if (!known.has(version)) messages.push(row);
     versions.push(version);
-    if (!forward) first = seq;
-    seq += forward ? 1 : -1;
   }
+  const first = forward ? start : start + 1 - versions.length;
   if (!forward) { messages.reverse(); versions.reverse(); }
   const active = c.active && activePreview(decorate(c.active));
-  const operations = c.operations.map(({ key, kind, status, stage, notAccepted, error, recoveryNotice, input }) => ({ key, kind, status, stage, notAccepted, error, recoveryNotice,
-    input: ['prepared', 'unknown', 'unconfirmed'].includes(status) ? input : undefined }));
-  return { ...c, usageSummary: c.usageSummary ?? providerTelemetry(c), messages, window: { first, total, versions }, active, operations,
+  return { ...c, messages, window: { first, total, versions }, active,
     context: c.context && { providerId: c.context.providerId, contextId: c.context.contextId, compactedThrough: c.context.compactedThrough } };
 }
 

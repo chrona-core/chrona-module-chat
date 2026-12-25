@@ -5,7 +5,7 @@ import type { ChatMessage, Conversation, Run, TranscriptItem } from '../view-typ
 import { latestSubagents } from '../subagent-projections';
 import { providerTelemetry } from '../controller/provider-telemetry';
 import { assistantText, hasCompletedReply } from './conversation-list';
-import { activePreview, bounds, messageBody, projectMessage, projectRun, sliceBody, type WindowRequest } from './message-window';
+import { activePreview, bounds, messageBody, projectMessage, projectRun, sliceBody, type StoredPage, type WindowRequest } from './message-window';
 
 type JsonRow = { value: string };
 type Header = JsonRow & { total: number; generation: number; stats: string };
@@ -14,6 +14,7 @@ type Stats = { latest?: { id: string; at: string | null }; lastRun?: Run; cost?:
 const emptyStats = (): Stats => ({ incomplete: 0 });
 const conflict = () => Object.assign(new Error('会话已变化，请刷新后重试'), { code: 'conflict' });
 const chunkSize = 32768;
+export const checkpointFields = ['baseline', 'rawTail', 'seen', 'drained'] as const;
 const encode = JSON.stringify;
 const parse = (row: JsonRow) => JSON.parse(row.value);
 
@@ -239,8 +240,8 @@ export class History {
     }
     if (text !== undefined) item('text', 0, text);
     if (run) {
-      const { transcript, events, baseline, rawTail, ...meta } = run as Run & { baseline?: unknown[]; rawTail?: unknown[] };
-      // Completed runs do not own the provider baseline; only the current checkpoint does.
+      const { transcript, events, ...meta } = run;
+      for (const field of checkpointFields) Reflect.deleteProperty(meta, field);
       const last = transcript?.findLast(item => 'messageId' in item && item.messageId);
       this.db.run('INSERT INTO runs VALUES (?,?,?)', [cid, seq, encode({ ...meta, lastMessageId: last && 'messageId' in last ? last.messageId : undefined,
         transcript: transcript && [], events: events && [] })]);
@@ -378,19 +379,20 @@ export class History {
     const row = this.db.query<JsonRow, [string]>('SELECT value FROM live_previews WHERE cid=?').get(id);
     return row && parse(row);
   }
-  page(id: string, args: WindowRequest, key?: string) {
+  page(id: string, args: WindowRequest, key?: string): StoredPage {
     const row = this.require(id), c = parse(row), stats: Stats = JSON.parse(row.stats);
     const { start, limit, forward } = bounds(args, row.total);
     const rows = this.db.query<{ seq: number; revision: number; preview: string }, [string, number, number]>(
       `SELECT seq,revision,preview FROM messages WHERE cid=? AND seq ${forward ? '>=' : '<='} ? ORDER BY seq ${forward ? 'ASC' : 'DESC'} LIMIT ?`);
-    const versions: string[] = [];
+    const entries: StoredPage['entries'] = [];
     c.messages = [];
     let size = 0;
     for (const entry of rows.iterate(id, start, limit)) {
-      size += Buffer.byteLength(entry.preview);
-      if (size > 1024 * 1024 && versions.length) break;
+      const bytes = Buffer.byteLength(entry.preview);
+      size += bytes;
+      if (size > 1024 * 1024 && entries.length) break;
       c.messages.push(JSON.parse(entry.preview));
-      versions.push(`${entry.seq}:${entry.revision}`);
+      entries.push({ version: `${entry.seq}:${entry.revision}`, bytes });
     }
     c.draft = this.draft(id);
     this.auxiliary(c, false);
@@ -416,6 +418,6 @@ export class History {
     c.usageSummary = { complete: !stats.incomplete && live.complete,
       cost: stats.cost === undefined && live.cost === undefined ? undefined : (stats.cost ?? 0) + (live.cost ?? 0),
       context: live.context ?? (!c.active?.compactions?.some((entry: {state: string}) => entry.state === 'completed') && stats.contextId === c.context?.contextId ? stats.context : undefined) };
-    return { conversation: c as Conversation, page: { total: row.total, versions } };
+    return { conversation: c as Conversation, total: row.total, entries, start, forward, known: args.known };
   }
 }

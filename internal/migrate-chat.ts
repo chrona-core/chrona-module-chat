@@ -4,6 +4,7 @@ import { dirname, join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { submittedReceipts } from '../delivery';
 import { latestCompletedReply } from '../engine/conversation-list';
+import { checkpointFields } from '../engine/history';
 import { ConversationStore } from '../engine/store';
 import type { Conversation } from '../view-types';
 
@@ -70,8 +71,7 @@ function convert(store: ConversationStore, id: string, value: string) {
   store.history.persist(c);
   for (const message of c.messages) {
     if (message.run) {
-      Reflect.deleteProperty(message.run, 'baseline');
-      Reflect.deleteProperty(message.run, 'rawTail');
+      for (const field of checkpointFields) Reflect.deleteProperty(message.run, field);
     }
     for (const file of message.attachments ?? []) {
       const stored = store.db.query<{value: string}, [string, string]>('SELECT value FROM attachments WHERE cid=? AND id=?').get(id, file.id);

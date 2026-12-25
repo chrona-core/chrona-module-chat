@@ -1,29 +1,11 @@
 import { test, expect } from 'bun:test';
 import { Database } from 'bun:sqlite';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { Store } from './engine/channels';
+import { historyFixture } from './test-support/history';
 import { History } from './engine/history';
-import { windowView, type WindowRequest } from './engine/message-window';
 import { materializeWindow } from './view-types';
 
-function fixture() {
-  const dir = mkdtempSync(join(tmpdir(), 'chat-sql-'));
-  const open = () => new Store(dir, join(dir, 'files'), async () => { throw Error('unexpected dispatch'); });
-  let store = open();
-  const { id } = store.create('pi');
-  return { id, get store() { return store; }, open,
-    reopen() { store.close(); store = open(); },
-    page(args: WindowRequest = {}) {
-      const { conversation, page } = store.history.page(id, args);
-      return windowView(conversation, args, undefined, page);
-    },
-    [Symbol.dispose]() { store.close(); rmSync(dir, { recursive: true, force: true }); } };
-}
-
 test('[CHAT-091] indexed pages, single-row correction and persisted delta tokens over 10000 messages', () => {
-  using f = fixture();
+  using f = historyFixture();
   const c = f.store.get(f.id);
   for (let i = 1; i <= 10000; i++) c.messages.push({ id: String(i), role: 'user', text: `item ${i}` });
   f.store.save(c);
@@ -51,7 +33,7 @@ test('[CHAT-091] indexed pages, single-row correction and persisted delta tokens
 });
 
 test('[CHAT-091] draft and sidebar are isolated from archive and checkpoint writes; checkpoint resumes after restart', () => {
-  using f = fixture();
+  using f = historyFixture();
   const c = f.store.get(f.id);
   const output = '工具😀'.repeat(50000);
   const transcript = [{ kind: 'result', text: output }];
@@ -83,7 +65,7 @@ test('[CHAT-091] draft and sidebar are isolated from archive and checkpoint writ
 });
 
 test('[CHAT-091] failed transaction publishes nothing; stale writers cannot overwrite newer receipts', () => {
-  using f = fixture();
+  using f = historyFixture();
   const other = f.open();
   try {
     const stale = other.work(f.id);
@@ -105,7 +87,7 @@ test('[CHAT-091] failed transaction publishes nothing; stale writers cannot over
 });
 
 test('[CHAT-091] local transcript pages are isolated by conversation, report oversized items and expire after changes', () => {
-  using f = fixture();
+  using f = historyFixture();
   const { store, id } = f;
   const c = store.work(id);
   const transcript = Array.from({ length: 60 }, (_, i) => ({ kind: 'text', text: String(i) }));
@@ -132,7 +114,7 @@ test('[CHAT-091] local transcript pages are isolated by conversation, report ove
 });
 
 test('[CHAT-091] expired cursor resets even with matching versions; delete cascades only its own records', () => {
-  using f = fixture();
+  using f = historyFixture();
   const { store, id } = f;
   const other = store.create();
   const c = store.work(id);

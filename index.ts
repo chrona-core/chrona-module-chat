@@ -12,7 +12,7 @@ import { createMindUpdatesReader } from './mind-updates';
 import { discoverTools, defaultTools } from './tool-selection';
 import { workspaceTool } from './workspace';
 import { bindDirectory, browseDirectories, inspectEnvironment, sameHost, supports } from './projects';
-import { attachDelegations, DELEGATION_REQUEST_PREFIX, projectDelegation, type DelegationInput } from './engine/delegations';
+import { attachDelegations, childStatus, DELEGATION_REQUEST_PREFIX, type DelegationInput } from './engine/delegations';
 import type { ChatMessage, Conversation, Delivery, ModuleDirectory, Project, Run, TranscriptItem } from './view-types';
 import { catalog, providerModels, channelConversationToolPolicy, chatSettings, getProvider, newConversationProvider, providers } from './provider-catalog';
 import { observeConversations } from './conversation-observer';
@@ -53,8 +53,14 @@ function publishLater(id: string, invalidate = false) {
 store.onCompletedReply = id => publishLater(id, true);
 store.onDelegationChanged = id => publishLater(id, true);
 onDisconnect(close);
+function readChild(id: string, byRunId = false, parentRunId?: string) {
+ const child = store.childPreview(id, byRunId);
+ if (!child || parentRunId && child.delegation.parentRunId !== parentRunId) throw new ModelError('not_found', '未找到此子代理');
+ return childStatus(child, live.get(child.id)?.reply);
+}
 function conversationView(id: string, args: WindowRequest = {}, key?: string, observed?: Conversation) {
- const { conversation, page } = store.history.page(id, args, key);
+ const page = store.history.page(id, args, key);
+ const { conversation } = page;
  if (observed?.active?.runId && observed.active.runId === conversation.active?.runId) conversation.active = observed.active;
  const runIds = [conversation.active?.runId, ...conversation.messages.map(m => m.run?.runId)].filter((id): id is string => !!id);
  const children = store.childPreviews(conversation.id, runIds);
@@ -75,7 +81,7 @@ function conversationView(id: string, args: WindowRequest = {}, key?: string, ob
   const view = attachRunUserInputs(run, run.key ? messagesById.get(run.key) : undefined, run.runId ? supplements.get(run.runId) ?? [] : []);
   return { ...view, transcript: attachDelegations(view.transcript ?? [], related, id => live.get(id)?.reply) };
  };
- return windowView(conversation, args, decorate, page);
+ return windowView(page, decorate);
 }
 on('tool',async event=>{
  const a=event.args as ToolArgs;let result:unknown;
@@ -249,13 +255,13 @@ on('tool',async event=>{
      await Promise.race([store.invoke(child.id, child.delegation.requestKey),
       new Promise<void>(resolve => { timer = setTimeout(resolve, Math.max(0, deadline - Date.now())); })]);
     } finally { clearTimeout(timer); }
-    let projection = projectDelegation(store.get(child.id), live.get(child.id)?.reply);
+    let projection = readChild(child.id);
     if (input.wait) {
      while (projection.status === 'queued' || projection.status === 'running') {
       const remaining = deadline - Date.now();
       if (remaining <= 0) break;
       await new Promise(resolve => setTimeout(resolve, Math.min(250, remaining)));
-      projection = projectDelegation(store.get(child.id), live.get(child.id)?.reply);
+      projection = readChild(child.id);
      }
     }
     result = projection;
@@ -270,14 +276,13 @@ on('tool',async event=>{
     if (a.runId !== undefined && a.id !== undefined || typeof id !== 'string' || !id.trim() || id.length > 128) {
      throw new ModelError('invalid', '请提供一个子代理执行或会话标识');
     }
-    const child = store.delegatedConversation(a.id ?? null, a.runId ?? null);
-    if (!child || parentRunId && child.delegation.parentRunId !== parentRunId) throw new ModelError('not_found', '未找到此子代理');
+    const child = readChild(id, a.runId !== undefined, parentRunId);
     if (event.id === 'delegate-stop') {
-     const stopped = await store.stopDelegation(child.id);
+     await store.stopDelegation(child.id);
      wakeObserver();
      publishLater(child.id);
-     result = projectDelegation(stopped);
-    } else result = projectDelegation(child, live.get(child.id)?.reply);
+     result = readChild(child.id);
+    } else result = child;
     break;
    }
    case 'read':{
