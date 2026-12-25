@@ -1,5 +1,5 @@
 import { chrona, ModelError, readItems, type CallTarget, type CallOptions } from 'chrona';
-import { settingsConfig } from './settings.config';
+import { settingsConfig } from "./preferences";
 import { discoverTools } from './tool-selection';
 import { inspectEnvironment, offlineEnvironment, supports } from './projects';
 import type { Project, ProviderConfig, ProviderList } from './view-types';
@@ -10,11 +10,10 @@ type Params = Record<string, unknown>;
 const providerIdPattern = /^[a-z][a-z0-9-]{0,63}$/;
 const toolNamePattern = /^[\w-]+\.[\w-]+$/;
 const channelToolModes = new Set<string>(settingsConfig.channelToolMode.choices);
-function parseChannelToolList(raw: unknown): string[] {
- if (typeof raw !== 'string') throw new ModelError('invalid', '外部渠道默认工具列表格式无效');
- const items = raw.split(/[\n,]+/).map(item => item.trim()).filter(Boolean);
- if (items.length > 200 || new Set(items).size !== items.length || items.some(item => !toolNamePattern.test(item))) {
-  throw new ModelError('invalid', '外部渠道默认工具列表无效，请使用逗号或换行分隔不重复的 module.tool');
+function parseChannelToolList(items: unknown = []): string[] {
+ if (!Array.isArray(items)) throw new ModelError('invalid', 'channelTools 必须是字符串数组');
+ if (items.length > 200 || new Set(items).size !== items.length || items.some(item => typeof item !== 'string' || !toolNamePattern.test(item))) {
+  throw new ModelError('invalid', 'channelTools 最多包含 200 个不重复的 module.tool');
  }
  return items;
 }
@@ -26,7 +25,7 @@ function providerPreference(params: Params) {
 export function channelConversationToolPolicy(params: Params) {
  const mode = params.channelToolMode ?? settingsConfig.channelToolMode.default;
  if (typeof mode !== 'string' || !channelToolModes.has(mode)) throw new ModelError('invalid', '外部渠道工具策略无效');
- return { mode, tools: parseChannelToolList(params.channelTools ?? settingsConfig.channelTools.default) };
+ return { mode, tools: parseChannelToolList(params.channelTools) };
 }
 export async function newConversationProvider(params: Params) {
  const preference = providerPreference(params);

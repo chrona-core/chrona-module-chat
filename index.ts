@@ -1,8 +1,6 @@
 /// <reference types="bun" />
 import { on, onDisconnect, chrona, ModelError } from 'chrona';
 import { boundedUpload, createHttpTransfers } from 'chrona/transport';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { storage } from 'chrona/storage';
 import { Store } from './engine/channels';
 import { digest, stable, type ChannelImage } from './engine/store';
@@ -468,11 +466,4 @@ on('tool',async event=>{
 on('activated',async()=>{
  // The approved integration observes future sent facts by default; any explicit scope choice wins.
  const learning=store.observations.scopeTool();if(learning.revision===0&&!learning.enabled)store.observations.scopeTool({expectedRevision:0,enabled:true});
-});
-on('register', async () => {
- const moduleId = chrona.dependencies.web;
- if (!moduleId) throw Error('web 未安装或未绑定');
- const meta = JSON.parse(readFileSync(join(chrona.paths.module, 'meta.json'), 'utf8'));
- await chrona.call({moduleId,tool:'page-set'},{id:'main',title:meta.title,layout:'workspace',...('icon' in meta?{icon:meta.icon}:{}),description:meta.descriptionEn,
-  localizations:{'zh-CN':{title:meta.titleZh,description:meta.description}},content:{tool:'attachment-content'},transfer:{tool:'file-transfer'},javascript:readFileSync(join(chrona.paths.module,'dist/ui.js'),'utf8'),css:readFileSync(join(chrona.paths.module,'dist/ui.css'),'utf8'),tools:['catalog','list','project','browse-directories','workspace','worktree','create','read','locate-question','mark-read','run-commands','run-template','transcript-page','delegate-stop','draft','edit','delete','upload','detach','execute','delivery','observation-scope']});
 });

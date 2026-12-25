@@ -1,2148 +1,608 @@
-export const moduleConfig = {
-  "manifestVersion": 1,
-  "version": "1.0.0",
-  "provides": {
-    "conversations": "1.0.0",
-    "channels": "1.0.0"
+import { defineModule } from "chrona";
+import { z } from "zod";
+import { settingsConfig } from "./preferences.ts";
+
+const jsonResult = z.strictObject({ json: z.string() });
+
+const metadata = {
+  schema: 1,
+  title: "Chat",
+  titleZh: "对话",
+  description: "使用已配置的提供方聊天并继续私有会话。",
+  descriptionEn: "Chat with configured providers and continue private conversations.",
+  category: "Core",
+  categoryZh: "核心组件",
+  icon: "message-square"
+} as const;
+
+export default defineModule({
+  name: "chat",
+  version: "1.0.0",
+  description: "Chat：独立中文对话工作台，私有会话、草稿、图片、工具选择及可核对的执行恢复。",
+
+  provides: { conversations: "1.0.0", channels: "1.0.0" },
+
+  dependencies: {
+    "web.pages": { version: "^1.1.0" },
+    "mind.memory": { version: "^1.0.0", optional: true, feature: "记忆更新", uses: ["mind.updates"] },
+    "notify.delivery": { version: "^1.0.0", optional: true, feature: "消息通知", uses: ["notify.send"] },
   },
-  "requires": {
-    "kernel.lifecycle": "^1.1.0",
-    "web.pages": "^1.1.0"
+
+  runtime: { keepAlive: true, activated: true },
+
+  permissions: { uses: ["*"] },
+
+  data: {
+    schema: 2,
+    migrate: "migrate.ts",
+    storage: { conversations: { kind: "tree", area: "data" }, images: { kind: "tree", area: "content" } },
   },
-  "optional": {
-    "mind.memory": "^1.0.0",
-    "notify.delivery": "^1.0.0"
+
+  settings: {
+    defaultProvider: {
+      title: "新会话默认提供方，留空时仅在恰有一个可用提供方时自动选择",
+      schema: z.string().default(settingsConfig.defaultProvider.default),
+      apply: "next-task",
+    },
+    channelToolMode: {
+      title: "新渠道会话默认启用的工具范围",
+      schema: z.enum(settingsConfig.channelToolMode.choices).default(settingsConfig.channelToolMode.default),
+      apply: "next-task",
+    },
+    channelTools: {
+      title: "指定渠道工具，最多 200 个不重复的 module.tool",
+      schema: z.array(z.string()).default([]),
+      apply: "next-task",
+    },
   },
-  "name": "chat",
-  "description": "Chat：独立中文对话工作台，私有会话、草稿、图片、工具选择及可核对的执行恢复。",
-  "entry": "index.ts",
-  "keepAlive": true,
-  "activated": true,
-  "register": true,
-  "registrationKeys": {
-    "web.page-set": [
-      "main"
-    ]
+
+  tools: {
+    "file-transfer": {
+      contract: "conversations",
+      description: "Grant Web one authenticated upload or download for an application file reference.",
+      visibility: ["modules"],
+      idempotent: true,
+      readOnly: true,
+      agent: "never",
+      input: z.strictObject({
+        action: z.enum(["read", "write"]),
+        ref: z.string(),
+        name: z.string().optional(),
+        mime: z.string().optional(),
+      }),
+      output: z.strictObject({ port: z.int(), token: z.string() }),
+    },
+    "agent-hook-scope": {
+      contract: "conversations",
+      description: "Resolve the current scope of a submitted turn for the kernel's Provider callback.",
+      visibility: ["kernel"],
+      readOnly: true,
+      retainInput: false,
+      input: z.strictObject({
+        conversationId: z.string(),
+        messageId: z.string(),
+        channelModuleId: z.string().optional(),
+        admission: z.string().optional(),
+      }),
+      output: z.strictObject({
+        channelModuleId: z.string().optional(),
+        contextModuleId: z.string().optional(),
+        epoch: z.string().optional(),
+        scopeRevision: z.int().optional(),
+      }),
+    },
+    "channel-quote": {
+      contract: "channels",
+      description: "Verify the exact reference of the current Run for its source channel.",
+      visibility: ["modules"],
+      readOnly: true,
+      retainInput: false,
+      agent: "never",
+      input: z.strictObject({ runId: z.string(), quoteRef: z.string() }),
+      output: z.union([z.null(), z.strictObject({ conversationId: z.string(), requestId: z.string() })]),
+    },
+    "channel-open": {
+      agent: "explicit",
+      contract: "channels",
+      description: "Open a conversation owned by the calling application.",
+      visibility: ["modules"],
+      idempotent: true,
+      input: z.strictObject({ requestKey: z.string() }),
+      output: z.strictObject({ id: z.string() }),
+    },
+    "channel-send": {
+      agent: "explicit",
+      contract: "channels",
+      description: "Submit a message to a conversation opened by the calling application.",
+      visibility: ["modules"],
+      idempotent: true,
+      retainInput: false,
+      input: z.strictObject({
+        id: z.string(),
+        requestId: z.string(),
+        text: z.string(),
+        quote: z.string().optional(),
+        quoteRef: z.string().optional(),
+        images: z.array(z.strictObject({
+            name: z.string(),
+            mime: z.enum(["image/png", "image/jpeg", "image/gif", "image/webp"]),
+            base64: z.string(),
+          })).optional(),
+      }),
+      output: z.union([z.null(), z.strictObject({ accepted: z.literal(true) })]),
+    },
+    "channel-origin": {
+      agent: "explicit",
+      contract: "channels",
+      description: "Return the original channel for a conversation currently shared with Mind.",
+      visibility: ["modules"],
+      readOnly: true,
+      input: z.strictObject({ id: z.string() }),
+      output: jsonResult,
+    },
+    "channel-record-notice": {
+      agent: "explicit",
+      contract: "channels",
+      description: "Record one accepted delivery in the calling application's conversation, identified by its external delivery receipt.",
+      visibility: ["modules"],
+      idempotent: true,
+      retainInput: false,
+      input: z.strictObject({
+        id: z.string(),
+        requestId: z.string(),
+        text: z.string(),
+        userReply: z.boolean().optional(),
+        pursuitId: z.string().optional(),
+      }),
+      output: z.union([z.null(), z.strictObject({ id: z.string(), at: z.string() })]),
+    },
+    "channel-status": {
+      agent: "explicit",
+      contract: "channels",
+      description: "Reconcile and read the outcome of one request in the calling application’s conversation.",
+      visibility: ["modules"],
+      idempotent: true,
+      readOnly: true,
+      input: z.strictObject({ id: z.string(), requestId: z.string() }),
+      output: z.union([
+        z.null(),
+        z.strictObject({
+          found: z.boolean(),
+          commandState: z.string().optional(),
+          execution: z.union([
+            z.null(),
+            z.strictObject({
+              runId: z.string(),
+              state: z.string().nullable(),
+              active: z.boolean().nullable(),
+              terminalConfirmed: z.boolean(),
+              streamPending: z.boolean(),
+            }),
+          ]).optional(),
+          supplemental: z.boolean().optional(),
+          replyGenerated: z.boolean().optional(),
+          reply: z.union([z.null(), z.strictObject({ id: z.string(), text: z.string() })]).optional(),
+        }),
+      ]),
+    },
+    catalog: {
+      agent: "explicit",
+      description: "发现真实 Provider 配置与按应用分组的工具",
+      idempotent: true,
+      readOnly: true,
+      input: z.strictObject({
+        deferModels: z.boolean().optional(),
+        modelsFor: z.string().optional(),
+        path: z.string().optional(),
+        providerHash: z.string().optional(),
+      }),
+      output: jsonResult,
+    },
+    list: {
+      description: "查询 Chat 会话历史。无参数时返回原会话列表，置顶优先。指定任意参数时返回有界分页，可组合检索标题、已存用户和助手文本，按会话状态、未读、归档、时间、项目和提供方筛选。分页使用原查询与 nextCursor。",
+      idempotent: true,
+      readOnly: true,
+      input: z.strictObject({
+        query: z.string().describe("1 至 300 字符，大小写不敏感的子串，支持中文；不查草稿、活动回复和工具轨迹").optional(),
+        attention: z.boolean().describe("会话待答、队列暂停或回执待核对，按会话去重").optional(),
+        statuses: z.array(z.enum(["running", "waiting", "error", "idle"])).describe("1 至 4 个不重复状态，匹配任一状态；与其他筛选条件取交集").optional(),
+        unread: z.boolean().optional(),
+        archived: z.boolean().optional(),
+        projectId: z.string().describe("1 至 128 字符的项目 ID").optional(),
+        providerId: z.string().describe("会话已保存设置中的提供方 ID，1 至 128 字符").optional(),
+        updatedFrom: z.string().describe("更新时间下限（含），带时区的 ISO 8601 时间").optional(),
+        updatedTo: z.string().describe("更新时间上限（含），带时区的 ISO 8601 时间").optional(),
+        completedFrom: z.string().describe("最后一个有文字的归档回复时间下限（含），带时区的 ISO 8601 时间").optional(),
+        completedTo: z.string().describe("最后一个有文字的归档回复时间上限（含），带时区的 ISO 8601 时间").optional(),
+        sortBy: z.enum(["updatedAt", "lastCompletedReplyAt"]).describe("默认 updatedAt").optional(),
+        direction: z.enum(["asc", "desc"]).describe("默认 desc；同时间按会话 ID 升序，缺时间的项始终在末尾").optional(),
+        limit: z.int().min(1).max(100).describe("默认 25").optional(),
+        cursor: z.string().describe("上一页 nextCursor，筛选和排序保持一致").optional(),
+      }),
+      output: jsonResult,
+    },
+    "locate-question": {
+      description: "按运行和问题标识只读定位待处理请求",
+      readOnly: true,
+      agent: "never",
+      input: z.strictObject({ runId: z.string(), questionId: z.string().optional() }),
+      output: jsonResult,
+    },
+    "mark-read": {
+      agent: "explicit",
+      description: "将会话的未读进度推进到指定的已归档助手回复，由 Web 在用户看到实际输出时调用。",
+      idempotent: true,
+      input: z.strictObject({ id: z.string(), replyId: z.string().describe("chat.read 返回的归档回复 ID") }),
+      output: jsonResult,
+    },
+    workspace: {
+      description: "在对话绑定的节点和目录检查文件名或 Git 差异。",
+      idempotent: true,
+      readOnly: true,
+      agent: "never",
+      input: z.strictObject({
+        id: z.string(),
+        providerId: z.string().optional(),
+        path: z.string().optional(),
+        hostId: z.string().optional(),
+        locality: z.enum(["local", "remote"]).optional(),
+        action: z.enum(["review", "list"]),
+        relative: z.string().optional(),
+      }),
+      output: jsonResult,
+    },
+    worktree: {
+      description: "从确认的提交创建独立工作树和空白会话。",
+      idempotent: true,
+      agent: "never",
+      input: z.strictObject({
+        id: z.string(),
+        providerId: z.string().optional(),
+        path: z.string().optional(),
+        hostId: z.string().optional(),
+        locality: z.enum(["local", "remote"]).optional(),
+        base: z.string(),
+        binding: z.string(),
+        confirmed: z.boolean(),
+        requestKey: z.string(),
+      }),
+      output: jsonResult,
+    },
+    "browse-directories": {
+      agent: "explicit",
+      description: "浏览所选执行节点上的目录",
+      idempotent: true,
+      readOnly: true,
+      input: z.strictObject({ providerId: z.string(), path: z.string().optional(), includeHidden: z.boolean().optional() }),
+      output: jsonResult,
+    },
+    project: {
+      agent: "explicit",
+      description: "管理 Chat 项目",
+      idempotent: true,
+      input: z.strictObject({
+        action: z.enum(["list", "create", "update", "remove"]),
+        id: z.string().optional(),
+        providerId: z.string().optional(),
+        path: z.string().optional(),
+        name: z.string().optional(),
+        pinned: z.boolean().optional(),
+        archived: z.boolean().optional(),
+        allowDelegation: z.boolean().optional(),
+        conversationId: z.string().optional(),
+        archiveConversations: z.boolean().optional(),
+        confirmed: z.boolean().optional(),
+        defaults: z.strictObject({
+          providerId: z.string().optional(),
+          model: z.string().optional(),
+          thinking: z.union([z.string(), z.null()]).optional(),
+          tools: z.array(z.string()).optional(),
+        }).optional(),
+      }),
+      output: jsonResult,
+    },
+    create: {
+      description: "以持久requestKey幂等新建会话，重试返回同一会话；默认全部可委派工具启用，emptyTools显式关闭后手动选择",
+      idempotent: true,
+      agent: "never",
+      input: z.strictObject({
+        requestKey: z.string().describe("稳定的新建请求key，1至128字符；未知结果重试必须复用"),
+        projectId: z.string().optional(),
+        providerId: z.string().optional(),
+        workspace: z.strictObject({ path: z.string() }).optional(),
+        model: z.string().optional(),
+        thinking: z.string().optional(),
+        emptyTools: z.boolean().optional(),
+      }),
+      output: jsonResult,
+    },
+    read: {
+      description: "默认最近 50 条；beforeSeq 向前、afterSeq 向后分页，window.first 为首序号，total 为消息数；detailSeq 和 offset 分段读取大消息。observe=true 仅观测，不恢复待执行命令",
+      idempotent: true,
+      readOnly: true,
+      input: z.strictObject({
+        id: z.string(),
+        cached: z.boolean().optional(),
+        sinceGeneration: z.int().min(0).optional(),
+        beforeSeq: z.int().min(1).optional(),
+        afterSeq: z.int().min(0).optional(),
+        limit: z.int().min(1).max(100).optional(),
+        known: z.string().optional(),
+        detailSeq: z.int().min(1).optional(),
+        offset: z.int().min(0).optional(),
+        observe: z.boolean().optional(),
+      }),
+      output: jsonResult,
+    },
+    draft: {
+      agent: "explicit",
+      description: "保存每会话草稿和下一轮配置（版本冲突拒绝覆盖）",
+      idempotent: true,
+      input: z.strictObject({
+        receiptOnly: z.boolean().describe("仅返回会话 ID、草稿版本和自动工具选择状态，消息窗口通过 read 读取。").optional(),
+        id: z.string(),
+        patch: z.string(),
+        revision: z.number().describe("minimum: 0; integer revision"),
+      }),
+      output: jsonResult,
+    },
+    edit: {
+      agent: "explicit",
+      description: "重命名、置顶、归档或明确重置 Chat 会话执行上下文",
+      idempotent: true,
+      input: z.strictObject({ id: z.string(), patch: z.string() }),
+      output: jsonResult,
+    },
+    delete: {
+      agent: "explicit",
+      description: "确认后删除此 Chat 会话和此会话附件",
+      input: z.strictObject({ id: z.string(), confirmed: z.boolean() }),
+      output: jsonResult,
+    },
+    upload: {
+      agent: "explicit",
+      description: "上传 Chat 所有的 PNG/JPEG/GIF/WebP 图片，单张2MiB最多10张；不解析 PDF",
+      input: z.strictObject({ id: z.string(), name: z.string(), mime: z.string(), base64: z.string() }),
+      output: jsonResult,
+    },
+    detach: {
+      agent: "explicit",
+      description: "移除此会话待发送图片",
+      input: z.strictObject({ id: z.string(), attachmentId: z.string() }),
+      output: jsonResult,
+    },
+    "attachment-content": {
+      agent: "explicit",
+      description: "Read a raster image belonging to the selected Chat conversation.",
+      readOnly: true,
+      input: z.strictObject({ ref: z.string() }),
+      output: z.looseObject({ mime: z.string(), base64: z.string() }),
+    },
+    execute: {
+      description: "按稳定调用 key 发送、排队、补充、回答、停止或撤销工具允许；不确定结果先核对原请求",
+      idempotent: true,
+      agent: "never",
+      input: z.strictObject({
+        receiptOnly: z.boolean().describe("仅返回会话 ID 和本次操作回执，消息窗口通过 read 读取。").optional(),
+        id: z.string(),
+        key: z.string(),
+        kind: z.enum(["send", "queue", "message", "answer", "stop", "revoke-tool-allowances"]),
+        input: z.union([
+          z.looseObject({}).describe("Operation fields. Use {text} for message, {questionId, answer} for answer, {contextId} for revoke-tool-allowances, and {} for stop or send from the saved draft."),
+          z.string().describe("Previously serialized input for replaying an existing request."),
+        ]),
+      }),
+      output: jsonResult,
+    },
+    delegate: {
+      description: "从当前 Chat 父任务启动受限的后台子代理。wait=true 有界等待，遇到审批或等待时限即返回句柄。",
+      idempotent: true,
+      retainInput: false,
+      input: z.strictObject({
+        prompt: z.string().describe("任务指令，最多 200000 字符。"),
+        role: z.string().describe("角色或任务标题，最多 120 字符。"),
+        batchId: z.string().describe("同一组并行任务共用的标识，最多 128 字符。").optional(),
+        projectId: z.string().describe("选择用户允许委派的项目。").optional(),
+        directory: z.string().describe("获准项目内的绝对路径，省略时使用项目根目录。").optional(),
+        nodeId: z.string().describe("目标节点须与获准项目的节点一致。").optional(),
+        providerId: z.string().optional(),
+        model: z.string().optional(),
+        tools: z.array(z.string()).describe("希望传给子代理的模块工具名，最多 200 项。内核按父任务实际绑定取交集，省略时为空。").optional(),
+        timeoutSeconds: z.int().min(300).max(1800).describe("后台子任务的时限，默认 300 秒。").optional(),
+        wait: z.boolean().optional(),
+      }),
+      output: jsonResult,
+    },
+    "delegate-status": {
+      description: "读取当前父任务的子代理状态与有界轨迹。用委派返回的 id 或 runId 查询。",
+      idempotent: true,
+      readOnly: true,
+      input: z.strictObject({ id: z.string().optional(), runId: z.string().optional() }),
+      output: jsonResult,
+    },
+    "delegate-stop": {
+      description: "停止当前父任务的指定子代理。用委派返回的 runId 或 id 定位原子任务。",
+      idempotent: true,
+      input: z.strictObject({ id: z.string().optional(), runId: z.string().optional() }),
+      output: jsonResult,
+    },
+    "run-file-preview": {
+      contract: "conversations",
+      description: "Open a Provider transfer for a Run in a Web owner's conversation.",
+      visibility: ["modules"],
+      readOnly: true,
+      retainInput: false,
+      agent: "never",
+      input: z.strictObject({ id: z.string(), runId: z.string(), providerId: z.string(), preview: z.looseObject({}) }),
+      output: z.strictObject({ query: z.string(), version: z.number(), data: z.strictObject({ port: z.number() }) }),
+    },
+    "run-template": {
+      description: "按名称预览当前执行已登记的提示模板。",
+      idempotent: true,
+      readOnly: true,
+      agent: "never",
+      input: z.strictObject({ id: z.string(), runId: z.string(), name: z.string() }),
+      output: jsonResult,
+    },
+    "run-commands": {
+      description: "读取当前对话所属提供方的命令目录。",
+      idempotent: true,
+      readOnly: true,
+      agent: "never",
+      input: z.strictObject({ id: z.string(), runId: z.string().optional() }),
+      output: jsonResult,
+    },
+    "transcript-page": {
+      agent: "explicit",
+      description: "Read one page of a conversation's execution history.",
+      idempotent: true,
+      readOnly: true,
+      input: z.strictObject({
+        id: z.string(),
+        runId: z.string(),
+        cursor: z.string().optional(),
+        archive: z.boolean().describe("从 Chat 已落库的执行项分页，不调用提供方").optional(),
+      }),
+      output: jsonResult,
+    },
+    delivery: {
+      agent: "explicit",
+      description: "按精确 receiptId 核对交付；模型文本不代表安装激活或验收",
+      idempotent: true,
+      input: z.strictObject({ id: z.string(), receiptId: z.string() }),
+      output: jsonResult,
+    },
+    settings: {
+      agent: "explicit",
+      description: "读取或校验新对话默认提供方及外部渠道默认工具策略",
+      idempotent: true,
+      readOnly: true,
+      input: z.strictObject({
+        action: z.enum(["read", "validate"]).optional(),
+        values: z.strictObject({
+          defaultProvider: z.string().optional(),
+          channelToolMode: z.enum(["none", "selected", "all"]).optional(),
+          channelTools: z.array(z.string()).optional(),
+        }).optional(),
+      }),
+      output: z.strictObject({
+        version: z.literal(1),
+        sections: z.array(z.looseObject({ id: z.string(), title: z.string() })),
+        values: z.strictObject({
+          defaultProvider: z.string(),
+          channelToolMode: z.enum(["none", "selected", "all"]),
+          channelTools: z.string(),
+        }),
+      }),
+    },
+    observations: {
+      agent: "explicit",
+      description: "纯读取已公开的持久来源事件；不核对或启动 Agent；epoch+cursor恢复，撤回不泄漏旧片段",
+      idempotent: true,
+      readOnly: true,
+      input: z.strictObject({
+        sourceEpoch: z.string().optional(),
+        after: z.string().optional(),
+        limit: z.number().describe("integer 1..50; default 50").optional(),
+        maxBytes: z.number().describe("integer 1..32768; UTF-8 JSON bytes; metadata too small explicitly rejected").optional(),
+      }),
+      output: jsonResult,
+    },
+    "request-status": {
+      agent: "explicit",
+      contract: "conversations",
+      description: "按原 Chat 发送或补充消息的精确请求标识读取持久状态。给出接收、原执行、已确认终态和是否生成答复。仅反映 Chat 记录，不证明其他应用已投递。Mind 只能读取已授权共享的会话。",
+      visibility: ["owner", "modules"],
+      idempotent: true,
+      readOnly: true,
+      input: z.strictObject({ requestId: z.string() }),
+      output: jsonResult,
+    },
+    snapshot: {
+      agent: "explicit",
+      description: "纯读取已发送对象；可按 inventory token固定水位；范围缩小立即拒绝旧token",
+      idempotent: true,
+      readOnly: true,
+      input: z.strictObject({
+        objectRef: z.strictObject({
+          kind: z.enum(["message", "operation", "conversation", "execution"]),
+          id: z.string(),
+          revision: z.number().optional(),
+        }),
+        expectedRevision: z.number().optional(),
+        snapshotToken: z.string().optional(),
+        cursor: z.string().optional(),
+        limit: z.number().describe("integer 1..50; default 50").optional(),
+        maxBytes: z.number().describe("integer 1..32768; UTF-8 JSON bytes; metadata too small explicitly rejected").optional(),
+      }),
+      output: jsonResult,
+    },
+    "observation-inventory": {
+      agent: "explicit",
+      description: "固定来源epoch、范围版本和高水位的有界重建清单；token五分钟/进程重启失效",
+      idempotent: true,
+      readOnly: true,
+      input: z.strictObject({
+        snapshotToken: z.string().optional(),
+        cursor: z.string().optional(),
+        limit: z.number().describe("integer 1..50; default 50").optional(),
+        maxBytes: z.number().describe("integer 1..32768; UTF-8 JSON bytes; metadata too small explicitly rejected").optional(),
+      }),
+      output: jsonResult,
+    },
+    "observation-scope": {
+      agent: "explicit",
+      description: "owner学习范围：默认关闭，只从开启后新提交消息；版本化排除/私密立即撤回，不回扫历史",
+      readOnly: true,
+      input: z.strictObject({
+        expectedRevision: z.number().optional(),
+        enabled: z.boolean().optional(),
+        conversationId: z.string().optional(),
+        excluded: z.boolean().optional(),
+        private: z.boolean().optional(),
+      }),
+      output: jsonResult,
+    },
   },
-  "content": true,
-  "data": {
-    "schema": 2,
-    "migrate": "migrate.ts"
+
+  page: {
+    entry: "browser-entry.ts",
+    styles: ["ui.css"],
+    output: "dist/ui.js",
+    title: metadata.title,
+    localizations: { "zh-CN": { title: metadata.titleZh, description: metadata.description } },
+    description: metadata.descriptionEn,
+    icon: metadata.icon,
+    layout: "workspace",
+    content: { tool: "attachment-content" },
+    transfer: { tool: "file-transfer" },
+    tools: [
+      "catalog",
+      "list",
+      "project",
+      "browse-directories",
+      "workspace",
+      "worktree",
+      "create",
+      "read",
+      "locate-question",
+      "mark-read",
+      "run-commands",
+      "run-template",
+      "transcript-page",
+      "delegate-stop",
+      "draft",
+      "edit",
+      "delete",
+      "upload",
+      "detach",
+      "execute",
+      "delivery",
+      "observation-scope",
+    ],
   },
-  "effects": [],
-  "uses": [
-    "*",
-    "web.page-set",
-    "mind.updates",
-    "notify.send"
-  ],
-  "tests": [
-    "test.ts"
-  ],
-  "tools": [
-    {
-      "name": "file-transfer",
-      "contract": "conversations",
-      "description": "Grant Web one authenticated upload or download for an application file reference.",
-      "visibility": [
-        "modules"
-      ],
-      "agentCallable": false,
-      "agentTool": false,
-      "idempotent": true,
-      "readOnly": true,
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "action": {
-            "type": "string",
-            "enum": [
-              "read",
-              "write"
-            ]
-          },
-          "ref": {
-            "type": "string"
-          },
-          "name": {
-            "type": "string"
-          },
-          "mime": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "action",
-          "ref"
-        ]
-      },
-      "output": {
-        "type": "object",
-        "properties": {
-          "port": {
-            "type": "integer"
-          },
-          "token": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "port",
-          "token"
-        ],
-        "additionalProperties": false
-      }
-    },
-    {
-      "name": "agent-hook-scope",
-      "contract": "conversations",
-      "description": "Resolve the current scope of a submitted turn for the kernel's Provider callback.",
-      "visibility": [
-        "kernel"
-      ],
-      "readOnly": true,
-      "retainInput": false,
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "conversationId": {
-            "type": "string"
-          },
-          "messageId": {
-            "type": "string"
-          },
-          "channelModuleId": {
-            "type": "string"
-          },
-          "admission": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "conversationId",
-          "messageId"
-        ]
-      },
-      "output": {
-        "type": "object",
-        "properties": {
-          "channelModuleId": {
-            "type": "string"
-          },
-          "contextModuleId": {
-            "type": "string"
-          },
-          "epoch": {
-            "type": "string"
-          },
-          "scopeRevision": {
-            "type": "integer"
-          }
-        },
-        "additionalProperties": false
-      }
-    },
-    {
-      "name": "channel-quote",
-      "contract": "channels",
-      "description": "Verify the exact reference of the current Run for its source channel.",
-      "visibility": [
-        "modules"
-      ],
-      "agentTool": false,
-      "agentCallable": false,
-      "readOnly": true,
-      "retainInput": false,
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "runId": {
-            "type": "string"
-          },
-          "quoteRef": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "runId",
-          "quoteRef"
-        ]
-      },
-      "output": {
-        "anyOf": [
-          {
-            "type": "null"
-          },
-          {
-            "type": "object",
-            "properties": {
-              "conversationId": {
-                "type": "string"
-              },
-              "requestId": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "conversationId",
-              "requestId"
-            ],
-            "additionalProperties": false
-          }
-        ]
-      }
-    },
-    {
-      "name": "channel-open",
-      "contract": "channels",
-      "agentTool": false,
-      "description": "Open a conversation owned by the calling application.",
-      "visibility": [
-        "modules"
-      ],
-      "idempotent": true,
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "requestKey": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "requestKey"
-        ]
-      },
-      "output": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "id"
-        ],
-        "additionalProperties": false
-      }
-    },
-    {
-      "name": "channel-send",
-      "contract": "channels",
-      "agentTool": false,
-      "retainInput": false,
-      "description": "Submit a message to a conversation opened by the calling application.",
-      "visibility": [
-        "modules"
-      ],
-      "idempotent": true,
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "requestId": {
-            "type": "string"
-          },
-          "text": {
-            "type": "string"
-          },
-          "quote": {
-            "type": "string"
-          },
-          "quoteRef": {
-            "type": "string"
-          },
-          "images": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "properties": {
-                "name": {
-                  "type": "string"
-                },
-                "mime": {
-                  "enum": [
-                    "image/png",
-                    "image/jpeg",
-                    "image/gif",
-                    "image/webp"
-                  ],
-                  "type": "string"
-                },
-                "base64": {
-                  "type": "string"
-                }
-              },
-              "required": [
-                "name",
-                "mime",
-                "base64"
-              ],
-              "additionalProperties": false
-            }
-          }
-        },
-        "required": [
-          "id",
-          "requestId",
-          "text"
-        ]
-      },
-      "output": {
-        "anyOf": [
-          {
-            "type": "null"
-          },
-          {
-            "type": "object",
-            "properties": {
-              "accepted": {
-                "const": true
-              }
-            },
-            "required": [
-              "accepted"
-            ],
-            "additionalProperties": false
-          }
-        ]
-      }
-    },
-    {
-      "name": "channel-origin",
-      "contract": "channels",
-      "agentTool": false,
-      "description": "Return the original channel for a conversation currently shared with Mind.",
-      "visibility": [
-        "modules"
-      ],
-      "readOnly": true,
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "id"
-        ]
-      },
-      "output": {
-        "type": "object",
-        "properties": {
-          "json": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "json"
-        ],
-        "additionalProperties": false
-      }
-    },
-    {
-      "name": "channel-record-notice",
-      "contract": "channels",
-      "agentTool": false,
-      "description": "Record one accepted delivery in the calling application's conversation, identified by its external delivery receipt.",
-      "visibility": [
-        "modules"
-      ],
-      "idempotent": true,
-      "retainInput": false,
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "requestId": {
-            "type": "string"
-          },
-          "text": {
-            "type": "string"
-          },
-          "userReply": {
-            "type": "boolean"
-          },
-          "pursuitId": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "id",
-          "requestId",
-          "text"
-        ]
-      },
-      "output": {
-        "anyOf": [
-          {
-            "type": "null"
-          },
-          {
-            "type": "object",
-            "properties": {
-              "id": {
-                "type": "string"
-              },
-              "at": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "id",
-              "at"
-            ],
-            "additionalProperties": false
-          }
-        ]
-      }
-    },
-    {
-      "name": "channel-status",
-      "contract": "channels",
-      "agentTool": false,
-      "readOnly": true,
-      "description": "Reconcile and read the outcome of one request in the calling application’s conversation.",
-      "visibility": [
-        "modules"
-      ],
-      "idempotent": true,
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "requestId": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "id",
-          "requestId"
-        ]
-      },
-      "output": {
-        "anyOf": [
-          {
-            "type": "null"
-          },
-          {
-            "type": "object",
-            "properties": {
-              "found": {
-                "type": "boolean"
-              },
-              "commandState": {
-                "type": "string"
-              },
-              "execution": {
-                "anyOf": [
-                  {
-                    "type": "null"
-                  },
-                  {
-                    "type": "object",
-                    "properties": {
-                      "runId": {
-                        "type": "string"
-                      },
-                      "state": {
-                        "type": [
-                          "string",
-                          "null"
-                        ]
-                      },
-                      "active": {
-                        "type": [
-                          "boolean",
-                          "null"
-                        ]
-                      },
-                      "terminalConfirmed": {
-                        "type": "boolean"
-                      },
-                      "streamPending": {
-                        "type": "boolean"
-                      }
-                    },
-                    "required": [
-                      "runId",
-                      "state",
-                      "active",
-                      "terminalConfirmed",
-                      "streamPending"
-                    ],
-                    "additionalProperties": false
-                  }
-                ]
-              },
-              "supplemental": {
-                "type": "boolean"
-              },
-              "replyGenerated": {
-                "type": "boolean"
-              },
-              "reply": {
-                "anyOf": [
-                  {
-                    "type": "null"
-                  },
-                  {
-                    "type": "object",
-                    "properties": {
-                      "id": {
-                        "type": "string"
-                      },
-                      "text": {
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "id",
-                      "text"
-                    ],
-                    "additionalProperties": false
-                  }
-                ]
-              }
-            },
-            "required": [
-              "found"
-            ],
-            "additionalProperties": false
-          }
-        ]
-      }
-    },
-    {
-      "name": "catalog",
-      "agentTool": false,
-      "readOnly": true,
-      "description": "发现真实 Provider 配置与按应用分组的工具",
-      "visibility": [
-        "owner"
-      ],
-      "idempotent": true,
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "deferModels": {
-            "type": "boolean"
-          },
-          "modelsFor": {
-            "type": "string"
-          },
-          "path": {
-            "type": "string"
-          },
-          "providerHash": {
-            "type": "string"
-          }
-        },
-        "required": []
-      },
-      "output": {
-        "type": "object",
-        "properties": {
-          "json": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "json"
-        ],
-        "additionalProperties": false
-      }
-    },
-    {
-      "name": "list",
-      "readOnly": true,
-      "description": "查询 Chat 会话历史。无参数时返回原会话列表，置顶优先。指定任意参数时返回有界分页，可组合检索标题、已存用户和助手文本，按会话状态、未读、归档、时间、项目和提供方筛选。分页使用原查询与 nextCursor。",
-      "visibility": [
-        "owner"
-      ],
-      "idempotent": true,
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "query": {
-            "type": "string",
-            "description": "1 至 300 字符，大小写不敏感的子串，支持中文；不查草稿、活动回复和工具轨迹"
-          },
-          "attention": {
-            "type": "boolean",
-            "description": "会话待答、队列暂停或回执待核对，按会话去重"
-          },
-          "statuses": {
-            "type": "array",
-            "items": {
-              "type": "string",
-              "enum": [
-                "running",
-                "waiting",
-                "error",
-                "idle"
-              ]
-            },
-            "description": "1 至 4 个不重复状态，匹配任一状态；与其他筛选条件取交集"
-          },
-          "unread": {
-            "type": "boolean"
-          },
-          "archived": {
-            "type": "boolean"
-          },
-          "projectId": {
-            "type": "string",
-            "description": "1 至 128 字符的项目 ID"
-          },
-          "providerId": {
-            "type": "string",
-            "description": "会话已保存设置中的提供方 ID，1 至 128 字符"
-          },
-          "updatedFrom": {
-            "type": "string",
-            "description": "更新时间下限（含），带时区的 ISO 8601 时间"
-          },
-          "updatedTo": {
-            "type": "string",
-            "description": "更新时间上限（含），带时区的 ISO 8601 时间"
-          },
-          "completedFrom": {
-            "type": "string",
-            "description": "最后一个有文字的归档回复时间下限（含），带时区的 ISO 8601 时间"
-          },
-          "completedTo": {
-            "type": "string",
-            "description": "最后一个有文字的归档回复时间上限（含），带时区的 ISO 8601 时间"
-          },
-          "sortBy": {
-            "type": "string",
-            "enum": [
-              "updatedAt",
-              "lastCompletedReplyAt"
-            ],
-            "description": "默认 updatedAt"
-          },
-          "direction": {
-            "type": "string",
-            "enum": [
-              "asc",
-              "desc"
-            ],
-            "description": "默认 desc；同时间按会话 ID 升序，缺时间的项始终在末尾"
-          },
-          "limit": {
-            "type": "integer",
-            "minimum": 1,
-            "maximum": 100,
-            "description": "默认 25"
-          },
-          "cursor": {
-            "type": "string",
-            "description": "上一页 nextCursor，筛选和排序保持一致"
-          }
-        },
-        "required": []
-      },
-      "output": {
-        "type": "object",
-        "properties": {
-          "json": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "json"
-        ],
-        "additionalProperties": false
-      }
-    },
-    {
-      "name": "locate-question",
-      "agentTool": false,
-      "agentCallable": false,
-      "readOnly": true,
-      "visibility": [
-        "owner"
-      ],
-      "description": "按运行和问题标识只读定位待处理请求",
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "runId": {
-            "type": "string"
-          },
-          "questionId": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "runId"
-        ]
-      },
-      "output": {
-        "type": "object",
-        "properties": {
-          "json": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "json"
-        ],
-        "additionalProperties": false
-      }
-    },
-    {
-      "name": "mark-read",
-      "agentTool": false,
-      "description": "将会话的未读进度推进到指定的已归档助手回复，由 Web 在用户看到实际输出时调用。",
-      "visibility": [
-        "owner"
-      ],
-      "idempotent": true,
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "replyId": {
-            "type": "string",
-            "description": "chat.read 返回的归档回复 ID"
-          }
-        },
-        "required": [
-          "id",
-          "replyId"
-        ]
-      },
-      "output": {
-        "type": "object",
-        "properties": {
-          "json": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "json"
-        ],
-        "additionalProperties": false
-      }
-    },
-    {
-      "name": "workspace",
-      "description": "在对话绑定的节点和目录检查文件名或 Git 差异。",
-      "visibility": [
-        "owner"
-      ],
-      "agentTool": false,
-      "agentCallable": false,
-      "readOnly": true,
-      "idempotent": true,
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "providerId": {
-            "type": "string"
-          },
-          "path": {
-            "type": "string"
-          },
-          "hostId": {
-            "type": "string"
-          },
-          "locality": {
-            "type": "string",
-            "enum": [
-              "local",
-              "remote"
-            ]
-          },
-          "action": {
-            "type": "string",
-            "enum": [
-              "review",
-              "list"
-            ]
-          },
-          "relative": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "id",
-          "action"
-        ]
-      },
-      "output": {
-        "type": "object",
-        "properties": {
-          "json": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "json"
-        ],
-        "additionalProperties": false
-      }
-    },
-    {
-      "name": "worktree",
-      "description": "从确认的提交创建独立工作树和空白会话。",
-      "visibility": [
-        "owner"
-      ],
-      "agentTool": false,
-      "agentCallable": false,
-      "idempotent": true,
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "providerId": {
-            "type": "string"
-          },
-          "path": {
-            "type": "string"
-          },
-          "hostId": {
-            "type": "string"
-          },
-          "locality": {
-            "type": "string",
-            "enum": [
-              "local",
-              "remote"
-            ]
-          },
-          "base": {
-            "type": "string"
-          },
-          "binding": {
-            "type": "string"
-          },
-          "confirmed": {
-            "type": "boolean"
-          },
-          "requestKey": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "id",
-          "base",
-          "binding",
-          "confirmed",
-          "requestKey"
-        ]
-      },
-      "output": {
-        "type": "object",
-        "properties": {
-          "json": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "json"
-        ],
-        "additionalProperties": false
-      }
-    },
-    {
-      "name": "browse-directories",
-      "agentTool": false,
-      "description": "浏览所选执行节点上的目录",
-      "visibility": [
-        "owner"
-      ],
-      "readOnly": true,
-      "idempotent": true,
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "providerId": {
-            "type": "string"
-          },
-          "path": {
-            "type": "string"
-          },
-          "includeHidden": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "providerId"
-        ]
-      },
-      "output": {
-        "type": "object",
-        "properties": {
-          "json": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "json"
-        ],
-        "additionalProperties": false
-      }
-    },
-    {
-      "name": "project",
-      "agentTool": false,
-      "description": "管理 Chat 项目",
-      "visibility": [
-        "owner"
-      ],
-      "idempotent": true,
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "action": {
-            "type": "string",
-            "enum": [
-              "list",
-              "create",
-              "update",
-              "remove"
-            ]
-          },
-          "id": {
-            "type": "string"
-          },
-          "providerId": {
-            "type": "string"
-          },
-          "path": {
-            "type": "string"
-          },
-          "name": {
-            "type": "string"
-          },
-          "pinned": {
-            "type": "boolean"
-          },
-          "archived": {
-            "type": "boolean"
-          },
-          "allowDelegation": {
-            "type": "boolean"
-          },
-          "conversationId": {
-            "type": "string"
-          },
-          "archiveConversations": {
-            "type": "boolean"
-          },
-          "confirmed": {
-            "type": "boolean"
-          },
-          "defaults": {
-            "type": "object",
-            "properties": {
-              "providerId": {
-                "type": "string"
-              },
-              "model": {
-                "type": "string"
-              },
-              "thinking": {
-                "anyOf": [
-                  {
-                    "type": "string"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              },
-              "tools": {
-                "type": "array",
-                "items": {
-                  "type": "string"
-                }
-              }
-            },
-            "required": [],
-            "additionalProperties": false
-          }
-        },
-        "required": [
-          "action"
-        ]
-      },
-      "output": {
-        "type": "object",
-        "properties": {
-          "json": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "json"
-        ],
-        "additionalProperties": false
-      }
-    },
-    {
-      "name": "create",
-      "agentTool": false,
-      "agentCallable": false,
-      "description": "以持久requestKey幂等新建会话，重试返回同一会话；默认全部可委派工具启用，emptyTools显式关闭后手动选择",
-      "visibility": [
-        "owner"
-      ],
-      "idempotent": true,
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "requestKey": {
-            "type": "string",
-            "description": "稳定的新建请求key，1至128字符；未知结果重试必须复用"
-          },
-          "projectId": {
-            "type": "string"
-          },
-          "providerId": {
-            "type": "string"
-          },
-          "workspace": {
-            "type": "object",
-            "properties": {
-              "path": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "path"
-            ],
-            "additionalProperties": false
-          },
-          "model": {
-            "type": "string"
-          },
-          "thinking": {
-            "type": "string"
-          },
-          "emptyTools": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "requestKey"
-        ]
-      },
-      "output": {
-        "type": "object",
-        "properties": {
-          "json": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "json"
-        ],
-        "additionalProperties": false
-      }
-    },
-    {
-      "name": "read",
-      "readOnly": true,
-      "description": "默认最近 50 条；beforeSeq 向前、afterSeq 向后分页，window.first 为首序号，total 为消息数；detailSeq 和 offset 分段读取大消息。observe=true 仅观测，不恢复待执行命令",
-      "visibility": [
-        "owner"
-      ],
-      "idempotent": true,
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "cached": {
-            "type": "boolean"
-          },
-          "sinceGeneration": {
-            "type": "integer",
-            "minimum": 0
-          },
-          "beforeSeq": {
-            "type": "integer",
-            "minimum": 1
-          },
-          "afterSeq": {
-            "type": "integer",
-            "minimum": 0
-          },
-          "limit": {
-            "type": "integer",
-            "minimum": 1,
-            "maximum": 100
-          },
-          "known": {
-            "type": "string"
-          },
-          "detailSeq": {
-            "type": "integer",
-            "minimum": 1
-          },
-          "offset": {
-            "type": "integer",
-            "minimum": 0
-          },
-          "observe": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "id"
-        ]
-      },
-      "output": {
-        "type": "object",
-        "properties": {
-          "json": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "json"
-        ],
-        "additionalProperties": false
-      }
-    },
-    {
-      "name": "draft",
-      "agentTool": false,
-      "description": "保存每会话草稿和下一轮配置（版本冲突拒绝覆盖）",
-      "visibility": [
-        "owner"
-      ],
-      "idempotent": true,
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "receiptOnly": {
-            "type": "boolean",
-            "description": "仅返回会话 ID、草稿版本和自动工具选择状态，消息窗口通过 read 读取。"
-          },
-          "id": {
-            "type": "string"
-          },
-          "patch": {
-            "type": "string"
-          },
-          "revision": {
-            "type": "number",
-            "description": "minimum: 0; integer revision"
-          }
-        },
-        "required": [
-          "id",
-          "patch",
-          "revision"
-        ]
-      },
-      "output": {
-        "type": "object",
-        "properties": {
-          "json": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "json"
-        ],
-        "additionalProperties": false
-      }
-    },
-    {
-      "name": "edit",
-      "agentTool": false,
-      "description": "重命名、置顶、归档或明确重置 Chat 会话执行上下文",
-      "visibility": [
-        "owner"
-      ],
-      "idempotent": true,
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "patch": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "id",
-          "patch"
-        ]
-      },
-      "output": {
-        "type": "object",
-        "properties": {
-          "json": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "json"
-        ],
-        "additionalProperties": false
-      }
-    },
-    {
-      "name": "delete",
-      "agentTool": false,
-      "description": "确认后删除此 Chat 会话和此会话附件",
-      "visibility": [
-        "owner"
-      ],
-      "idempotent": false,
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "confirmed": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "id",
-          "confirmed"
-        ]
-      },
-      "output": {
-        "type": "object",
-        "properties": {
-          "json": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "json"
-        ],
-        "additionalProperties": false
-      }
-    },
-    {
-      "name": "upload",
-      "agentTool": false,
-      "description": "上传 Chat 所有的 PNG/JPEG/GIF/WebP 图片，单张2MiB最多10张；不解析 PDF",
-      "visibility": [
-        "owner"
-      ],
-      "idempotent": false,
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "name": {
-            "type": "string"
-          },
-          "mime": {
-            "type": "string"
-          },
-          "base64": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "id",
-          "name",
-          "mime",
-          "base64"
-        ]
-      },
-      "output": {
-        "type": "object",
-        "properties": {
-          "json": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "json"
-        ],
-        "additionalProperties": false
-      }
-    },
-    {
-      "name": "detach",
-      "agentTool": false,
-      "description": "移除此会话待发送图片",
-      "visibility": [
-        "owner"
-      ],
-      "idempotent": false,
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "attachmentId": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "id",
-          "attachmentId"
-        ]
-      },
-      "output": {
-        "type": "object",
-        "properties": {
-          "json": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "json"
-        ],
-        "additionalProperties": false
-      }
-    },
-    {
-      "name": "attachment-content",
-      "agentTool": false,
-      "description": "Read a raster image belonging to the selected Chat conversation.",
-      "visibility": [
-        "owner"
-      ],
-      "readOnly": true,
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "ref": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "ref"
-        ]
-      },
-      "output": {
-        "type": "object",
-        "properties": {
-          "mime": {
-            "type": "string"
-          },
-          "base64": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "mime",
-          "base64"
-        ]
-      }
-    },
-    {
-      "name": "execute",
-      "agentTool": false,
-      "agentCallable": false,
-      "description": "按稳定调用 key 发送、排队、补充、回答、停止或撤销工具允许；不确定结果先核对原请求",
-      "visibility": [
-        "owner"
-      ],
-      "idempotent": true,
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "receiptOnly": {
-            "type": "boolean",
-            "description": "仅返回会话 ID 和本次操作回执，消息窗口通过 read 读取。"
-          },
-          "id": {
-            "type": "string"
-          },
-          "key": {
-            "type": "string"
-          },
-          "kind": {
-            "type": "string",
-            "enum": [
-              "send",
-              "queue",
-              "message",
-              "answer",
-              "stop",
-              "revoke-tool-allowances"
-            ]
-          },
-          "input": {
-            "anyOf": [
-              {
-                "type": "object",
-                "description": "Operation fields. Use {text} for message, {questionId, answer} for answer, {contextId} for revoke-tool-allowances, and {} for stop or send from the saved draft.",
-                "properties": {},
-                "additionalProperties": true
-              },
-              {
-                "type": "string",
-                "description": "Previously serialized input for replaying an existing request."
-              }
-            ]
-          }
-        },
-        "required": [
-          "id",
-          "key",
-          "kind",
-          "input"
-        ]
-      },
-      "output": {
-        "type": "object",
-        "properties": {
-          "json": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "json"
-        ],
-        "additionalProperties": false
-      }
-    },
-    {
-      "name": "delegate",
-      "description": "从当前 Chat 父任务启动受限的后台子代理。wait=true 有界等待，遇到审批或等待时限即返回句柄。",
-      "visibility": [
-        "owner"
-      ],
-      "agentTool": true,
-      "agentCallable": true,
-      "idempotent": true,
-      "retainInput": false,
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "prompt": {
-            "type": "string",
-            "description": "任务指令，最多 200000 字符。"
-          },
-          "role": {
-            "type": "string",
-            "description": "角色或任务标题，最多 120 字符。"
-          },
-          "batchId": {
-            "type": "string",
-            "description": "同一组并行任务共用的标识，最多 128 字符。"
-          },
-          "projectId": {
-            "type": "string",
-            "description": "选择用户允许委派的项目。"
-          },
-          "directory": {
-            "type": "string",
-            "description": "获准项目内的绝对路径，省略时使用项目根目录。"
-          },
-          "nodeId": {
-            "type": "string",
-            "description": "目标节点须与获准项目的节点一致。"
-          },
-          "providerId": {
-            "type": "string"
-          },
-          "model": {
-            "type": "string"
-          },
-          "tools": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            },
-            "description": "希望传给子代理的模块工具名，最多 200 项。内核按父任务实际绑定取交集，省略时为空。"
-          },
-          "timeoutSeconds": {
-            "type": "integer",
-            "minimum": 300,
-            "maximum": 1800,
-            "description": "后台子任务的时限，默认 300 秒。"
-          },
-          "wait": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "prompt",
-          "role"
-        ]
-      },
-      "output": {
-        "type": "object",
-        "properties": {
-          "json": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "json"
-        ],
-        "additionalProperties": false
-      }
-    },
-    {
-      "name": "delegate-status",
-      "description": "读取当前父任务的子代理状态与有界轨迹。用委派返回的 id 或 runId 查询。",
-      "visibility": [
-        "owner"
-      ],
-      "agentTool": true,
-      "agentCallable": true,
-      "readOnly": true,
-      "idempotent": true,
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "runId": {
-            "type": "string"
-          }
-        },
-        "required": []
-      },
-      "output": {
-        "type": "object",
-        "properties": {
-          "json": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "json"
-        ],
-        "additionalProperties": false
-      }
-    },
-    {
-      "name": "delegate-stop",
-      "description": "停止当前父任务的指定子代理。用委派返回的 runId 或 id 定位原子任务。",
-      "visibility": [
-        "owner"
-      ],
-      "agentTool": true,
-      "agentCallable": true,
-      "idempotent": true,
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "runId": {
-            "type": "string"
-          }
-        },
-        "required": []
-      },
-      "output": {
-        "type": "object",
-        "properties": {
-          "json": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "json"
-        ],
-        "additionalProperties": false
-      }
-    },
-    {
-      "name": "run-file-preview",
-      "contract": "conversations",
-      "description": "Open a Provider transfer for a Run in a Web owner's conversation.",
-      "visibility": [
-        "modules"
-      ],
-      "agentCallable": false,
-      "agentTool": false,
-      "readOnly": true,
-      "retainInput": false,
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "runId": {
-            "type": "string"
-          },
-          "providerId": {
-            "type": "string"
-          },
-          "preview": {
-            "type": "object",
-            "properties": {},
-            "additionalProperties": true
-          }
-        },
-        "required": [
-          "id",
-          "runId",
-          "providerId",
-          "preview"
-        ]
-      },
-      "output": {
-        "type": "object",
-        "properties": {
-          "query": {
-            "type": "string"
-          },
-          "version": {
-            "type": "number"
-          },
-          "data": {
-            "type": "object",
-            "properties": {
-              "port": {
-                "type": "number"
-              }
-            },
-            "required": [
-              "port"
-            ],
-            "additionalProperties": false
-          }
-        },
-        "required": [
-          "query",
-          "version",
-          "data"
-        ],
-        "additionalProperties": false
-      }
-    },
-    {
-      "name": "run-template",
-      "description": "按名称预览当前执行已登记的提示模板。",
-      "visibility": [
-        "owner"
-      ],
-      "agentTool": false,
-      "agentCallable": false,
-      "readOnly": true,
-      "idempotent": true,
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "runId": {
-            "type": "string"
-          },
-          "name": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "id",
-          "runId",
-          "name"
-        ]
-      },
-      "output": {
-        "type": "object",
-        "properties": {
-          "json": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "json"
-        ],
-        "additionalProperties": false
-      }
-    },
-    {
-      "name": "run-commands",
-      "description": "读取当前对话所属提供方的命令目录。",
-      "visibility": [
-        "owner"
-      ],
-      "agentTool": false,
-      "agentCallable": false,
-      "readOnly": true,
-      "idempotent": true,
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "runId": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "id"
-        ]
-      },
-      "output": {
-        "type": "object",
-        "properties": {
-          "json": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "json"
-        ],
-        "additionalProperties": false
-      }
-    },
-    {
-      "name": "transcript-page",
-      "agentTool": false,
-      "description": "Read one page of a conversation's execution history.",
-      "visibility": [
-        "owner"
-      ],
-      "readOnly": true,
-      "idempotent": true,
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "runId": {
-            "type": "string"
-          },
-          "cursor": {
-            "type": "string"
-          },
-          "archive": {
-            "type": "boolean",
-            "description": "从 Chat 已落库的执行项分页，不调用提供方"
-          }
-        },
-        "required": [
-          "id",
-          "runId"
-        ]
-      },
-      "output": {
-        "type": "object",
-        "properties": {
-          "json": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "json"
-        ],
-        "additionalProperties": false
-      }
-    },
-    {
-      "name": "delivery",
-      "agentTool": false,
-      "description": "按精确 receiptId 核对交付；模型文本不代表安装激活或验收",
-      "visibility": [
-        "owner"
-      ],
-      "idempotent": true,
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "receiptId": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "id",
-          "receiptId"
-        ]
-      },
-      "output": {
-        "type": "object",
-        "properties": {
-          "json": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "json"
-        ],
-        "additionalProperties": false
-      }
-    },
-    {
-      "name": "settings",
-      "agentTool": false,
-      "readOnly": true,
-      "description": "读取或校验新对话默认提供方及外部渠道默认工具策略",
-      "visibility": [
-        "owner"
-      ],
-      "idempotent": true,
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "action": {
-            "type": "string",
-            "enum": [
-              "read",
-              "validate"
-            ]
-          },
-          "values": {
-            "type": "object",
-            "properties": {
-              "defaultProvider": {
-                "type": "string"
-              },
-              "channelToolMode": {
-                "type": "string",
-                "enum": [
-                  "none",
-                  "selected",
-                  "all"
-                ]
-              },
-              "channelTools": {
-                "type": "string"
-              }
-            },
-            "additionalProperties": false
-          }
-        }
-      },
-      "output": {
-        "type": "object",
-        "properties": {
-          "version": {
-            "type": "number",
-            "enum": [
-              1
-            ]
-          },
-          "sections": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "properties": {
-                "id": {
-                  "type": "string"
-                },
-                "title": {
-                  "type": "string"
-                }
-              },
-              "required": [
-                "id",
-                "title"
-              ],
-              "additionalProperties": true
-            }
-          },
-          "values": {
-            "type": "object",
-            "properties": {
-              "defaultProvider": {
-                "type": "string"
-              },
-              "channelToolMode": {
-                "type": "string",
-                "enum": [
-                  "none",
-                  "selected",
-                  "all"
-                ]
-              },
-              "channelTools": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "defaultProvider",
-              "channelToolMode",
-              "channelTools"
-            ],
-            "additionalProperties": false
-          }
-        },
-        "required": [
-          "version",
-          "sections",
-          "values"
-        ],
-        "additionalProperties": false
-      }
-    },
-    {
-      "name": "observations",
-      "agentTool": false,
-      "readOnly": true,
-      "description": "纯读取已公开的持久来源事件；不核对或启动 Agent；epoch+cursor恢复，撤回不泄漏旧片段",
-      "visibility": [
-        "owner"
-      ],
-      "idempotent": true,
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "sourceEpoch": {
-            "type": "string"
-          },
-          "after": {
-            "type": "string"
-          },
-          "limit": {
-            "type": "number",
-            "description": "integer 1..50; default 50"
-          },
-          "maxBytes": {
-            "type": "number",
-            "description": "integer 1..32768; UTF-8 JSON bytes; metadata too small explicitly rejected"
-          }
-        },
-        "required": []
-      },
-      "output": {
-        "type": "object",
-        "properties": {
-          "json": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "json"
-        ],
-        "additionalProperties": false
-      }
-    },
-    {
-      "name": "request-status",
-      "contract": "conversations",
-      "agentTool": false,
-      "readOnly": true,
-      "description": "按原 Chat 发送或补充消息的精确请求标识读取持久状态。给出接收、原执行、已确认终态和是否生成答复。仅反映 Chat 记录，不证明其他应用已投递。Mind 只能读取已授权共享的会话。",
-      "visibility": [
-        "owner",
-        "modules"
-      ],
-      "idempotent": true,
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "requestId": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "requestId"
-        ]
-      },
-      "output": {
-        "type": "object",
-        "properties": {
-          "json": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "json"
-        ],
-        "additionalProperties": false
-      }
-    },
-    {
-      "name": "snapshot",
-      "agentTool": false,
-      "readOnly": true,
-      "description": "纯读取已发送对象；可按 inventory token固定水位；范围缩小立即拒绝旧token",
-      "visibility": [
-        "owner"
-      ],
-      "idempotent": true,
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "objectRef": {
-            "type": "object",
-            "properties": {
-              "kind": {
-                "type": "string",
-                "enum": [
-                  "message",
-                  "operation",
-                  "conversation",
-                  "execution"
-                ]
-              },
-              "id": {
-                "type": "string"
-              },
-              "revision": {
-                "type": "number"
-              }
-            },
-            "required": [
-              "kind",
-              "id"
-            ],
-            "additionalProperties": false
-          },
-          "expectedRevision": {
-            "type": "number"
-          },
-          "snapshotToken": {
-            "type": "string"
-          },
-          "cursor": {
-            "type": "string"
-          },
-          "limit": {
-            "type": "number",
-            "description": "integer 1..50; default 50"
-          },
-          "maxBytes": {
-            "type": "number",
-            "description": "integer 1..32768; UTF-8 JSON bytes; metadata too small explicitly rejected"
-          }
-        },
-        "required": [
-          "objectRef"
-        ]
-      },
-      "output": {
-        "type": "object",
-        "properties": {
-          "json": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "json"
-        ],
-        "additionalProperties": false
-      }
-    },
-    {
-      "name": "observation-inventory",
-      "agentTool": false,
-      "readOnly": true,
-      "description": "固定来源epoch、范围版本和高水位的有界重建清单；token五分钟/进程重启失效",
-      "visibility": [
-        "owner"
-      ],
-      "idempotent": true,
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "snapshotToken": {
-            "type": "string"
-          },
-          "cursor": {
-            "type": "string"
-          },
-          "limit": {
-            "type": "number",
-            "description": "integer 1..50; default 50"
-          },
-          "maxBytes": {
-            "type": "number",
-            "description": "integer 1..32768; UTF-8 JSON bytes; metadata too small explicitly rejected"
-          }
-        },
-        "required": []
-      },
-      "output": {
-        "type": "object",
-        "properties": {
-          "json": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "json"
-        ],
-        "additionalProperties": false
-      }
-    },
-    {
-      "name": "observation-scope",
-      "agentTool": false,
-      "readOnly": true,
-      "description": "owner学习范围：默认关闭，只从开启后新提交消息；版本化排除/私密立即撤回，不回扫历史",
-      "visibility": [
-        "owner"
-      ],
-      "idempotent": false,
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "expectedRevision": {
-            "type": "number"
-          },
-          "enabled": {
-            "type": "boolean"
-          },
-          "conversationId": {
-            "type": "string"
-          },
-          "excluded": {
-            "type": "boolean"
-          },
-          "private": {
-            "type": "boolean"
-          }
-        },
-        "required": []
-      },
-      "output": {
-        "type": "object",
-        "properties": {
-          "json": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "json"
-        ],
-        "additionalProperties": false
-      }
-    }
-  ],
-  "metadata": {
-    "schema": 1,
-    "title": "Chat",
-    "titleZh": "对话",
-    "description": "使用已配置的提供方聊天并继续私有会话。",
-    "descriptionEn": "Chat with configured providers and continue private conversations.",
-    "category": "Core",
-    "categoryZh": "核心组件",
-    "icon": "message-square"
-  }
-};
+
+  build: { tests: ["test.ts"] },
+
+  metadata,
+});

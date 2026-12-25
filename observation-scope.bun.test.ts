@@ -1079,15 +1079,19 @@ test('[CHAT-032] owner channel tool settings control default tools for newly ope
   const noneConv = await open('policy-none');
   expect(await read(chat, noneConv.id)).toMatchObject({ settings: { tools: [] }, autoTools: false });
 
-  // Invalid modes and malformed/duplicate tool names are rejected.
+  // Candidates must already be lists; the text box is only a presentation format.
   await expect(applySettings({ channelToolMode: 'invalid' })).rejects.toHaveProperty('code', 'invalid');
-  await expect(applySettings({ channelTools: 'not-a-tool' })).rejects.toHaveProperty('code', 'invalid');
-  await expect(applySettings({ channelTools: 'files.read, files.read' })).rejects.toHaveProperty('code', 'invalid');
+  const tools = Array.from({ length: 200 }, (_, i) => `files.tool${i}`);
+  for (const channelTools of ['files.read', null, [['files.read']], ['not-a-tool'], ['files.read, chat.list'], ['files.read', 'files.read'], [...tools, 'files.read']]) {
+    await expect(applySettings({ channelTools })).rejects.toHaveProperty('code', 'invalid');
+  }
+  expect(await chat.tool('settings', { action: 'validate', values: { channelTools: tools } })).toMatchObject({ values: { channelTools: tools.join(', ') } });
+  expect(await chat.tool('settings')).toMatchObject({ values: { channelTools: '' } });
   await expect(chat.tool('settings', { action: 'write', values: { channelToolMode: 'all' } }, { kind: 'owner' }, { executionRunId: 'delegated' }))
     .rejects.toHaveProperty('code', 'forbidden');
 
   // Selected mode enables only matching discovered tools and preserves existing defaultProvider.
-  const selectedView = await applySettings({ channelToolMode: 'selected', channelTools: 'files.read\nmissing.tool' });
+  const selectedView = await applySettings({ channelToolMode: 'selected', channelTools: ['files.read', 'missing.tool'] });
   expect(selectedView).toMatchObject({ values: { defaultProvider: '', channelToolMode: 'selected', channelTools: 'files.read, missing.tool' } });
   const selectedConv = await open('policy-selected');
   expect(await read(chat, selectedConv.id)).toMatchObject({
@@ -1109,6 +1113,11 @@ test('[CHAT-032] owner channel tool settings control default tools for newly ope
   expect(allRead.autoTools).toBe(true);
   expect(allRead.settings.tools).toEqual(['settings.get', { moduleId: 'files-id', tool: 'read' }]);
 
-  // Previously created conversation keeps its original tool selection.
+  // The cleared list applies to new conversations, not retries of the original key.
+  expect(await applySettings({ channelToolMode: 'selected', channelTools: [] })).toMatchObject({ values: { channelTools: '' } });
+  const clearedConv = await open('policy-cleared');
+  expect((await read(chat, clearedConv.id)).settings.tools).toEqual([]);
+  expect(await open('policy-selected')).toEqual(selectedConv);
+  expect((await read(chat, selectedConv.id)).settings.tools).toEqual([fileTool]);
   expect((await read(chat, noneConv.id)).settings.tools).toEqual([]);
 });
