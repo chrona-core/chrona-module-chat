@@ -4,6 +4,20 @@ import { historyFixture } from './test-support/history';
 import { History } from './engine/history';
 import { materializeWindow } from './view-types';
 
+test('[CHAT-094] legacy turns use the final complete message across UTF-8 chunks', () => {
+  using f = historyFixture();
+  const { store, id } = f;
+  const c = store.work(id);
+  c.messages.push({ id: 'r', role: 'assistant', run: { runId: 'r', contextId: 'ctx', transcript: [
+    { kind: 'text', messageId: 'm0', text: 'short' },
+    { kind: 'text', text: '文'.repeat(40000), messageId: 'm1' }, { kind: 'result', text: 'done' },
+  ] } });
+  store.save(c);
+  store.db.run("UPDATE runs SET value=json_remove(value,'$.lastMessageId') WHERE cid=?", [id]);
+  expect(store.history.compactedThrough(id, 'ctx', 'm0')).toBeUndefined();
+  expect(store.history.compactedThrough(id, 'ctx', 'm1')).toBe(1);
+});
+
 test('[CHAT-091] indexed pages, single-row correction and persisted delta tokens over 10000 messages', () => {
   using f = historyFixture();
   const c = f.store.get(f.id);

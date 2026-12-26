@@ -102,7 +102,7 @@ export class History {
     }
     const start = cursor ? Number(cursor.slice(prefix.length)) : 0;
     if (cursor && (cursor !== prefix + start || !Number.isSafeInteger(start) || start < 0)) return { status: 'expired' as const };
-    const rows = this.db.query<{ pos: number; part: number; value: Uint8Array }, [string, number, number]>(
+    using rows = this.db.prepare<{ pos: number; part: number; value: Uint8Array }, [string, number, number]>(
       "SELECT pos,part,value FROM run_items WHERE cid=? AND seq=? AND kind='transcript' AND pos>=? ORDER BY pos,part");
     const items: TranscriptItem[] = [], gaps: string[] = [];
     let nextCursor: string | null = null, bytes = 0;
@@ -210,7 +210,7 @@ export class History {
   // A retained suffix can start inside a Run. Only fold through a completed
   // assistant turn whose final projected message matches the Provider boundary.
   compactedThrough(cid: string, contextId: string, boundary: string) {
-    const rows = this.db.query<JsonRow & { seq: number }, [string, string]>(
+    using rows = this.db.prepare<JsonRow & { seq: number }, [string, string]>(
       "SELECT seq,value FROM runs WHERE cid=? AND json_extract(value,'$.contextId')=? ORDER BY seq DESC");
     for (const row of rows.iterate(cid, contextId)) {
       const run = parse(row);
@@ -218,12 +218,19 @@ export class History {
         if (run.lastMessageId === boundary) return row.seq;
         continue;
       }
-      // Pre-upgrade turns have no indexed boundary. Read the final matching item only.
-      const last = this.db.query<{ messageId: string }, [string, number]>(
-        `SELECT json_extract(CAST(value AS TEXT),'$.messageId') AS messageId FROM run_items
-          WHERE cid=? AND seq=? AND kind='transcript' AND part=0 AND json_valid(CAST(value AS TEXT))
-          AND json_extract(CAST(value AS TEXT),'$.messageId') IS NOT NULL ORDER BY pos DESC LIMIT 1`).get(cid, row.seq);
-      if (last?.messageId === boundary) return row.seq;
+      // Legacy rows split UTF-8 at byte offsets. Reassemble one item at a time from the end.
+      using parts = this.db.prepare<{ part: number; value: Uint8Array }, [string, number]>(
+        "SELECT part,value FROM run_items WHERE cid=? AND seq=? AND kind='transcript' ORDER BY pos DESC,part DESC");
+      const chunks: Uint8Array[] = [];
+      for (const part of parts.iterate(cid, row.seq)) {
+        chunks.push(part.value);
+        if (part.part !== 0) continue;
+        const item = JSON.parse(Buffer.concat(chunks.reverse()).toString());
+        chunks.length = 0;
+        if (!item.messageId) continue;
+        if (item.messageId === boundary) return row.seq;
+        break;
+      }
     }
   }
   private putMessage(cid: string, seq: number, message: ChatMessage, revision: number) {
@@ -382,7 +389,7 @@ export class History {
   page(id: string, args: WindowRequest, key?: string): StoredPage {
     const row = this.require(id), c = parse(row), stats: Stats = JSON.parse(row.stats);
     const { start, limit, forward } = bounds(args, row.total);
-    const rows = this.db.query<{ seq: number; revision: number; preview: string }, [string, number, number]>(
+    using rows = this.db.prepare<{ seq: number; revision: number; preview: string }, [string, number, number]>(
       `SELECT seq,revision,preview FROM messages WHERE cid=? AND seq ${forward ? '>=' : '<='} ? ORDER BY seq ${forward ? 'ASC' : 'DESC'} LIMIT ?`);
     const entries: StoredPage['entries'] = [];
     c.messages = [];

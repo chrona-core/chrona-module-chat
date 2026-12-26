@@ -31,7 +31,7 @@ test('[CHAT-001] activation fails before registration when Web is unbound', asyn
     try {
       const now = '2026-11-22T10:00:00.000Z';
       const reply = await app.send({ trigger: { kind: 'register', id: 'register', firedAt: now }, now, params: {} });
-      expect(reply.error).toBe('web 未安装或未绑定');
+      expect(reply.error).toBe('Chat requires Web');
       expect(app.calls).toEqual([]);
     } finally { await app.stop(); }
   } finally {
